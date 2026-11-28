@@ -182,7 +182,7 @@ fn lane_sum<T: Real>(x: &[T], scale: f64) -> f64 {
     })
 }
 
-/// `Σ term(i, x_i)` within [`Sum2`]'s bound; serial below [`SUM2_MIN_TERMS`], ORO's Algorithm 4.4 itself.
+/// `Σ term(i, x_i)` within [`Sum2`]'s bound; serial below [`SUM2_MIN_TERMS`], ORO's Algorithm 4.4 from a zero start.
 fn compensated_sum<X: Copy, W: Batch<f64>>(x: &[X], term: impl Fn(usize, X) -> W) -> W {
     // Outlined, so a short sum's caller spills no lane state.
     #[inline(never)]
@@ -281,9 +281,7 @@ impl<W: Batch<f64>> Sum2<W> {
     fn add(&mut self, terms: [W; 8]) {
         let lanes = (self.sums.iter_mut().zip(&mut self.carries)).zip(terms);
         for ((sum, carry), x) in lanes {
-            let error;
-            (*sum, error) = two_sum(*sum, x);
-            *carry = carry.add(error);
+            two_sum_into(sum, carry, x);
         }
     }
 
@@ -292,16 +290,15 @@ impl<W: Batch<f64>> Sum2<W> {
         let lanes = (self.sums.iter_mut().zip(&mut self.carries))
             .zip(other.sums.iter().zip(&other.carries));
         for ((sum, carry), (&x, &c)) in lanes {
-            let error;
-            (*sum, error) = two_sum(*sum, x);
-            *carry = carry.add(c).add(error);
+            *carry = carry.add(c);
+            two_sum_into(sum, carry, x);
         }
         self
     }
 
     fn total(&self) -> W {
         let (sum, carry) = cascade(self.sums[0], self.sums[1..].iter().copied());
-        // From `−0`, as `Iterator::sum` starts, so a zero keeps its sign.
+        // From `−0`, the identity of `+`, so the first addition folds away; a zero sum's sign comes from the lane sums, which start at `+0`.
         let carries = (self.carries.iter()).fold(W::zero().neg(), |total, &c| total.add(c));
         sum.add(carry.add(carries))
     }
@@ -309,10 +306,17 @@ impl<W: Batch<f64>> Sum2<W> {
 
 /// `start` and `terms` added by TwoSum in order, and their errors added apart: ORO's cascade (Algorithm 4.4 before its last addition).
 fn cascade<W: Batch<f64>>(start: W, terms: impl Iterator<Item = W>) -> (W, W) {
-    terms.fold((start, W::zero()), |(sum, carry), x| {
-        let (sum, error) = two_sum(sum, x);
-        (sum, carry.add(error))
-    })
+    let (mut sum, mut carry) = (start, W::zero());
+    terms.for_each(|x| two_sum_into(&mut sum, &mut carry, x));
+    (sum, carry)
+}
+
+/// `x` added to `sum` by TwoSum, its error to `carry`: the step of [`cascade`], and of each lane of [`Sum2`] as it adds terms and merges. In place and inlined: returning the pair, or folding TwoSum in, spilled the `[f64; 4]` lanes (22–43 more instructions per `Sum2::plus`, rustc 1.100, aarch64).
+#[inline(always)]
+fn two_sum_into<W: Batch<f64>>(sum: &mut W, carry: &mut W, x: W) {
+    let error;
+    (*sum, error) = two_sum(*sum, x);
+    *carry = carry.add(error);
 }
 
 /// `a + b` and its rounding error, exactly (Knuth's TwoSum).
