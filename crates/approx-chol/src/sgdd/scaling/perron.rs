@@ -349,7 +349,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
     }
 
     /// PROTOTYPE(#561): until `goal`, the budget or a factor that improves nothing: `K`, `Y(αI − N)Y` with `Y = diag(best)` and each row short of dominance clamped to its sum, factored; PCG on `(αI − N) x = √d / max √d` preconditioned by `Y K⁻¹ Y`, from `best` scaled to minimise the energy error, each iterate considered.
-    fn preconditioned(&mut self, alpha: f64, goal: &impl Fn(&Bracket) -> bool) {
+    fn preconditioned(&mut self, first: f64, goal: &impl Fn(&Bracket) -> bool) {
         use std::sync::atomic::Ordering::Relaxed;
         let n = self.n;
         let sqrt_d: Vec<f64> = n.inv_sqrt().iter().map(|&s| 1.0 / s).collect();
@@ -364,15 +364,20 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             }
             _ => None,
         };
-        let (system, b) = match kept {
-            Some(_) => n.shifted(alpha, &whole_b),
-            None => (n.whole(alpha), whole_b.clone()),
-        };
-        let b = &b[..];
-        let m = b.len();
         while !goal(&self.best.1) && self.iterations < self.max_iterations {
             let peak = self.best.0.iter().copied().fold(0.0f64, f64::max);
             let full: Vec<f64> = self.best.0.iter().map(|&y| y / peak).collect();
+            // Uncertified, `(αI − N) y = √d` at `α = 1 + tol/2`; certified, an inverse-iteration step from `best` at its bracket's shift, as the polish takes: a fixed shift and right-hand side converge to a `y` whose eigen-residual stays near `α − 1`, which never settles a singular block.
+            let (alpha, whole_rhs) = match self.best.1.certifies(self.tolerance) {
+                true => (self.best.1.shift(), full.clone()),
+                false => (first, whole_b.clone()),
+            };
+            let (system, b) = match kept {
+                Some(_) => n.shifted(alpha, &whole_rhs),
+                None => (n.whole(alpha), whole_rhs.clone()),
+            };
+            let b = &b[..];
+            let m = b.len();
             let clock = std::time::Instant::now();
             let factor = match kept {
                 Some(e) => self.clamped_complement(&full, alpha, e),
@@ -385,7 +390,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             let trace = std::env::var_os("PROBE_TRACE").is_some() && m > 10_000;
             if trace {
                 let b = &self.best.1;
-                eprintln!("[561] outer m={m} it={} high-1={:e} low={:e} eig={:e} floor-1={:e} factor={:.3}s", self.iterations, b.high - 1.0, b.low, b.eigen_residual, b.floor - 1.0, clock.elapsed().as_secs_f64());
+                eprintln!("[561] outer alpha-1={:e} m={m} it={} high-1={:e} low={:e} eig={:e} floor-1={:e} factor={:.3}s", alpha - 1.0, self.iterations, b.high - 1.0, b.low, b.eigen_residual, b.floor - 1.0, clock.elapsed().as_secs_f64());
             }
             crate::sgdd::PROBE_OUTER.fetch_add(1, Relaxed);
             let threads = self.threads;
