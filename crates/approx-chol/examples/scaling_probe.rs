@@ -202,7 +202,7 @@ fn main() {
         }
         other => panic!("unknown case {other:?}"),
     };
-    let rounds_before = approx_chol::probe_rounds();
+    let (rounds_before, outer_before) = (approx_chol::probe_rounds(), approx_chol::probe_outer());
     let start = Instant::now();
     let (reduction, reduce_peak) = peak::peak_while(|| {
         if let Some(d) = &dump {
@@ -219,6 +219,7 @@ fn main() {
     });
     let reduce_s = start.elapsed().as_secs_f64();
     let rounds = approx_chol::probe_rounds() - rounds_before;
+    let outer = approx_chol::probe_outer() - outer_before;
     let Reduction {
         outcomes,
         violation,
@@ -233,7 +234,7 @@ fn main() {
     let bits = x.iter().map(|v| v.to_bits()).chain([violation.to_bits()]);
     let sum = checksum(bits);
     println!(
-        "{{\"case\": \"{case}\", \"threads\": \"{}\", \"n\": {n}, \"reduce_s\": {reduce_s:.6}, \"factor_s\": {factor_s:.6}, \"reduce_peak\": {reduce_peak}, \"factor_peak\": {factor_peak}, \"rounds\": {rounds}, \"certified\": {}, \"refuted\": {}, \"unsettled\": {}, \"violation\": {violation:e}, \"checksum\": \"{sum:016x}\"}}",
+        "{{\"case\": \"{case}\", \"threads\": \"{}\", \"n\": {n}, \"reduce_s\": {reduce_s:.6}, \"factor_s\": {factor_s:.6}, \"reduce_peak\": {reduce_peak}, \"factor_peak\": {factor_peak}, \"rounds\": {rounds}, \"outer\": {outer}, \"certified\": {}, \"refuted\": {}, \"unsettled\": {}, \"violation\": {violation:e}, \"checksum\": \"{sum:016x}\"}}",
         args[2], outcomes[0], outcomes[1], outcomes[2]
     );
 }

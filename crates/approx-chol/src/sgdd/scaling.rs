@@ -208,6 +208,7 @@ pub(super) fn relax<T: Real, I: Index>(
     policy: &ScalingPolicy,
     threads: Threads,
 ) -> Result<Relaxation<T>, usize> {
+    let clock = std::time::Instant::now();
     let n = Normalized::new(off_diagonal, diagonal, threads);
     // A ratio over `k` positive terms rounds by `(k + 3)ε`: no bracket closes tighter.
     let rows: Box<[f64]> = (off_diagonal.degrees().into_iter())
@@ -216,7 +217,23 @@ pub(super) fn relax<T: Real, I: Index>(
     let rounding = rows.iter().copied().fold(3.0 * f64::EPSILON, f64::max);
     let band = (RATIO_BAND * widen(T::epsilon())).max(rounding);
     let slack = policy.slack(widen(T::epsilon()));
-    let iteration = InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations)?;
+    let iteration = InverseIteration::new(
+        &n,
+        slack,
+        band,
+        rows,
+        rounding,
+        policy.max_iterations,
+        threads,
+    )?;
     let (y, vector) = iteration.run();
-    positive(n.scales(&y), vector)
+    let out = positive(n.scales(&y), vector);
+    if std::env::var_os("PROBE_TRACE_ALL").is_some() {
+        eprintln!(
+            "[561t] m={} secs={:.6}",
+            n.n(),
+            clock.elapsed().as_secs_f64()
+        );
+    }
+    out
 }

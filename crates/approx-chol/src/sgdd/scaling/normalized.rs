@@ -47,6 +47,21 @@ impl<'a, T: Real, I: Index> Normalized<'a, T, I> {
         self.inv_sqrt.len()
     }
 
+    /// PROTOTYPE(#561): `D^{-1/2}`.
+    pub(super) fn inv_sqrt(&self) -> &[f64] {
+        &self.inv_sqrt
+    }
+
+    /// PROTOTYPE(#561): `|offdiag(A_c)|` as stored.
+    pub(super) fn off_diagonal(&self) -> &'a OffDiagonal<T, I> {
+        self.off_diagonal
+    }
+
+    /// PROTOTYPE(#561): `(αI − N)` over every vertex, a bipartite `N` too.
+    pub(super) fn whole<'s>(&'s self, alpha: f64) -> Shifted<'s, 'a, T, I> {
+        Shifted::Whole { n: self, alpha }
+    }
+
     /// `(αI − N) y = b` as CG solves it, with its right-hand side: a bipartite `N` on its kept side.
     pub(super) fn shifted<'s>(
         &'s self,

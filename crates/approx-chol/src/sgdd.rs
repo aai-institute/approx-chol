@@ -23,3 +23,14 @@ pub(crate) type ReducedComplement<T, I> = Summands<BlockComplement<T, I>, I, T>;
 /// PROTOTYPE(#561): scaling rounds, summed over every block.
 pub(crate) static PROBE_ROUNDS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+
+/// PROTOTYPE(#561): factors the preconditioned scaling loop built, summed over every block.
+pub(crate) static PROBE_OUTER: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// PROTOTYPE(#561): `PROBE_SCALING`'s words: `start` picks the smaller clamp of identity and Jacobi, `loop` runs the preconditioned loop.
+pub(crate) fn probe_scaling(word: &str) -> bool {
+    static WORDS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let words = WORDS.get_or_init(|| std::env::var("PROBE_SCALING").unwrap_or_default());
+    words.split([',', '+', ' ']).any(|w| w == word)
+}
