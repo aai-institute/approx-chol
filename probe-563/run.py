@@ -37,6 +37,9 @@ total, done, began = len(jobs) * len(builds), 0, time.time()
 for r, case, t in jobs:
     order = builds[r % len(builds) :] + builds[: r % len(builds)]
     for label, binary, env in order:
+        # Each run waits for the 1-minute load to fall under LOAD_MAX (6): builds take no bench lock.
+        while os.getloadavg()[0] >= float(os.environ.get("LOAD_MAX", "6")):
+            time.sleep(15)
         extra = dict(kv.split("=", 1) for kv in env.split())
         res = subprocess.run(
             [sys.executable, str(BENCH), "--log", str(log), "--", binary, case, t],
