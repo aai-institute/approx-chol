@@ -240,15 +240,18 @@ fn chunked_sum<X: Copy + Sync, W: Batch<f64>>(
 /// Prop. 4.5 is proved for one cascade; the proof holds for the tree the lanes, merges and final fold make. The sum plus every TwoSum error is exact (4.2). An error is at most `u` times its TwoSum's sum (3.2), a float sum of the terms below it, so at most `u(1 + γₙ₋₁)` times their magnitudes (2.4). A term lies below at most `n − 1` TwoSums that join terms on both sides; the others add a padded or starting zero, exactly. So the errors total at most `(n − 1)u(1 + γₙ₋₁) Σ|x| = γₙ₋₁ Σ|x|`, (4.4) for a tree; the carries sum them in any order within `γₙ₋₂` of that (2.4), and (4.12) finishes unchanged.
 #[derive(Clone, Copy)]
 struct Sum2<W = f64> {
-    sums: [W; 8],
-    carries: [W; 8],
+    sums: [W; SUM2_LANES],
+    carries: [W; SUM2_LANES],
 }
+
+/// [`Sum2`]'s lanes: term `i` of a pass goes to lane `i % SUM2_LANES`. Part of every sum's bits.
+const SUM2_LANES: usize = 8;
 
 impl<W: Batch<f64>> Default for Sum2<W> {
     fn default() -> Self {
         Self {
-            sums: [W::zero(); 8],
-            carries: [W::zero(); 8],
+            sums: [W::zero(); SUM2_LANES],
+            carries: [W::zero(); SUM2_LANES],
         }
     }
 }
@@ -260,29 +263,27 @@ impl<W: Batch<f64>> Sum2<W> {
 
     // Inlined into a large caller, SLP leaves the lanes scalar.
     #[inline(never)]
-    fn plus<X: Copy>(mut self, x: &[X], term: impl Fn(usize, X) -> W) -> Self {
-        let chunks = x.chunks_exact(8);
+    fn plus<X: Copy>(self, x: &[X], term: impl Fn(usize, X) -> W) -> Self {
+        // The lanes as locals for the whole pass: reached through `Sum2`'s fields instead, k=8 at 2^18 terms ran 0.85× base, against 0.76× (`sums/k8`, three rounds each).
+        let Self {
+            mut sums,
+            mut carries,
+        } = self;
+        let chunks = x.chunks_exact(SUM2_LANES);
         let rest = chunks.remainder();
         for (k, chunk) in chunks.enumerate() {
-            self.add(array::from_fn(|lane| term(8 * k + lane, chunk[lane])));
+            add_terms(&mut sums, &mut carries, |lane| {
+                term(SUM2_LANES * k + lane, chunk[lane])
+            });
         }
         if !rest.is_empty() {
             let start = x.len() - rest.len();
-            // Zero-padded rather than a shorter pass, so every lane stays in one vector register.
-            self.add(array::from_fn(|lane| {
+            // Zero-padded rather than a shorter pass: one tree at every width, and at one right-hand side every lane stays in one vector register.
+            add_terms(&mut sums, &mut carries, |lane| {
                 rest.get(lane).map_or(W::zero(), |&x| term(start + lane, x))
-            }));
+            });
         }
-        self
-    }
-
-    // If outlined, every chunk round-trips the lanes through memory.
-    #[inline(always)]
-    fn add(&mut self, terms: [W; 8]) {
-        let lanes = (self.sums.iter_mut().zip(&mut self.carries)).zip(terms);
-        for ((sum, carry), x) in lanes {
-            two_sum_into(sum, carry, x);
-        }
+        Self { sums, carries }
     }
 
     /// Both sums' terms, `other`'s after this one's: each lane's sums added by TwoSum, its error carried.
@@ -301,6 +302,31 @@ impl<W: Batch<f64>> Sum2<W> {
         // From `−0`, the identity of `+`, so the first addition folds away; a zero sum's sign comes from the lane sums, which start at `+0`.
         let carries = (self.carries.iter()).fold(W::zero().neg(), |total, &c| total.add(c));
         sum.add(carry.add(carries))
+    }
+}
+
+/// `term(lane)` added to each of [`Sum2`]'s lanes; the same terms to the same lanes in the same order at every width, so only speed differs. One right-hand side builds the eight terms first, so SLP packs them with the lanes into vector registers (adding each as evaluated ran 1.02–1.03× slower on one-thread `sums/k1` at 20 to 2^18 terms, three rounds). Wider, the eight terms beside the lanes spill, so each is added as it is evaluated: one-thread applies of `sums/k{2,4,8}` (benches/solve.rs), whose projections sum 20 to 2^18 terms, ran 0.76–0.98× building them first (M2 Max, rustc 1.100, one thread). Unrolled: rolled around `project_out`'s term, LLVM vectorizes across lane pairs and transposes the lanes through memory every two terms (1.25× main, #550).
+// If outlined, every chunk round-trips the lanes through memory.
+#[inline(always)]
+fn add_terms<W: Batch<f64>>(
+    sums: &mut [W; SUM2_LANES],
+    carries: &mut [W; SUM2_LANES],
+    term: impl Fn(usize) -> W,
+) {
+    macro_rules! lanes {
+        ($term:expr) => {
+            lanes!($term; 0 1 2 3 4 5 6 7)
+        };
+        ($term:expr; $($lane:literal)*) => {$(
+            two_sum_into(&mut sums[$lane], &mut carries[$lane], $term($lane));
+        )*};
+    }
+    const _: () = assert!(SUM2_LANES == 8, "one literal a lane");
+    if W::LANES == 1 {
+        let terms: [W; SUM2_LANES] = array::from_fn(term);
+        lanes!(|lane: usize| terms[lane]);
+    } else {
+        lanes!(term);
     }
 }
 
