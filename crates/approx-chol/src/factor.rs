@@ -510,7 +510,7 @@ impl<T: Real, I: Index> Block<T, I> {
                 .checked_sub(elimination.n_eliminated())
                 .filter(|&kept| kept == elimination.n_kept()),
         };
-        // A build writes `c` only beside a shift's clamp, on a block it grounds: a floating one projects `F·1` out, which `c` would add back.
+        // A build writes `c` only beside a shift's clamp, on a block it grounds: a floating one projects `F·1` out, which `c` would add back. A clamp does not record a shift, so a `c` forged onto another clamped block decodes; any positive `c` keeps the solve positive definite.
         let near_null = (self.near_null).is_none_or(|c| {
             c.is_finite() && c > 0.0 && self.clamp.is_some() && !self.cholesky.singular()
         });

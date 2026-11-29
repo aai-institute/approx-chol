@@ -490,7 +490,7 @@ fn write_new(path: &str, bytes: &[u8]) {
     }
 }
 
-/// A shifted block's `c` past what a build writes, negative or not finite, is corrupt.
+/// A shifted block's `c` past what a build writes, negative or not finite, is corrupt. Forged in the bytes: JSON cannot carry an infinite `c`.
 #[rstest]
 #[case::negative(-1.0)]
 #[case::not_finite(f64::INFINITY)]
@@ -513,11 +513,11 @@ fn a_near_null_scalar_out_of_range_is_corrupt(#[case] c: f64) {
     postcard::from_bytes::<ApproxInverse>(&forged).expect_err("a scalar out of range is corrupt");
 }
 
-/// A near-null scalar, which a build writes only beside a shift's clamp on a block it grounds, is corrupt on a clamped floating block, whose solve projects `F·1` out, and on a grounded block with no clamp.
+/// A near-null scalar, which a build writes only beside a clamp on a block it grounds, is corrupt on a clamped floating block, whose solve projects `F·1` out, and on a grounded block with no clamp.
 #[rstest]
-#[case::floating(Fixture::Clamped)]
+#[case::clamped_floating(Fixture::Clamped)]
 #[case::unclamped(Fixture::Grounded)]
-fn a_near_null_scalar_on_an_unshifted_block_is_corrupt(#[case] fixture: Fixture) {
+fn a_near_null_scalar_off_a_grounded_clamped_block_is_corrupt(#[case] fixture: Fixture) {
     let committed = std::fs::read(fixture.path()).expect("a committed payload");
     let restored: ApproxInverse = postcard::from_bytes(&committed).expect("decodes");
     let json = serde_json::to_string(&restored).expect("serializes");
@@ -525,5 +525,5 @@ fn a_near_null_scalar_on_an_unshifted_block_is_corrupt(#[case] fixture: Fixture)
     let forged = json.replacen("\"near_null\":null", "\"near_null\":1.0", 1);
     serde_json::from_str::<ApproxInverse>(&json).expect("the payload as written decodes");
     serde_json::from_str::<ApproxInverse>(&forged)
-        .expect_err("a scalar on an unshifted block is corrupt");
+        .expect_err("a scalar off a grounded clamped block is corrupt");
 }

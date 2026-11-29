@@ -359,13 +359,14 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         // `ε·1ᵀM̃1 − ε·1ᵀM1`, the raise summed: `ε·tr M̃ · shift/(1 + shift)`.
         let raised = trace * (shift / (1.0 + shift));
         let unraised = ones - raised;
-        let near_null = (!within_band::<T>(unraised, trace - raised))
-            .then(|| widen(T::epsilon()) / unraised)
-            // Finite for any positive `unraised`: only a `NaN` sum is dropped.
-            .filter(|c| c.is_finite());
         let grounding = (RowSurplus.grounds(&self))
             .kept(None)
             .map_err(|i| out_of_range(self.m.vertices(), i))?;
+        // A block left floating projects `F·1` out, which `c` would add back.
+        let near_null = (grounding.is_grounded() && !within_band::<T>(unraised, trace - raised))
+            .then(|| widen(T::epsilon()) / unraised)
+            // Finite for any positive `unraised`: only a `NaN` sum is dropped.
+            .filter(|c| c.is_finite());
         let Self {
             m,
             vector,
