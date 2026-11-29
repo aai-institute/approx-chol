@@ -238,8 +238,9 @@ impl<T: Real> Congruence<T> {
     ) {
         let n = x.len();
         unit!(self, n, |u, _uu, largest| {
+            // `c·max|f|` then `max|f|` again: `c·max|f|²` alone may leave the range `c (F·1)(F·1)ᵀ b` is in.
             let largest = widen(largest);
-            add(x, &u, along.mul(c * largest * largest), threads);
+            add(x, &u, along.mul(c * largest).mul(largest), threads);
         })
     }
 }

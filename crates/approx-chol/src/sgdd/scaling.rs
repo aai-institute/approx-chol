@@ -14,8 +14,16 @@ pub struct ScalingPolicy {
     #[cfg_attr(feature = "serde", serde(deserialize_with = "tolerance"))]
     tolerance: f64,
     max_iterations: usize,
-    #[cfg_attr(feature = "serde", serde(default, deserialize_with = "shift"))]
+    #[cfg_attr(
+        feature = "serde",
+        serde(default = "default_shift", deserialize_with = "shift")
+    )]
     shift: f64,
+}
+
+/// The shift a policy takes unless [`ScalingPolicy::with_shift`] sets one.
+fn default_shift() -> f64 {
+    0.0
 }
 
 fn admits(tolerance: f64) -> bool {
@@ -41,11 +49,11 @@ impl ScalingPolicy {
         admits(tolerance).then_some(Self {
             tolerance,
             max_iterations,
-            shift: 0.0,
+            shift: default_shift(),
         })
     }
 
-    /// Scales a block short of dominance until `(1 + shift)I − N` is dominant rather than until it settles whether `N`'s `ρ` reaches `1`: its diagonal is raised by `1 + shift`, every row's surplus grounds it, and the factor restores its energy along `F·1`; it reports a certified [`Clamp`] of `shift`. `0` keeps the settling iteration. `None` unless `0 ≤ shift < 1`.
+    /// Scales a block short of dominance until `(1 + shift)I − N` is dominant rather than until it settles whether `N`'s `ρ` reaches `1`: its diagonal is raised by `1 + shift`, every row's surplus grounds it, and the factor restores its energy along `F·1`; it reports a certified [`Clamp`] of `shift`, never below the rounding band of the scalar it is built in. A frustrated block, which never floats, is raised and grounded alike, without the correction; a Gram block certified by its null vector is not scaled, so not shifted. `0` keeps the settling iteration. `None` unless `0 ≤ shift < 1`.
     pub fn with_shift(self, shift: f64) -> Option<Self> {
         admits(shift).then_some(Self { shift, ..self })
     }
@@ -71,7 +79,7 @@ impl Default for ScalingPolicy {
         Self {
             tolerance: 1e-9,
             max_iterations: 2048,
-            shift: 0.0,
+            shift: default_shift(),
         }
     }
 }
@@ -256,8 +264,9 @@ pub(super) fn relax<T: Real, I: Index>(
     let slack = policy.slack(widen(T::epsilon()));
     let mut iteration =
         InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations)?;
-    let shift = policy.shift;
-    if shift > 0.0 {
+    // Below `T`'s band the raise would vanish in `M`'s rounding.
+    let shift = (policy.shift > 0.0).then(|| policy.shift.max(RATIO_BAND * widen(T::epsilon())));
+    if let Some(shift) = shift {
         if let Some(y) = iteration.shifted(shift) {
             return positive(n.scales(&y), ScaleVector::Shifted { band, shift });
         }

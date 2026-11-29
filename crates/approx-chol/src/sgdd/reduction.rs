@@ -352,7 +352,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             .map(move |(i, (s, &abs))| s > widen(abs) || stated(i, s))
     }
 
-    /// A shifted `M`, its diagonal raised by `1 + shift`, grounded on every row's surplus with no float decision: each row holds at least `shift·m_ii`, far past any row's rounding, so its own rows find it, compensated, where a Gram's `V` would add nothing. Its factor carries `c = 1/(1ᵀM1) − 1/(1ᵀM̃1)`, which restores `M`'s energy along `F·1` (#563), unless `1ᵀM1` is within [`within_band`] of singular: there `c` would be rounding's.
+    /// A shifted `M`, its diagonal raised by `1 + shift`, grounded on every row's surplus with no float decision: as `Ny ≤ (1 + shift/2) y`, each row holds about `shift/2 · m_ii`, past its rounding once the shift is past the band [`relax`](scaling::relax) floors it to, so `M`'s own rows find it, as [`RowSurplus`] reads them; a Gram's `V`, and the `(ones, trace)` it summed for the unraised `M`, would add nothing. Its factor carries `c = 1/(1ᵀM1) − 1/(1ᵀM̃1)`, which restores `M`'s energy along `F·1` (#563), unless `1ᵀM1` is within [`within_band`] of singular: there `c` would be rounding's.
     fn shifted(self, shift: f64) -> Result<IrreducibleBlock<T, I>, BuildError> {
         let (ones, trace) = self.band();
         // `ε·1ᵀM̃1 − ε·1ᵀM1`, the raise summed: `ε·tr M̃ · shift/(1 + shift)`.
@@ -361,11 +361,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         let near_null = (!within_band::<T>(unraised, trace - raised))
             .then(|| widen(T::epsilon()) * raised / (ones * unraised))
             .filter(|c| c.is_finite() && *c > 0.0);
-        let sums = self.m.off_diagonal().compensated_abs_row_sums();
-        let residues = (self.rows.diagonal.iter().zip(sums))
-            .map(|(&d, s)| narrow((widen(d) - s).max(0.0)))
-            .collect();
-        let grounding = Grounding::of(residues)
+        let grounding = (RowSurplus.grounds(&self))
             .kept(None)
             .map_err(|i| out_of_range(self.m.vertices(), i))?;
         let Self {
