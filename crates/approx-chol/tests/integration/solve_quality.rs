@@ -553,7 +553,7 @@ fn a_person_firm_panel_pivots_its_people_first(#[case] panel: Panel, #[case] cop
         _ => (20_000, 5, 1, 25),
     };
     let frustrated = matches!(panel, Panel::Signed | Panel::Cover);
-    let floats = matches!(panel, Panel::Floating | Panel::Gauged);
+    let floats = matches!(panel, Panel::Floating);
     let firms = people / 23;
     let edges =
         (0..people).flat_map(|i| (0..spells).map(move |t| (i, people + (spells * i + t) % firms)));

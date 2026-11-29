@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `ScalingPolicy::with_shift(ε)` (Python: `ScalingPolicy(shift=ε)`): a block short of dominance is scaled until `(1 + ε)I − N` is dominant instead of until its scaling settles whether it floats; it is grounded on every row, its factor adds a coarse correction along its near-null vector, and it reports a certified clamp of `ε`. Off by default (#566).
+- `ScalingPolicy::with_shift(ε)` (Python: `ScalingPolicy(shift=ε)`): a block short of dominance is scaled until `(1 + ε)I − N` is dominant instead of until its scaling settles whether it floats; it is grounded on every row, its factor adds a coarse correction along its near-null vector, and it reports a certified clamp of `ε`. (#566)
 
 ### Changed
 
@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The crate's code holds no `unsafe`: a factor's blocks keep their vertices in inflight's `Partition`, checked disjoint once when built or loaded, and a spread solve writes each block through the claim inflight hands out once.
 - **BREAKING:** a persisted factor is format `0x4143_0011`: the coupled blocks' sets follow the listed vertices as one list, ahead of the blocks, where each block led with its own, and each block carries its near-null correction. A factor saved by 0.8 is rejected by its version.
 - **BREAKING:** a persisted `ScalingPolicy` carries its shift, so one persisted before it no longer reads.
+- **BREAKING:** the default `ScalingPolicy` shifts by `3e-5`: a singular block that needs scaling is grounded rather than floated; `with_shift(0.0)` keeps the settling iteration. (#567)
 
 ### Fixed
 

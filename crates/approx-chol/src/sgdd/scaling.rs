@@ -30,7 +30,7 @@ fn unit_interval<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f6
 }
 
 impl ScalingPolicy {
-    /// `None` unless `0 ≤ tolerance < 1`.
+    /// `None` unless `0 ≤ tolerance < 1`; the shift is the default's.
     pub fn new(tolerance: f64, max_iterations: usize) -> Option<Self> {
         admits(tolerance).then_some(Self {
             tolerance,
@@ -60,12 +60,13 @@ impl ScalingPolicy {
     }
 }
 
+/// Shifted by `3e-5`: on near-singular blocks the reduce ran 2.3–9× faster for up to 2 more PCG iterations, and within's near-shared solves 15–33% faster (#563, #567).
 impl Default for ScalingPolicy {
     fn default() -> Self {
         Self {
             tolerance: 1e-9,
             max_iterations: 2048,
-            shift: 0.0,
+            shift: 3e-5,
         }
     }
 }
