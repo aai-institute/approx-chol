@@ -640,6 +640,40 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             (goal(b), certified, progress)
         };
         let better = rank(&bracket) > rank(&self.best.1);
+        if better && std::env::var_os("PROBE_PHASES").is_some() && self.n.n() > 10_000 {
+            let was = (
+                self.best.1.certifies(tolerance),
+                self.best.1.violation() <= 1e-5,
+                self.best.1.violation() <= 1e-7,
+            );
+            let now = (
+                bracket.certifies(tolerance),
+                bracket.violation() <= 1e-5,
+                bracket.violation() <= 1e-7,
+            );
+            if now.1 && !was.1 {
+                eprintln!(
+                    "[561p] m={} violation<=1e-5 at round {}",
+                    self.n.n(),
+                    self.iterations
+                );
+            }
+            if now.2 && !was.2 {
+                eprintln!(
+                    "[561p] m={} violation<=1e-7 at round {}",
+                    self.n.n(),
+                    self.iterations
+                );
+            }
+            if now.0 && !was.0 {
+                eprintln!(
+                    "[561p] m={} certified (<=tol) at round {} eig={:e}",
+                    self.n.n(),
+                    self.iterations,
+                    bracket.eigen_residual
+                );
+            }
+        }
         if better {
             self.best.0.clear();
             self.best.0.extend_from_slice(y);

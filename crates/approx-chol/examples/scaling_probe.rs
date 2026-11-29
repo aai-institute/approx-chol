@@ -187,7 +187,11 @@ fn main() {
         "all" => Threads::All,
         n => Threads::Count(NonZeroUsize::new(n.parse().expect("a count")).expect("positive")),
     };
-    let policy = ScalingPolicy::default();
+    // PROTOTYPE(#561): `PROBE_TOL`, the scaling's tolerance.
+    let policy = (std::env::var("PROBE_TOL").ok())
+        .and_then(|t| t.parse().ok())
+        .and_then(|t| ScalingPolicy::new(t, 2048))
+        .unwrap_or_default();
     // Inputs are built outside the timed phases.
     let (dump, ring, gram) = match case.split_once(':').expect("kind:name") {
         ("dump", path) => (Some(Dump::read(path)), None, None),
