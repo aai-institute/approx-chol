@@ -191,7 +191,7 @@ Terms for dominance of a rounded $A$ under a computed scaling $d$.
   the reduced matrix, inside the band, are set to $0$; $E'$ is that change in $A$'s coordinates,
   and $0$ elsewhere.
 - **Target matrix** $A_r = A + E + E'$: the matrix $B$ targets.
-- **Shifted scaling** by $\varepsilon$: $d$ makes $(1 + \varepsilon/2)\operatorname{diag}(A) - |\operatorname{offdiag}(A)|$ WDD rather than $A$, and the reduction raises the diagonal by $\varepsilon \operatorname{diag}(A)$, the **raise**, in place of the clamp, reported as a clamp of violation $\varepsilon$; every row's surplus grounds the component, so its factor is nonsingular even where the component is floating. $B$ adds the **near-null correction** $c\, z z^\top$, $z = D S 1$ and $c = 1/(z^\top A z) = 1/(1^\top M 1)$, a two-level additive coarse correction along $z$, none where $1^\top M 1$ is within the singular band: it gives back $A$'s energy along $z$, which the raise hid.
+- **Shifted scaling** by $\varepsilon$: $d$ makes $(1 + \varepsilon/2)\operatorname{diag}(A) - |\operatorname{offdiag}(A)|$ WDD rather than $A$, and the reduction raises the diagonal by $\varepsilon \operatorname{diag}(A)$, the **raise**, in place of the clamp, reported as a clamp of violation $\varepsilon$; every row's surplus grounds the component, so its factor is nonsingular even where the component is floating. $B$ adds the **near-null correction** $c\, z z^\top$, $z = D S 1$ and $c = 1/(z^\top A z) = 1/(1^\top M 1)$, a two-level additive coarse correction along $z$, none where $1^\top M 1$ is within the singular band: $1/(z^\top A z)$ added along $z$, where the factor of the raised matrix holds about $1/(z^\top \tilde A z)$.
 
 ## Elimination and factorization
 

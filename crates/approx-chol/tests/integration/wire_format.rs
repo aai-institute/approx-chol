@@ -513,9 +513,9 @@ fn a_near_null_scalar_out_of_range_is_corrupt(#[case] c: f64) {
     postcard::from_bytes::<ApproxInverse>(&forged).expect_err("a scalar out of range is corrupt");
 }
 
-/// A near-null scalar, which a build writes only beside a shift's clamp, is corrupt on a block with none, floating or grounded.
+/// A near-null scalar, which a build writes only beside a shift's clamp on a block it grounds, is corrupt on a clamped floating block, whose solve projects `F·1` out, and on a grounded block with no clamp.
 #[rstest]
-#[case::floating(Fixture::Floating)]
+#[case::floating(Fixture::Clamped)]
 #[case::unclamped(Fixture::Grounded)]
 fn a_near_null_scalar_on_an_unshifted_block_is_corrupt(#[case] fixture: Fixture) {
     let committed = std::fs::read(fixture.path()).expect("a committed payload");
