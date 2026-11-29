@@ -221,5 +221,5 @@ fn project_out<T: Real, V: Batch<T>>(
             *x = V::narrow(x.widen().sub(along.mul(widen(u(start + i)))));
         }
     };
-    pass_threads(x.len() * V::LANES, threads).for_each_chunk(x, SUM_CHUNK, subtract);
+    pass_threads(x.len() * V::WIDTH, threads).for_each_chunk(x, SUM_CHUNK, subtract);
 }

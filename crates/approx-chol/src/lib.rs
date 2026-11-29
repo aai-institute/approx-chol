@@ -207,6 +207,8 @@ fn grain(units: usize, work: u64, bits: u32) -> usize {
 
 /// Terms a task of [`chunked_sum`] sums alone; fixed, so no sum's bits depend on the threads.
 const SUM_CHUNK: usize = 1 << 15;
+// Each task's `Sum2` restarts at lane 0, so term `i` of a pass stays in lane `i % SUM2_LANES`.
+const _: () = assert!(SUM_CHUNK % SUM2_LANES == 0, "a chunk starts mid-lane");
 
 /// Values, terms times right-hand sides, a pass over `x` splits into tasks from: below, 100k-row single sums lost 8–13% to the split.
 const SPLIT_VALUES: usize = 1 << 19;
@@ -228,7 +230,7 @@ fn chunked_sum<X: Copy + Sync, W: Batch<f64>>(
     if x.len() <= SUM_CHUNK {
         return compensated_sum(x, term);
     }
-    let threads = pass_threads(x.len() * W::LANES, threads);
+    let threads = pass_threads(x.len() * W::WIDTH, threads);
     let leaf = |(start, x): (usize, &[X])| Sum2::of(x, |i, x| term(start + i, x));
     let merge = |left: Sum2<W>, right| left.merge(right);
     let blocks = Blocks::new(x, SUM_CHUNK);
@@ -322,7 +324,7 @@ fn add_terms<W: Batch<f64>>(
         )*};
     }
     const _: () = assert!(SUM2_LANES == 8, "one literal a lane");
-    if W::LANES == 1 {
+    if W::WIDTH == 1 {
         let terms: [W; SUM2_LANES] = array::from_fn(term);
         lanes!(|lane: usize| terms[lane]);
     } else {
@@ -355,7 +357,8 @@ fn two_sum<W: Batch<f64>>(a: W, b: W) -> (W, W) {
 #[cfg(test)]
 mod tests {
     use super::{
-        argmax, chunked_sum, compensated_sum, grain, Sum2, Threads, SPLIT_VALUES, SUM_CHUNK,
+        argmax, chunked_sum, compensated_sum, grain, Sum2, Threads, SPLIT_VALUES, SUM2_LANES,
+        SUM_CHUNK,
     };
 
     #[test]
@@ -414,13 +417,13 @@ mod tests {
     #[test]
     fn chunked_sum_keeps_its_terms_and_bits_under_any_threads() {
         let n = 2 * SPLIT_VALUES + 13;
-        let mut values: Vec<f64> = (0..n).map(|i| (i % 8 != 0) as u8 as f64).collect();
+        let mut values: Vec<f64> = (0..n).map(|i| (i % SUM2_LANES != 0) as u8 as f64).collect();
         for quad in (0..n / SUM_CHUNK / 2).step_by(4) {
             for (k, x) in [1.0, 1e16, -1e16].into_iter().enumerate() {
                 values[(quad + k) * SUM_CHUNK] = x;
             }
         }
-        let exact = (n - n.div_ceil(8)) as f64 + (n / SUM_CHUNK / 2).div_ceil(4) as f64;
+        let exact = (n - n.div_ceil(SUM2_LANES)) as f64 + (n / SUM_CHUNK / 2).div_ceil(4) as f64;
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(4)
             .build()
@@ -458,6 +461,7 @@ mod tests {
             true => i + BLOCK / 2,
             false => i - BLOCK / 2,
         };
+        const { assert!(BLOCK / 2 % SUM2_LANES != 0, "a couple shares a lane") };
         let small = |i: usize, c: usize| {
             let bits = mix(couple(i) * 8 + c);
             let sign = if (bits >> 63 == 0) == (i % BLOCK < BLOCK / 2) {
@@ -470,9 +474,16 @@ mod tests {
         let mut values: Vec<[f64; 8]> = (0..n)
             .map(|i| std::array::from_fn(|c| small(i, c)))
             .collect();
-        // 4099 apart, 3 mod 8, so in other lanes; 8191 between pairs, 7 mod 8, so through every lane.
+        // Halves 4099 apart, no multiple of the lane count; pairs 8191 apart, coprime to it, so 64 pairs start in every lane.
         let large_pairs = (0..64).map(|k| (k * 8191 + 101, k * 8191 + 4200));
-        for (k, (first, second)) in [(1, 8)].into_iter().chain(large_pairs).enumerate() {
+        let pairs: Vec<(usize, usize)> = [(1, 8)].into_iter().chain(large_pairs).collect();
+        assert!(
+            pairs.iter().all(|&(a, b)| a % SUM2_LANES != b % SUM2_LANES),
+            "a pair shares a lane"
+        );
+        let starts = |l: usize| pairs.iter().any(|&(a, _)| a % SUM2_LANES == l);
+        assert!((0..SUM2_LANES).all(starts), "pairs miss a lane");
+        for (k, &(first, second)) in pairs.iter().enumerate() {
             let large = |c: usize| (64 + (k + c) % 64) as f64 * 2f64.powi(54);
             values[first] = std::array::from_fn(large);
             values[second] = std::array::from_fn(|c| -large(c));
