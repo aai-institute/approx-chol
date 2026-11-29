@@ -112,6 +112,9 @@ pub(crate) trait CoupledBlock {
 
     /// How the reduction clamped the component's rows past rounding, if it did.
     fn clamp(&self) -> Option<&Clamp>;
+
+    /// PROTOTYPE(#563): the congruence factor of its `i`-th kept vertex, `F1`'s entry there.
+    fn scale(&self, i: usize) -> f64;
 }
 
 impl<T: Real, I: Index> BlockComplement<T, I> {
@@ -157,6 +160,10 @@ impl<T: Real, I: Index> CoupledBlock for BlockComplement<T, I> {
 
     fn clamp(&self) -> Option<&Clamp> {
         self.clamp.as_deref()
+    }
+
+    fn scale(&self, i: usize) -> f64 {
+        crate::widen(self.congruence.factor(i))
     }
 }
 
@@ -294,6 +301,35 @@ impl<T: Real, I: Index> CoupledBlock for IrreducibleBlock<T, I> {
 
     fn clamp(&self) -> Option<&Clamp> {
         self.clamp.as_deref()
+    }
+
+    fn scale(&self, i: usize) -> f64 {
+        crate::widen(self.congruence.factor(i))
+    }
+}
+
+impl<T: Real, I: Index> IrreducibleBlock<T, I> {
+    /// PROTOTYPE(#563): a shifted block reports its raise `eps` as a clamp, carrying `c`.
+    pub(super) fn shifted(mut self, eps: f64, near_null: Option<f64>) -> Self {
+        let mut clamp = self.clamp.take().map_or(
+            Clamp {
+                violation: eps,
+                scaling: super::ScalingOutcome::Certified,
+                near_null: None,
+                near_null_vector: None,
+            },
+            |c| *c,
+        );
+        clamp.violation = clamp.violation.max(eps);
+        clamp.near_null = near_null;
+        let n = self.off_diagonal.n();
+        clamp.near_null_vector = near_null.map(|_| {
+            (0..n)
+                .map(|i| crate::widen(self.congruence.factor(i)))
+                .collect()
+        });
+        self.clamp = Some(Box::new(clamp));
+        self
     }
 }
 

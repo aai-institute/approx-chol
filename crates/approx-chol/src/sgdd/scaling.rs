@@ -74,6 +74,14 @@ pub struct Clamp {
     pub violation: f64,
     /// What the scaling proved about the violation.
     pub scaling: ScalingOutcome,
+    /// PROTOTYPE(#563): a shifted block's `c = 1/(1ᵀM1) − 1/(1ᵀM̃1)`, `M̃` the raised `M` its factor approximates: the near-null correction `c (F1)(F1)ᵀ` restores `M`'s energy along `F1`.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing))]
+    pub near_null: Option<f64>,
+    /// PROTOTYPE(#563): `F1` over the whole block in its local order, eliminated side first; a complement's is its tail.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing))]
+    pub near_null_vector: Option<Box<[f64]>>,
 }
 
 /// What a component's scaling proved: whether a certificate of generalized diagonal dominance exists.
@@ -171,6 +179,8 @@ impl ScaleVector {
         (deficit > 0.0).then(|| Clamp {
             violation: violation.max(deficit),
             scaling,
+            near_null: None,
+            near_null_vector: None,
         })
     }
 

@@ -110,7 +110,7 @@ impl<T: Real> Congruence<T> {
     }
 
     /// `f_i`, vertex `i`'s entry of `F·1`.
-    pub(super) fn factor(&self, i: usize) -> T {
+    pub(crate) fn factor(&self, i: usize) -> T {
         match self {
             Self::Identity => T::one(),
             Self::NegateFrom(first) if i >= *first => -T::one(),

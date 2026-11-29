@@ -199,7 +199,12 @@ fn gram_times(g: &disjoint::Disjoint, x: &[f64], out: &mut [f64]) {
 }
 
 /// PCG on `A x = b`, `b = A r` (consistent where `A` is singular), preconditioned by `inverse`: the iterations to `‖b − Ax‖ ≤ 1e-8 ‖b‖`, at most 1000, and the final relative residual.
-fn pcg(times: &Times<'_>, inverse: &ApproxInverse<f64>, threads: Threads) -> (usize, f64) {
+fn pcg(
+    times: &Times<'_>,
+    inverse: &ApproxInverse<f64>,
+    corrections: &[Correction],
+    threads: Threads,
+) -> (usize, f64) {
     let n = inverse.n();
     let r0: Vec<f64> = (0..n).map(|i| ((i as f64) * 1.3 + 0.2).cos()).collect();
     let mut b = vec![0.0; n];
@@ -209,6 +214,12 @@ fn pcg(times: &Times<'_>, inverse: &ApproxInverse<f64>, threads: Threads) -> (us
     let precondition = |r: &[f64]| {
         let mut z = r.to_vec();
         inverse.apply(&mut z[..], threads).expect("applies");
+        for (c, vertices, f) in corrections {
+            let t: f64 = vertices.iter().zip(f).map(|(&v, &f)| f * r[v]).sum();
+            for (&v, &f) in vertices.iter().zip(f) {
+                z[v] += c * t * f;
+            }
+        }
         z
     };
     let mut z = precondition(&r);
@@ -244,12 +255,22 @@ fn pcg(times: &Times<'_>, inverse: &ApproxInverse<f64>, threads: Threads) -> (us
 struct Reduction {
     outcomes: [usize; 3],
     violation: f64,
+    /// Each shifted component's near-null correction: `c`, its vertices and `F1` there.
+    corrections: Vec<Correction>,
     factor: Box<dyn FnOnce(Config, Threads) -> ApproxInverse<f64>>,
 }
 
-fn summary<'c>(clamps: impl Iterator<Item = approx_chol::Clamped<'c>>) -> ([usize; 3], f64) {
-    let (mut outcomes, mut violation) = ([0; 3], 0.0f64);
+/// `c`, the vertices and `F1` of a near-null correction `c (F1)(F1)ᵀ`.
+type Correction = (f64, Vec<usize>, Vec<f64>);
+
+fn summary<'c>(
+    clamps: impl Iterator<Item = approx_chol::Clamped<'c>>,
+) -> ([usize; 3], f64, Vec<Correction>) {
+    let (mut outcomes, mut violation, mut corrections) = ([0; 3], 0.0f64, Vec::new());
     for c in clamps {
+        if let Some((scalar, z)) = c.near_null() {
+            corrections.push((scalar, c.vertices().collect(), z.to_vec()));
+        }
         let clamp = c.clamp();
         let k = match clamp.scaling {
             ScalingOutcome::Certified => 0,
@@ -259,23 +280,25 @@ fn summary<'c>(clamps: impl Iterator<Item = approx_chol::Clamped<'c>>) -> ([usiz
         outcomes[k] += 1;
         violation = violation.max(clamp.violation);
     }
-    (outcomes, violation)
+    (outcomes, violation, corrections)
 }
 
 fn of_complement(c: Complement<f64>) -> Reduction {
-    let (outcomes, violation) = summary(c.clamps());
+    let (outcomes, violation, corrections) = summary(c.clamps());
     Reduction {
         outcomes,
         violation,
+        corrections,
         factor: Box::new(move |config, threads| c.factor(config, threads)),
     }
 }
 
 fn of_sgdd(s: Sgdd<f64>) -> Reduction {
-    let (outcomes, violation) = summary(s.clamps());
+    let (outcomes, violation, corrections) = summary(s.clamps());
     Reduction {
         outcomes,
         violation,
+        corrections,
         factor: Box::new(move |config, threads| s.factor(config, threads)),
     }
 }
@@ -344,6 +367,7 @@ fn main() {
     let Reduction {
         outcomes,
         violation,
+        corrections,
         factor,
     } = reduction;
     let start = Instant::now();
@@ -361,7 +385,12 @@ fn main() {
         Box::new(move |x: &[f64], out: &mut [f64]| gram_times(g, x, out))
     };
     let start = Instant::now();
-    let (pcg_iterations, pcg_residual) = pcg(&*times, &inverse, threads);
+    // `PROBE_NEAR_NULL`: the preconditioner adds each shifted component's correction.
+    let corrections = match std::env::var_os("PROBE_NEAR_NULL") {
+        Some(_) => corrections,
+        None => Vec::new(),
+    };
+    let (pcg_iterations, pcg_residual) = pcg(&*times, &inverse, &corrections, threads);
     let pcg_s = start.elapsed().as_secs_f64();
     let bits = (x.iter().map(|v| v.to_bits())).chain([
         violation.to_bits(),

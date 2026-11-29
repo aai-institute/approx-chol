@@ -144,19 +144,27 @@ impl<T: Real> Complement<T> {
 }
 
 /// A clamped component of `A`, borrowed from its reduction before factoring.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Clamped<'s> {
     slots: Slots<'s>,
     clamp: &'s Clamp,
+    /// PROTOTYPE(#563): `F1` on its vertices, in their order, where it carries a near-null correction.
+    scales: Option<std::rc::Rc<[f64]>>,
 }
 
 impl<'s> Clamped<'s> {
     /// Each clamped block of `packed` on its set of the order.
     fn of<B: CoupledBlock, T>(packed: &'s Packed<B, T>) -> impl Iterator<Item = Self> {
         (packed.coupled.iter().enumerate()).filter_map(|(k, block)| {
+            let clamp = block.clamp()?;
+            let slots = packed.order.slots(k);
+            let scales = clamp
+                .near_null
+                .map(|_| (0..slots.len()).map(|i| block.scale(i)).collect());
             Some(Self {
-                slots: packed.order.slots(k),
-                clamp: block.clamp()?,
+                slots,
+                clamp,
+                scales,
             })
         })
     }
@@ -169,6 +177,12 @@ impl<'s> Clamped<'s> {
     /// How the reduction clamped the component's rows to make it dominant.
     pub fn clamp(&self) -> &'s Clamp {
         self.clamp
+    }
+
+    /// PROTOTYPE(#563): `(c, F1)` of a shifted block's near-null correction `c (F1)(F1)ᵀ`, `F1` over [`vertices`](Self::vertices).
+    #[doc(hidden)]
+    pub fn near_null(&self) -> Option<(f64, &[f64])> {
+        Some((self.clamp.near_null?, self.scales.as_deref()?))
     }
 }
 

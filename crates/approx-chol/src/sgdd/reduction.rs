@@ -296,13 +296,24 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
                 true => r,
                 false => r + widen(d) * eps / (1.0 + eps),
             });
-            let ground: Vec<T> = ground.map(|g| narrow(g.max(0.0))).collect();
+            let ground: Vec<f64> = ground.collect();
+            // `1ᵀM̃1` sums the raised surpluses; `1ᵀM1` drops each row's `ε m_ii` again.
+            let raise: f64 = (self.rows.diagonal.iter())
+                .map(|&d| widen(d) * eps / (1.0 + eps))
+                .sum();
+            let shifted: f64 = ground.iter().sum();
+            let unshifted = shifted - raise;
+            let near_null = (unshifted > 0.0 && shifted > unshifted)
+                .then(|| 1.0 / unshifted - 1.0 / shifted)
+                .filter(|c| c.is_finite());
+            let ground: Vec<T> = ground.iter().map(|&g| narrow(g.max(0.0))).collect();
             self.degrees.take();
             let (vector, report) = (self.vector, self.clamped);
             let grounding = Grounding::of(ground)
                 .kept(None)
                 .map_err(|i| out_of_range(self.m.vertices(), i))?;
-            return Ok((self.m).block(Balance::Balanced, grounding, vector, report));
+            let block = (self.m).block(Balance::Balanced, grounding, vector, report);
+            return Ok(block.shifted(eps, near_null));
         }
         let stated = surplus.stated(&self);
         let in_band = stated.is_none() && within_band::<T>(ones, trace);
