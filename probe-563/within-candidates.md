@@ -1,0 +1,30 @@
+| panel | build | runs | solve s (median, min–max) | iterations | certified | end peak MB | x hashes |
+|---|---|---|---|---|---|---|---|
+| akm_mobility0.05_near_shared_year_1000k_full | base | 5 | 0.553 (0.533–0.583) | 52 | True | 351 | 8e45e13b |
+| akm_mobility0.05_near_shared_year_1000k_full | s5 | 5 | 0.461 (0.445–0.481) | 53 | True | 345 | a30a46c8 |
+| akm_mobility0.05_near_shared_year_1000k_full | s7 | 5 | 0.514 (0.506–0.616) | 53 | True | 348 | 94cff1ea |
+| akm_mobility0.05_near_shared_year_1000k_full | s9 | 5 | 0.519 (0.504–0.638) | 53 | True | 340 | b590f91d |
+| akm_mobility0.05_near_shared_year_4000k_full | base | 3 | 2.270 (2.257–2.360) | 60 | True | 1171 | 9f7036fb |
+| akm_mobility0.05_near_shared_year_4000k_full | s5 | 3 | 1.773 (1.734–1.828) | 60 | True | 1134 | af2e2da5 |
+| akm_mobility0.05_near_shared_year_4000k_full | s7 | 3 | 2.104 (1.993–2.224) | 60 | True | 1145 | 7aad3386 |
+| akm_mobility0.05_near_shared_year_4000k_full | s9 | 3 | 2.088 (2.028–2.112) | 60 | True | 1121 | 1a307049 |
+| akm_sorting1e4_independent_1000k | base | 5 | 0.716 (0.695–0.728) | 40 | True | 810 | 4c406dfa |
+| akm_sorting1e4_independent_1000k | s5 | 5 | 0.789 (0.776–0.992) | 40 | True | 845 | 2647abd4 |
+| akm_sorting1e4_independent_1000k | s7 | 5 | 0.795 (0.781–0.944) | 40 | True | 862 | 84686531 |
+| akm_sorting1e4_independent_1000k | s9 | 5 | 0.796 (0.776–0.801) | 40 | True | 850 | 6804d68f |
+| akm_sorting1e4_intercepts_1000k | base | 5 | 0.275 (0.260–0.302) | 29 | True | 232 | caa94ac5 |
+| akm_sorting1e4_intercepts_1000k | s5 | 5 | 0.269 (0.262–0.292) | 29 | True | 231 | caa94ac5 |
+| akm_sorting1e4_intercepts_1000k | s7 | 5 | 0.271 (0.264–0.284) | 29 | True | 229 | caa94ac5 |
+| akm_sorting1e4_intercepts_1000k | s9 | 5 | 0.275 (0.263–0.294) | 29 | True | 231 | caa94ac5 |
+| akm_sorting1e4_near_shared_year_1000k | base | 5 | 1.774 (1.742–1.806) | 104 | True | 844 | 09645393 |
+| akm_sorting1e4_near_shared_year_1000k | s5 | 5 | 1.794 (1.778–2.023) | 146 | True | 872 | 19d12ec2 |
+| akm_sorting1e4_near_shared_year_1000k | s7 | 5 | 1.660 (1.637–1.825) | 116 | True | 881 | a0e35567 |
+| akm_sorting1e4_near_shared_year_1000k | s9 | 5 | 1.599 (1.570–1.816) | 108 | True | 875 | 374c2d11 |
+| akm_sorting1e4_near_shared_year_1000k_weighted | base | 5 | 2.005 (1.949–2.025) | 96 | True | 855 | c411766a |
+| akm_sorting1e4_near_shared_year_1000k_weighted | s5 | 5 | 1.581 (1.573–1.597) | 136 | True | 870 | 42749f30 |
+| akm_sorting1e4_near_shared_year_1000k_weighted | s7 | 5 | 1.586 (1.555–1.598) | 102 | True | 885 | fdbee02c |
+| akm_sorting1e4_near_shared_year_1000k_weighted | s9 | 5 | 1.602 (1.555–1.763) | 97 | True | 848 | 30cc3684 |
+| akm_sorting1e4_shared_year_1000k_full | base | 5 | 1.218 (1.181–1.294) | 72 | True | 873 | e9e41537 |
+| akm_sorting1e4_shared_year_1000k_full | s5 | 5 | 1.223 (1.221–2.317) | 72 | True | 903 | e489641a |
+| akm_sorting1e4_shared_year_1000k_full | s7 | 5 | 1.251 (1.200–3.276) | 72 | True | 904 | 75c8e9ef |
+| akm_sorting1e4_shared_year_1000k_full | s9 | 5 | 1.260 (1.214–1.731) | 72 | True | 903 | a129a9fd |
