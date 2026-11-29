@@ -340,7 +340,7 @@ pub(crate) struct Block<T, I> {
     cholesky: Cholesky<T, I>,
     grounding_unproven: bool,
     clamp: Option<Box<Clamp>>,
-    /// A shifted block's `c`: its solve adds `c (F·1)(F·1)ᵀ b`, restoring the energy the shift took along `F·1`.
+    /// A shifted block's `c`: its solve adds `c (F·1)(F·1)ᵀ b`, a coarse correction giving back the block's energy along `F·1`.
     near_null: Option<f64>,
 }
 
@@ -510,9 +510,9 @@ impl<T: Real, I: Index> Block<T, I> {
                 .checked_sub(elimination.n_eliminated())
                 .filter(|&kept| kept == elimination.n_kept()),
         };
-        // Only a grounded block is shifted: a floating one projects `F·1` out, which `c` would add back.
+        // A build writes `c` only beside a shift's clamp.
         let near_null =
-            (self.near_null).is_none_or(|c| c.is_finite() && c > 0.0 && !self.cholesky.singular());
+            (self.near_null).is_none_or(|c| c.is_finite() && c > 0.0 && self.clamp.is_some());
         kept.is_some_and(|kept| {
             kept > 0 && near_null && self.congruence.holds(n) && self.cholesky.solves(kept)
         })

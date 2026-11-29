@@ -11,10 +11,10 @@ use crate::{narrow, widen, Index, Real, Threads};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScalingPolicy {
-    #[cfg_attr(feature = "serde", serde(deserialize_with = "tolerance"))]
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "unit"))]
     tolerance: f64,
     max_iterations: usize,
-    #[cfg_attr(feature = "serde", serde(deserialize_with = "shift"))]
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "unit"))]
     shift: f64,
 }
 
@@ -22,17 +22,11 @@ fn admits(tolerance: f64) -> bool {
     (0.0..1.0).contains(&tolerance)
 }
 
+/// A policy's tolerance or shift, each in `[0, 1)`.
 #[cfg(feature = "serde")]
-fn shift<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
-    let shift = <f64 as serde::Deserialize>::deserialize(deserializer)?;
-    (admits(shift).then_some(shift)).ok_or_else(|| serde::de::Error::custom("shift outside [0, 1)"))
-}
-
-#[cfg(feature = "serde")]
-fn tolerance<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
-    let tolerance = <f64 as serde::Deserialize>::deserialize(deserializer)?;
-    (admits(tolerance).then_some(tolerance))
-        .ok_or_else(|| serde::de::Error::custom("tolerance outside [0, 1)"))
+fn unit<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let value = <f64 as serde::Deserialize>::deserialize(deserializer)?;
+    (admits(value).then_some(value)).ok_or_else(|| serde::de::Error::custom("outside [0, 1)"))
 }
 
 impl ScalingPolicy {
@@ -45,7 +39,7 @@ impl ScalingPolicy {
         })
     }
 
-    /// Scales a block short of dominance until `(1 + shift)I − N` is dominant rather than until it settles whether `N`'s `ρ` reaches `1`: its diagonal is raised by `1 + shift`, every row's surplus grounds it, and the factor restores its energy along `F·1`; it reports a certified [`Clamp`] of `shift`, never below twice the block's rounding band, as its rows need to hold their ground past it. A frustrated block, which never floats, is raised and grounded alike, without the correction; a Gram block certified by its null vector is not scaled, so not shifted. `0` keeps the settling iteration. `None` unless `0 ≤ shift < 1`.
+    /// Scales a block short of dominance until `(1 + shift)I − N` is dominant rather than until it settles whether `N`'s `ρ` reaches `1`: its diagonal is raised by `1 + shift`, every row's surplus grounds it, and the factor adds the block's energy along `F·1` back as a coarse correction; it reports a certified [`Clamp`] of `shift`, floored at twice the iteration's rounding band. A row whose share of the shift sits within its own rounding, as a row of high degree may in `f32`, grounds on rounding, as an unshifted row does. A frustrated block, which never floats, is raised and grounded alike, without the correction; a Gram block certified by its null vector is not scaled, so not shifted. `0` keeps the settling iteration. `None` unless `0 ≤ shift < 1`.
     pub fn with_shift(self, shift: f64) -> Option<Self> {
         admits(shift).then_some(Self { shift, ..self })
     }
@@ -248,7 +242,7 @@ pub(super) fn relax<T: Real, I: Index>(
     let slack = policy.slack(widen(T::epsilon()));
     let mut iteration =
         InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations)?;
-    // The certificate leaves each row `shift/2`: at `2·band` at least, it stays past the band its rows are read against.
+    // The certificate leaves each row `shift/2`: at `2·band`, at least the iteration's rounding, so the raise does not vanish in it.
     let shift = (policy.shift > 0.0).then(|| policy.shift.max(2.0 * band));
     if let Some(shift) = shift {
         if let Some(y) = iteration.shifted(shift) {

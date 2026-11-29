@@ -353,7 +353,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             .map(move |(i, (s, &abs))| s > widen(abs) || stated(i, s))
     }
 
-    /// A shifted `M`, its diagonal raised by `1 + shift`, grounded on every row's surplus with no float decision: as `Ny ≤ (1 + shift/2) y`, each row holds about `shift/2 · m_ii`, past its band, as [`relax`](scaling::relax) floors the shift at twice it, so `M`'s own rows find it, as [`RowSurplus`] reads them; a Gram's `V`, and the `(ones, trace)` it summed for the unraised `M`, would add nothing. Its factor carries `c = 1/(1ᵀM1)`, an additive coarse correction along `F·1` (Nicolaides 1987), which restores what the raise took from `M`'s near-null direction, unless `1ᵀM1` is within [`within_band`] of singular: there `c` would be rounding's. The prototype's `c` less `1/(1ᵀM̃1)` solved alike on every case #566 measured.
+    /// A shifted `M`, its diagonal raised by `1 + shift`, grounded on every row's surplus with no float decision: as `Ny ≤ (1 + shift/2) y`, each row holds about `shift/2 · m_ii`, which `M`'s own rows find as [`RowSurplus`] reads them, a row within its rounding clipped to none as there; a Gram's `V`, and the `(ones, trace)` it summed for the unraised `M`, would add nothing. Its factor carries `c = 1/(1ᵀM1)`, the two-level additive coarse correction along `F·1` ("AD" in Tang, Nabben, Vuik, Erlangga, J. Sci. Comput. 39 (2009)), which gives back `M`'s energy along its near-null direction, unless `1ᵀM1` is within [`within_band`] of singular: there `c` would be rounding's. It leaves `PA` between `1` and `2` along `F·1`.
     fn shifted(self, shift: f64) -> Result<IrreducibleBlock<T, I>, BuildError> {
         let (ones, trace) = self.band();
         // `ε·1ᵀM̃1 − ε·1ᵀM1`, the raise summed: `ε·tr M̃ · shift/(1 + shift)`.
@@ -361,6 +361,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         let unraised = ones - raised;
         let near_null = (!within_band::<T>(unraised, trace - raised))
             .then(|| widen(T::epsilon()) / unraised)
+            // Finite for any positive `unraised`: only a `NaN` sum is dropped.
             .filter(|c| c.is_finite());
         let grounding = (RowSurplus.grounds(&self))
             .kept(None)
