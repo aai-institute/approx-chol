@@ -657,7 +657,7 @@ fn solved_in(a: &(Vec<u32>, Vec<u32>, Vec<f64>), policy: ScalingPolicy) -> Optio
     crate::common::pcg::pcg_iterations(|x| times(a, x), precondition, &b, 1e-8, 500)
 }
 
-/// The near-null correction gives back what the shift took along `F·1`: the shifted factor solves within two iterations of the settled one (17 against 16; 26 uncorrected), and reports the shift.
+/// With the near-null correction added along `F·1`, the shifted factor solves within two iterations of the settled one (17 against 16; 26 uncorrected), and reports the shift.
 #[test]
 fn a_shifted_factor_solves_a_near_singular_block_as_the_settled_one_does() {
     // Within's near-shared blocks in small: `ρ(N) = 1 − 1.5e-9`.

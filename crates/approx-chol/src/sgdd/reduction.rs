@@ -353,7 +353,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             .map(move |(i, (s, &abs))| s > widen(abs) || stated(i, s))
     }
 
-    /// A shifted `M`, its diagonal raised by `1 + shift`, grounded on every row's surplus with no float decision: as `Ny ≤ (1 + shift/2) y`, each row holds about `shift/2 · m_ii`, which `M`'s own rows find as [`RowSurplus`] reads them, a row within its rounding clipped to none as there; a Gram's `V`, and the `(ones, trace)` it summed for the unraised `M`, would add nothing. Its factor carries `c = 1/(1ᵀM1)`, the two-level additive coarse correction along `F·1` ("AD" in Tang, Nabben, Vuik, Erlangga, J. Sci. Comput. 39 (2009)), unless `1ᵀM1` is within [`within_band`] of singular: there `c` would be rounding's.
+    /// A shifted `M`, its diagonal raised by `1 + shift`, grounded on every row's surplus, with no float decision on the rows: as `Ny ≤ (1 + shift/2) y`, each row holds about `shift/2 · m_ii`, which `M`'s own rows find as [`RowSurplus`] reads them, a row within its rounding clipped to none as there; a Gram's `V`, and the `(ones, trace)` it summed for the unraised `M`, would add nothing. Its factor carries `c = 1/(1ᵀM1)`, the two-level additive coarse correction along `F·1` ("AD" in Tang, Nabben, Vuik, Erlangga, J. Sci. Comput. 39 (2009)), unless `1ᵀM1` is within [`within_band`] of singular, where `c` would be rounding's, or no row holds a surplus, where the factor projects `F·1` out.
     fn shifted(self, shift: f64) -> Result<IrreducibleBlock<T, I>, BuildError> {
         let (ones, trace) = self.band();
         // `ε·1ᵀM̃1 − ε·1ᵀM1`, the raise summed: `ε·tr M̃ · shift/(1 + shift)`.
