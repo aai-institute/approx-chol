@@ -88,6 +88,12 @@ use inflight::parallel::Blocks;
 pub use inflight::parallel::Threads;
 pub use sgdd::{Clamp, ScalingOutcome, ScalingPolicy};
 
+/// PROTOTYPE(#561): scaling rounds run since the process started, summed over every block.
+#[doc(hidden)]
+pub fn probe_rounds() -> usize {
+    sgdd::PROBE_ROUNDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The scalar every stage computes in: `f32` or `f64`, each summed in `f64`, which holds it exactly.
 pub trait Real: Float + TotalOrder + Debug + Send + Sync + 'static + seal::Real {}
 

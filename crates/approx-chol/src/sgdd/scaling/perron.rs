@@ -194,6 +194,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             }
             self.patience = self.patience.saturating_mul(2);
         }
+        crate::sgdd::PROBE_ROUNDS.fetch_add(self.iterations, std::sync::atomic::Ordering::Relaxed);
         let (y, bracket) = self.best;
         let scaling = if bracket.certifies(tolerance) {
             ScalingOutcome::Certified

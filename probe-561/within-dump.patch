@@ -1,0 +1,52 @@
+diff --git a/crates/within/src/system/gramian.rs b/crates/within/src/system/gramian.rs
+index 3dba4ad..656b29d 100644
+--- a/crates/within/src/system/gramian.rs
++++ b/crates/within/src/system/gramian.rs
+@@ -424,6 +424,47 @@ impl<'p> Gramian<'p> {
+             side(&rows, pair.rows.term, pair.rows.column),
+             side(&cols, pair.cols.term, pair.cols.column),
+         );
++        // PROBE(approx-chol#561): `PROBE_DUMP_DIR`, each raw block's factor and shape, for replay in approx-chol.
++        if let (Some(dir), Some(_)) = (std::env::var_os("PROBE_DUMP_DIR"), raw) {
++            let values = |term: &TermBlock<'p>, t: usize, column: usize| -> Option<&'r [f64]> {
++                let raw = raw.and_then(|r| match r.columns.is_empty() {
++                    true => r.loadings[t].as_deref(),
++                    false => r.columns[t].get(column).and_then(Option::as_deref),
++                });
++                term.loading(column).and(raw).or(term.loading(column))
++            };
++            let x = values(&rows, pair.rows.term, pair.rows.column);
++            let y = values(&cols, pair.cols.term, pair.cols.column);
++            let s = self.design.split.weights.sqrt();
++            let kind: u64 = match &shape {
++                BlockShape::Kept { .. } => 2,
++                BlockShape::Complement { side: Side::Left, .. } => 0,
++                BlockShape::Complement { side: Side::Right, .. } => 1,
++            };
++            let (a, b) = (rows.levels(), cols.levels());
++            let mut out: Vec<u8> = Vec::new();
++            let header = [
++                rows.layout().n_levels() as u64,
++                cols.layout().n_levels() as u64,
++                a.len() as u64,
++                kind,
++                x.is_some() as u64,
++                y.is_some() as u64,
++                s.is_some() as u64,
++            ];
++            out.extend(b"ACDUMP01");
++            header.iter().for_each(|v| out.extend(v.to_le_bytes()));
++            a.iter().for_each(|v| out.extend(v.to_le_bytes()));
++            b.iter().for_each(|v| out.extend(v.to_le_bytes()));
++            for arr in [x, y, s].into_iter().flatten() {
++                arr.iter().for_each(|v| out.extend(v.to_le_bytes()));
++            }
++            let name = format!(
++                "t{}c{}_t{}c{}_k{kind}.bin",
++                pair.rows.term, pair.rows.column, pair.cols.term, pair.cols.column
++            );
++            std::fs::write(std::path::Path::new(&dir).join(name), out).expect("dump written");
++        }
+         let factor = match self.design.split.weights.sqrt() {
+             Some(s) => BipartiteFactorWidth2::scaled(left, right, s),
+             None => BipartiteFactorWidth2::new(left, right),

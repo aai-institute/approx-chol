@@ -19,3 +19,7 @@ pub(crate) type Reduced<T, I> = Summands<IrreducibleBlock<T, I>, I, T>;
 
 /// A bipartite `A`'s Schur complement onto one side, reduced; every vertex in the kept side's numbering.
 pub(crate) type ReducedComplement<T, I> = Summands<BlockComplement<T, I>, I, T>;
+
+/// PROTOTYPE(#561): scaling rounds, summed over every block.
+pub(crate) static PROBE_ROUNDS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
