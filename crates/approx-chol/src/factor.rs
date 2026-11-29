@@ -846,7 +846,9 @@ mod budget {
         }
         let gram = FactorWidth2::new(first as usize, (&a, &x), (&b, &y)).expect("valid gram");
         for iterations in [0, 8] {
-            let policy = ScalingPolicy::new(1e-9, iterations).expect("valid policy");
+            let policy = (ScalingPolicy::new(1e-9, iterations))
+                .and_then(|p| p.with_shift(0.0))
+                .expect("valid policy");
             check(&|threads| {
                 fingerprint(ApproxInverse::build(
                     Reduced::<_, u32>::reduce(gram.into(), policy, threads)
@@ -944,7 +946,9 @@ mod budget {
         }
         let csr = CsrRef::new(n as usize, &ptrs, &columns, &values).expect("valid csr");
         for iterations in [0, 8, 100] {
-            let policy = ScalingPolicy::new(1e-9, iterations).expect("valid policy");
+            let policy = (ScalingPolicy::new(1e-9, iterations))
+                .and_then(|p| p.with_shift(0.0))
+                .expect("valid policy");
             check(&|threads| {
                 fingerprint(ApproxInverse::build(
                     Reduced::<_, u32>::reduce(csr.into(), policy, threads)

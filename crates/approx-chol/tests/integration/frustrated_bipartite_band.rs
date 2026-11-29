@@ -103,7 +103,7 @@ fn a_frustrated_kept_side_as_large_as_exact_max_dim_solves_exactly() {
         exact_max_dim: n_left.min(n_right),
         ..Config::default()
     };
-    let factor = factorize_with(g.view(), config, ScalingPolicy::default()).unwrap();
+    let factor = factorize_with(g.view(), config, crate::common::scaling::settling()).unwrap();
     let failure = unstable(&m, |b| factor.solve(b).unwrap());
     assert!(failure.is_none(), "{failure:?}");
 }

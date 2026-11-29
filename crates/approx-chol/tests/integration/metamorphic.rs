@@ -113,7 +113,7 @@ cases! {
 #[test]
 fn a_scaled_floating_block_projects_its_null_vector_out() {
     use approx_chol::input::CsrRef;
-    use approx_chol::{factorize, ApproxInverse};
+    use approx_chol::ApproxInverse;
 
     let graph = grid(30, 30);
     let d: Vec<f64> = (0..graph.n)
@@ -125,7 +125,12 @@ fn a_scaled_floating_block_projects_its_null_vector_out() {
         .map(|(i, k)| d[i] * values[k] * d[columns[k]])
         .collect();
     let csr = CsrRef::new(graph.n, &ptrs, &columns, &scaled).unwrap();
-    let factor: ApproxInverse = factorize(csr).unwrap();
+    let factor: ApproxInverse = approx_chol::factorize_with(
+        csr,
+        approx_chol::Config::default(),
+        crate::common::scaling::settling(),
+    )
+    .unwrap();
     assert!(factor.components().all(|component| component.floats()));
 
     let norm = |v: &[f64]| v.iter().map(|v| v * v).sum::<f64>().sqrt();

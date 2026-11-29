@@ -101,11 +101,16 @@ fn scaled_grid<T: Real>() -> String {
         }
         factor
     };
-    let at_once: ApproxInverse<T> = factor(ScalingPolicy::new(1e-9, 0).unwrap());
+    let settling = |iterations| {
+        ScalingPolicy::new(1e-9, iterations)
+            .and_then(|p| p.with_shift(0.0))
+            .unwrap()
+    };
+    let at_once: ApproxInverse<T> = factor(settling(0));
     let unsettled = |c: Component<'_, T>| c.clamp().is_some_and(|c| c.scaling == Unsettled);
     assert!(at_once.components().any(unsettled), "relax never ran");
-    let stopped = factor(ScalingPolicy::new(1e-9, 8).unwrap());
-    let settled = factor(ScalingPolicy::default());
+    let stopped = factor(settling(8));
+    let settled = factor(crate::common::scaling::settling());
     let shifted = factor(ScalingPolicy::default().with_shift(3e-5).unwrap());
     format!("{at_once:?}{stopped:?}{settled:?}{shifted:?}")
 }
@@ -175,8 +180,8 @@ const MANY: [usize; 200] = [64; 200];
 const NESTED: [usize; 8] = [64, 3000, 64, 3000, 64, 64, 64, 64];
 
 #[rstest]
-#[case::at_once(ScalingPolicy::new(1e-9, 0).unwrap(), true)]
-#[case::settled(ScalingPolicy::default(), false)]
+#[case::at_once(ScalingPolicy::new(1e-9, 0).and_then(|p| p.with_shift(0.0)).unwrap(), true)]
+#[case::settled(crate::common::scaling::settling(), false)]
 #[case::shifted(ScalingPolicy::default().with_shift(3e-5).unwrap(), false)]
 fn gram_blocks_are_bit_identical_across_thread_counts(
     #[values(&MANY[..], &NESTED[..])] sizes: &[usize],

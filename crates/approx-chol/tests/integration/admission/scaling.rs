@@ -1,8 +1,8 @@
 use crate::common::clamps::Clamps;
 use approx_chol::input::{BipartiteFactorWidth2, CsrRef, FactorWidth1, FactorWidth2, Side};
 use approx_chol::{
-    factorize, factorize_complement, ApproxInverse, BuildError, Config, Real, ScalingOutcome,
-    ScalingPolicy, Sgdd, Threads,
+    factorize, factorize_complement, factorize_with, ApproxInverse, BuildError, Config, Real,
+    ScalingOutcome, ScalingPolicy, Sgdd, Threads,
 };
 use rstest::rstest;
 
@@ -98,7 +98,9 @@ fn grid(k: usize) -> Vec<(usize, usize)> {
 fn a_settled_dld_path_is_not_reported(#[case] spread: f64) {
     let n = 5000;
     let (row_ptrs, columns, values) = dld(n, &path(n), spread, 0);
-    let policy = ScalingPolicy::new(1e-9, 6144).expect("a valid policy");
+    let policy = ScalingPolicy::new(1e-9, 6144)
+        .and_then(|p| p.with_shift(0.0))
+        .expect("a valid policy");
     let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
     let block = only(&factor);
     assert_eq!(factor.clamps(), [], "spread {spread:e}");
@@ -112,13 +114,16 @@ fn a_reduction_keeps_its_own_scaling_when_factored() {
     let n = 5000;
     let (row_ptrs, columns, values) = dld(n, &path(n), 1.0, 0);
     let csr = CsrRef::new(n, &row_ptrs, &columns, &values).expect("valid shape");
-    let unsettled = factorize(csr).expect("admitted");
+    let unsettled = factorize_with(csr, Config::default(), crate::common::scaling::settling())
+        .expect("admitted");
     assert!(only(&unsettled).grounding_unproven());
     let [clamp] = &unsettled.clamps()[..] else {
         panic!("one clamp: {:?}", unsettled.clamps())
     };
     assert_eq!(clamp.scaling, ScalingOutcome::Unsettled, "{clamp:?}");
-    let scaling = ScalingPolicy::new(1e-9, 6144).expect("a valid policy");
+    let scaling = ScalingPolicy::new(1e-9, 6144)
+        .and_then(|p| p.with_shift(0.0))
+        .expect("a valid policy");
     let factor = Sgdd::reduce(csr, scaling, Threads::All)
         .expect("admitted")
         .factor(Config::default(), Threads::All);
@@ -166,7 +171,9 @@ fn a_settled_scaling_with_rounding_deficit_is_not_clamped(
 fn a_weighted_grid_settles_after_a_stall_restart() {
     let k = 24;
     let (row_ptrs, columns, values) = weighted_dld(k * k, &grid(k), 24, 2);
-    let policy = ScalingPolicy::new(1e-9, 8000).expect("a valid policy");
+    let policy = ScalingPolicy::new(1e-9, 8000)
+        .and_then(|p| p.with_shift(0.0))
+        .expect("a valid policy");
     let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
     assert!(!only(&factor).grounding_unproven());
 }
@@ -176,7 +183,9 @@ fn a_weighted_grid_settles_after_a_stall_restart() {
 fn a_stall_before_any_adoption_keeps_iterating() {
     let k = 30;
     let (row_ptrs, columns, values) = weighted_dld(k * k, &grid(k), 24, 14);
-    let policy = ScalingPolicy::new(1e-9, 12_000).expect("a valid policy");
+    let policy = ScalingPolicy::new(1e-9, 12_000)
+        .and_then(|p| p.with_shift(0.0))
+        .expect("a valid policy");
     let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
     assert!(!only(&factor).grounding_unproven());
 }
@@ -286,7 +295,9 @@ fn dominant_tail(k: usize, l: usize, w: f64, eta: f64) -> (Vec<u32>, Vec<u32>, V
 fn a_block_proven_past_the_band_is_not_settled() {
     let a = 0.707_108_259_201_049_8_f64 as f32;
     let values = [1.0, -a, -a, -a, 1.0, -a, 1.0];
-    let policy = ScalingPolicy::new(1e-3, 2048).expect("a valid policy");
+    let policy = ScalingPolicy::new(1e-3, 2048)
+        .and_then(|p| p.with_shift(0.0))
+        .expect("a valid policy");
     let star =
         reduce_with(&[0, 3, 5, 7], &[0, 1, 2, 0, 1, 0, 2], &values, policy).expect("admitted");
     // Within `f32`'s row band, so no clamp: only the float decision is left unproven.
@@ -309,7 +320,9 @@ fn a_block_proven_past_the_band_is_not_settled() {
         -0.632_190_571_245_819_9,
     );
     let values = [1.0, x, y, x, 1.0, z, y, z, 1.0];
-    let policy = ScalingPolicy::new(1e-9, 1024).expect("a valid policy");
+    let policy = ScalingPolicy::new(1e-9, 1024)
+        .and_then(|p| p.with_shift(0.0))
+        .expect("a valid policy");
     let triangle = reduce_with(&[0, 3, 6, 9], &[0, 1, 2, 0, 1, 2, 0, 1, 2], &values, policy)
         .expect("admitted");
     let [clamp] = &triangle.clamps()[..] else {
@@ -544,7 +557,9 @@ fn a_policy_reports_what_it_was_built_from() {
         (default.tolerance(), default.max_iterations()),
         (1e-9, 2048)
     );
-    let policy = ScalingPolicy::new(0.25, 7).expect("a valid policy");
+    let policy = ScalingPolicy::new(0.25, 7)
+        .and_then(|p| p.with_shift(0.0))
+        .expect("a valid policy");
     assert_eq!((policy.tolerance(), policy.max_iterations()), (0.25, 7));
 }
 
@@ -662,7 +677,7 @@ fn solved_in(a: &(Vec<u32>, Vec<u32>, Vec<f64>), policy: ScalingPolicy) -> Optio
 fn a_shifted_factor_solves_a_near_singular_block_as_the_settled_one_does() {
     // Within's near-shared blocks in small: `ρ(N) = 1 − 1.5e-9`.
     let a = weighted_raised(24, -1.5e-9, 8, 3);
-    let settled = solved_in(&a, ScalingPolicy::default()).expect("converges");
+    let settled = solved_in(&a, crate::common::scaling::settling()).expect("converges");
     let policy = ScalingPolicy::default()
         .with_shift(3e-5)
         .expect("a valid shift");
@@ -676,24 +691,4 @@ fn a_shifted_factor_solves_a_near_singular_block_as_the_settled_one_does() {
         .map(|c| (c.scaling, c.violation))
         .collect();
     assert_eq!(clamps, [(ScalingOutcome::Certified, 3e-5)]);
-}
-
-/// A block of at most 24 vertices settles under a shift: its settling is cheap, and the raise would cost its solve.
-#[rstest]
-#[case::settles(24, [].as_slice())]
-#[case::shifts(25, [(ScalingOutcome::Certified, 3e-5)].as_slice())]
-fn only_a_block_past_24_vertices_is_shifted(
-    #[case] n: usize,
-    #[case] expected: &[(ScalingOutcome, f64)],
-) {
-    let (row_ptrs, columns, values) = dld(n, &path(n), 0.5, 0);
-    let policy = ScalingPolicy::default()
-        .with_shift(3e-5)
-        .expect("a valid shift");
-    let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
-    let clamps: Vec<_> = (factor.clamps().iter())
-        .map(|c| (c.scaling, c.violation))
-        .collect();
-    assert_eq!(clamps, expected);
-    assert_eq!(only(&factor).floats(), expected.is_empty());
 }

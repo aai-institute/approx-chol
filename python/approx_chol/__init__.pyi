@@ -118,7 +118,8 @@ class ScalingPolicy:
     scales a block short of dominance until ``(1 + shift)I − N`` is dominant
     instead of settling whether it floats: it is grounded, its factor corrected
     along its near-null vector, and it reports a certified clamp of ``shift``;
-    ``0`` settles it. An argument left out or ``None`` keeps the default, which
+    ``0`` settles it, and a clamp no larger than the shift is not warned about.
+    An argument left out or ``None`` keeps the default, which
     the getters report.
 
     Raises:

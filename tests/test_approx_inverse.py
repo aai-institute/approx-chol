@@ -277,7 +277,8 @@ def test_a_clamped_component_reads_its_clamp(off_diagonal, scaling):
     dominant = sp.csr_matrix(np.array([[2.0, -1.0], [-1.0, 2.0]]))
     with pytest.warns(RuntimeWarning):
         factor = approx_chol.factorize(
-            sp.csr_matrix(block_diag(pair.toarray(), dominant.toarray()))
+            sp.csr_matrix(block_diag(pair.toarray(), dominant.toarray())),
+            scaling=approx_chol.ScalingPolicy(shift=0.0),
         )
     clamped, unclamped = factor.components
     assert clamped.vertices.tolist() == [0, 1]

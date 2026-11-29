@@ -16,7 +16,12 @@ fn reduce<T: Real>(
     columns: &[u32],
     values: &[T],
 ) -> Result<ApproxInverse<T>, BuildError> {
-    reduce_with(row_ptrs, columns, values, ScalingPolicy::default())
+    reduce_with(
+        row_ptrs,
+        columns,
+        values,
+        crate::common::scaling::settling(),
+    )
 }
 
 fn reduce_with<T: Real>(

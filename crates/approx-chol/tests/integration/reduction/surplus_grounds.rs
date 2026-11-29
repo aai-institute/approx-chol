@@ -22,7 +22,12 @@ use super::cycle::Cycle;
 fn csr_chain_whose_row_surplus_outweighs_its_coupling_grounds() {
     let values = [1e200, -1.0, -1.0, 1e200, -1.0, -1.0, 1e-200];
     let csr = CsrRef::new(3, &[0u32, 2, 5, 7], &[0, 1, 0, 1, 2, 1, 2], &values).unwrap();
-    let factor = factorize(csr).unwrap();
+    let factor = approx_chol::factorize_with(
+        csr,
+        approx_chol::Config::default(),
+        crate::common::scaling::settling(),
+    )
+    .unwrap();
     assert_eq!(factor.solve(&[1e200, -1.0, 0.0]).unwrap(), [1.0, 0.0, 0.0]);
     assert!(!floats(&factor).contains(&true));
 }
@@ -31,7 +36,12 @@ fn csr_chain_whose_row_surplus_outweighs_its_coupling_grounds() {
 fn gram_chain_whose_row_surplus_outweighs_its_coupling_grounds() {
     let (x, y) = ([1e100, 1e100], [-1e-100, -1e-100]);
     let gram = FactorWidth2::new(3, (&[0u32, 1], &x), (&[1u32, 2], &y)).unwrap();
-    let factor = factorize(gram).unwrap();
+    let factor = approx_chol::factorize_with(
+        gram,
+        approx_chol::Config::default(),
+        crate::common::scaling::settling(),
+    )
+    .unwrap();
     let solution = factor.solve(&[1e200, 1e200, -1.0]).unwrap();
     let error = (solution.iter().zip([1.0, 1.0, 0.0])).map(|(s, e): (&f64, f64)| (s - e).abs());
     assert!(error.fold(0.0, f64::max) <= 1e-15, "{solution:?}");

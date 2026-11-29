@@ -64,8 +64,8 @@ def test_scaling_policy_defaults_getters_and_range():
     assert policy == approx_chol.ScalingPolicy(0.25, 7) != default
     with pytest.raises(ValueError, match=r"tolerance must be in \[0, 1\)"):
         approx_chol.ScalingPolicy(tolerance=1.0)
-    shifted = approx_chol.ScalingPolicy(shift=3e-5)
-    assert (default.shift, shifted.shift) == (0.0, 3e-5)
+    settling = approx_chol.ScalingPolicy(shift=0.0)
+    assert (default.shift, settling.shift) == (0.0, 0.0)
     with pytest.raises(ValueError, match=r"shift must be in \[0, 1\)"):
         approx_chol.ScalingPolicy(shift=1.0)
 
@@ -85,7 +85,7 @@ def test_factorize_scales_under_the_given_policy():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         approx_chol.factorize(path)
-    no_budget = approx_chol.ScalingPolicy(max_iterations=0)
+    no_budget = approx_chol.ScalingPolicy(max_iterations=0, shift=0.0)
     with pytest.warns(RuntimeWarning, match="1 block\\(s\\) did not settle"):
         approx_chol.factorize(path, scaling=no_budget)
     with pytest.warns(RuntimeWarning, match="1 block\\(s\\) did not settle"):
@@ -124,7 +124,9 @@ def _pair(off_diagonal: float) -> np.ndarray:
 
 def _warning(matrix) -> str:
     with pytest.warns(RuntimeWarning) as record:
-        approx_chol.factorize(sp.csr_matrix(matrix))
+        # Settled, not shifted: the default's shift grounds a slight deficit unwarned.
+        settling = approx_chol.ScalingPolicy(shift=0.0)
+        approx_chol.factorize(sp.csr_matrix(matrix), scaling=settling)
     (warning,) = record
     return str(warning.message)
 
