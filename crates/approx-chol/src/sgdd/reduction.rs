@@ -140,8 +140,13 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
                 let (m, abs) =
                     Congruent::scaled(self.vertices, self.entries.off_diagonal, signs, &scales)
                         .map_err(at)?;
+                // PROTOTYPE(#563): a shifted scaling raises `M`'s diagonal by `1 + ε`.
+                let raise = match vector {
+                    ScaleVector::Shifted { eps, .. } => 1.0 + eps,
+                    _ => 1.0,
+                };
                 let diagonal = (self.entries.rows.diagonal.iter().zip(&scales[..]))
-                    .map(|(&a, &f)| f * a * f)
+                    .map(|(&a, &f)| narrow::<T>(widen(f * a * f) * raise))
                     .collect();
                 (m, RowSums { diagonal, abs }, vector)
             }
@@ -204,6 +209,10 @@ trait Surplus<T: Real, I: Index> {
     }
     /// `M`'s grounds once it does not float.
     fn grounds(&self, folded: &Folded<'_, T, I>) -> Grounding<T>;
+    /// PROTOTYPE(#563): whether `residues` read `M`'s raised diagonal; a Gram's, from `V`, do not.
+    fn raised(&self) -> bool {
+        true
+    }
     /// `u`'s own rounding where a replay tracks it; none, so the flat clamp stands, by default.
     fn rounding(&self, _: &Folded<'_, T, I>) -> Option<NullRounding> {
         None
@@ -279,6 +288,22 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         (ones, trace): (f64, f64),
         surplus: &S,
     ) -> Result<IrreducibleBlock<T, I>, BuildError> {
+        // PROTOTYPE(#563): a shifted block is grounded on every row's surplus, its raised diagonal's `ε m_ii` included; no float decision.
+        if let ScaleVector::Shifted { eps, .. } = self.vector {
+            let raised = surplus.raised();
+            let residues = surplus.residues(&self).zip(&self.rows.diagonal);
+            let ground = residues.map(|(r, &d)| match raised {
+                true => r,
+                false => r + widen(d) * eps / (1.0 + eps),
+            });
+            let ground: Vec<T> = ground.map(|g| narrow(g.max(0.0))).collect();
+            self.degrees.take();
+            let (vector, report) = (self.vector, self.clamped);
+            let grounding = Grounding::of(ground)
+                .kept(None)
+                .map_err(|i| out_of_range(self.m.vertices(), i))?;
+            return Ok((self.m).block(Balance::Balanced, grounding, vector, report));
+        }
         let stated = surplus.stated(&self);
         let in_band = stated.is_none() && within_band::<T>(ones, trace);
         let certifier = surplus.certifier();

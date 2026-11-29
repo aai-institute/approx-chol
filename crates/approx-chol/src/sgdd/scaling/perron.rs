@@ -152,7 +152,19 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         let mut work = vec![0.0; n.n()];
         let unit = vec![1.0; n.n()];
         let open = (tolerance, band, f64::NEG_INFINITY);
-        let bracket = Bracket::of(n, &unit, &mut work, &rows, open)?;
+        let mut bracket = Bracket::of(n, &unit, &mut work, &rows, open)?;
+        let mut unit = unit;
+        // PROTOTYPE(#563): `start`, the identity's `y = √d` where its clamp is the smaller (#561).
+        if crate::sgdd::probe_scaling("start") {
+            let identity: Vec<f64> = n.inv_sqrt().iter().map(|&s| 1.0 / s).collect();
+            if let Ok(b) = Bracket::of(n, &identity, &mut work, &rows, open) {
+                if b.violation() < bracket.violation() {
+                    let floor = bracket.floor.max(b.floor);
+                    (unit, bracket) = (identity, b);
+                    bracket.floor = floor;
+                }
+            }
+        }
         Ok(Self {
             n,
             tolerance,
@@ -210,6 +222,36 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             settled: bracket.settled(tolerance, band),
         };
         (y, vector)
+    }
+
+    /// PROTOTYPE(#563): CG on `((1 + ε/2)I − N) y = 1` until a positive iterate has every ratio `(Ny)_i/y_i ≤ 1 + ε/2`: an exact solve has `Ny = αy − 1 < αy`. That `y`, or `None` at the budget or a refutation.
+    pub(super) fn shifted(&mut self, eps: f64) -> Option<Vec<f64>> {
+        let top = 1.0 + 0.5 * eps;
+        let ceiling = self.ceiling;
+        let reached = move |b: &Bracket| b.high <= top || b.refutes(ceiling);
+        if !reached(&self.best.1) {
+            // From the start `new` chose: `1`, or the identity's `√d` under `start`.
+            let peak = self.best.0.iter().copied().fold(0.0f64, f64::max);
+            let start = self.best.0.iter().map(|&y| y / peak).collect();
+            self.solve(top, start, reached);
+        }
+        let done = self.best.1.high <= top && !self.refuted;
+        if std::env::var_os("PROBE_TRACE").is_some() && self.n.n() > 10_000 {
+            let b = &self.best.1;
+            eprintln!(
+                "[563] m={} eps={eps:e} it={} high-1={:e} low={:e} refuted={} done={done}",
+                self.n.n(),
+                self.iterations,
+                b.high - 1.0,
+                b.low,
+                self.refuted
+            );
+        }
+        if done {
+            crate::sgdd::PROBE_ROUNDS
+                .fetch_add(self.iterations, std::sync::atomic::Ordering::Relaxed);
+        }
+        done.then(|| self.best.0.clone())
     }
 
     /// CG on `(αI − N) y = b`; each probed iterate, and a vanishing curvature's or refuting Rayleigh quotient's direction, replaces `best` when it ranks above it. Whether one did.

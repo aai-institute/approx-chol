@@ -47,6 +47,11 @@ impl<'a, T: Real, I: Index> Normalized<'a, T, I> {
         self.inv_sqrt.len()
     }
 
+    /// PROTOTYPE(#563): `D^{-1/2}`.
+    pub(super) fn inv_sqrt(&self) -> &[f64] {
+        &self.inv_sqrt
+    }
+
     /// `(αI − N) y = b` as CG solves it, with its right-hand side: a bipartite `N` on its kept side.
     pub(super) fn shifted<'s>(
         &'s self,

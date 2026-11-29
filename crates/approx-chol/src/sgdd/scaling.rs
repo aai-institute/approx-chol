@@ -110,6 +110,8 @@ pub(super) enum ScaleVector {
     Identity,
     /// `|u|` of a certified null vector, accurate relative to each entry.
     NullVector,
+    /// PROTOTYPE(#563): scales making `(1 + ε)I − N` dominant, `N y ≤ (1 + ε/2) y`: `M`'s diagonal is raised by `1 + ε`, and every row's surplus is a ground; no float decision.
+    Shifted { eps: f64, band: f64, violation: f64 },
     /// An inverse-iteration Perron vector settled to `band` relative to its peak: a row of `M_ii = μ_i²` sits within `band/μ_i`.
     // Spreads a ground as `1 − ρ` over every row, so a block within the band floats (#308).
     PerronVector {
@@ -151,7 +153,9 @@ impl ScaleVector {
         match self {
             Self::Identity => rounding.max(RATIO_BAND * epsilon),
             Self::NullVector => rounding + RATIO_BAND * epsilon,
-            Self::PerronVector { band, .. } => rounding + band / m_ii.sqrt(),
+            Self::PerronVector { band, .. } | Self::Shifted { band, .. } => {
+                rounding + band / m_ii.sqrt()
+            }
         }
     }
 
@@ -159,6 +163,7 @@ impl ScaleVector {
     pub(super) fn clamp(self, deficit: f64) -> Option<Clamp> {
         let (violation, scaling) = match self {
             Self::Identity | Self::NullVector => (0.0, ScalingOutcome::Certified),
+            Self::Shifted { violation, .. } => (violation, ScalingOutcome::Certified),
             Self::PerronVector {
                 violation, scaling, ..
             } => (violation, scaling),
@@ -216,7 +221,23 @@ pub(super) fn relax<T: Real, I: Index>(
     let rounding = rows.iter().copied().fold(3.0 * f64::EPSILON, f64::max);
     let band = (RATIO_BAND * widen(T::epsilon())).max(rounding);
     let slack = policy.slack(widen(T::epsilon()));
-    let iteration = InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations)?;
+    let mut iteration =
+        InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations)?;
+    // PROTOTYPE(#563): `shift`, dominance of `(1 + ε)I − N` alone, falling back to main's iteration if the solve does not reach it.
+    if crate::sgdd::probe_scaling("shift") && widen(T::epsilon()) == f64::EPSILON {
+        let eps = crate::sgdd::probe_eps();
+        if let Some(y) = iteration.shifted(eps) {
+            let violation = 0.0;
+            return positive(
+                n.scales(&y),
+                ScaleVector::Shifted {
+                    eps,
+                    band,
+                    violation,
+                },
+            );
+        }
+    }
     let (y, vector) = iteration.run();
     positive(n.scales(&y), vector)
 }

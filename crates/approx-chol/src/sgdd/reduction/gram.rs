@@ -100,6 +100,10 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
         })
     }
 
+    fn raised(&self) -> bool {
+        false
+    }
+
     fn rounding(&self, folded: &Folded<'_, T, I>) -> Option<NullRounding> {
         Some(folded.null_rounding(self.rho))
     }
