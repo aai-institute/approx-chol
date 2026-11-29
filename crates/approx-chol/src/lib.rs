@@ -374,10 +374,8 @@ mod tests {
         };
         let values: Vec<f64> = (0..n).map(|i| term(i * stride % n)).collect();
         let exact = triples as f64;
-        let u = f64::EPSILON / 2.0;
-        let gamma = (n - 1) as f64 * u / (1.0 - (n - 1) as f64 * u);
         let magnitude: f64 = values.iter().map(|x| x.abs()).sum();
-        let bound = u * exact + gamma * gamma * magnitude;
+        let bound = sum2_bound(n, exact, magnitude);
         assert!(
             (values.iter().sum::<f64>() - exact).abs() > bound,
             "plain sum is within the bound"
@@ -415,5 +413,155 @@ mod tests {
             chunked_sum(short, |_, x| x, Threads::All).to_bits(),
             compensated_sum(short, |_, x| x).to_bits()
         );
+    }
+
+    /// Each column of a batch sums to that column summed alone, bit for bit, at widths 1–8; past the split, under `ONE`, three threads and `All` three times, in pools of 1, 2, 3, 8 and twice the cores. Small terms cancel in couples five apart, so in other lanes, and `±2⁶⁰` pairs sit far apart in lanes they hold from then on: the exact sum is zero and the computed one is what the carries' rounding leaves, so a changed tree changes it (checked past one chunk: the column with a zero after every fourth term sums otherwise), and each column's bits are pinned to main's. Couples share a weight read by index, as a projection reads `u(i)`, so a wrong index breaks a couple.
+    #[test]
+    fn each_batch_column_sums_as_that_column_alone() {
+        use inflight::parallel::testing::{assert_pool_independent, in_pool};
+        /// A fold of every column's bits from main at `dadb96a3`; a change to the tree on purpose prints its new value.
+        const MAIN_BITS: u64 = 0xea6e_3731_38f4_5d2c;
+        const BLOCK: usize = 10;
+        let n = BLOCK * SPLIT_VALUES.div_ceil(BLOCK);
+        let mix = |x: usize| {
+            let x = (x as u64 ^ 0x9e37_79b9_7f4a_7c15).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            (x ^ (x >> 31)).wrapping_mul(0x94d0_49bb_1331_11eb)
+        };
+        let couple = |i: usize| i / BLOCK * BLOCK + i % (BLOCK / 2);
+        let partner = |i: usize| match i % BLOCK < BLOCK / 2 {
+            true => i + BLOCK / 2,
+            false => i - BLOCK / 2,
+        };
+        let small = |i: usize, c: usize| {
+            let bits = mix(couple(i) * 8 + c);
+            let sign = if (bits >> 63 == 0) == (i % BLOCK < BLOCK / 2) {
+                1.0
+            } else {
+                -1.0
+            };
+            sign * ((bits >> 12) & ((1 << 52) - 1)) as f64 * 2f64.powi(-72)
+        };
+        let mut values: Vec<[f64; 8]> = (0..n)
+            .map(|i| std::array::from_fn(|c| small(i, c)))
+            .collect();
+        // 4099 apart, 3 mod 8, so in other lanes; 8191 between pairs, 7 mod 8, so through every lane.
+        let large_pairs = (0..64).map(|k| (k * 8191 + 101, k * 8191 + 4200));
+        for (k, (first, second)) in [(1, 8)].into_iter().chain(large_pairs).enumerate() {
+            let large = |c: usize| (64 + (k + c) % 64) as f64 * 2f64.powi(54);
+            values[first] = std::array::from_fn(large);
+            values[second] = std::array::from_fn(|c| -large(c));
+            // Their small partners, left alone, would not cancel.
+            for i in [first, second] {
+                values[partner(i)] = [0.0; 8];
+            }
+        }
+        let weights: Vec<f64> = (0..n)
+            .map(|i| (1 << (mix(couple(i)) >> 62)) as f64)
+            .collect();
+        let weight = |i: usize, x: f64| match x.abs() < 1.0 {
+            true => x * weights[i],
+            false => x,
+        };
+        let lengths = [
+            BLOCK,
+            2 * BLOCK,
+            3 * BLOCK,
+            8 * BLOCK,
+            BLOCK * (SUM_CHUNK / BLOCK + 1),
+            n,
+        ];
+        let mut bits = 0u64;
+        let alone: Vec<[f64; 8]> = (lengths.iter())
+            .map(|&len| {
+                std::array::from_fn(|c| {
+                    let column: Vec<f64> = (values[..len].iter().enumerate())
+                        .map(|(i, x)| weight(i, x[c]))
+                        .collect();
+                    let alone = chunked_sum(&column, |_, x| x, Threads::ONE);
+                    bits = bits.rotate_left(5) ^ alone.to_bits();
+                    let at = format!("len={len} c={c}");
+                    if len > SUM_CHUNK {
+                        let spread = column.chunks(4).flat_map(|four| four.iter().chain(&[0.0]));
+                        let spread: Vec<f64> = spread.copied().collect();
+                        let other_tree = chunked_sum(&spread, |_, x| x, Threads::ONE);
+                        assert_ne!(other_tree.to_bits(), alone.to_bits(), "{at}: order-blind");
+                    }
+                    // Large terms are multiples of 2^54, small ones of 2^-72: both sum exactly in `i128`, to zero.
+                    let (large, small): (Vec<f64>, _) = column.iter().partition(|x| x.abs() >= 1.0);
+                    let large: i128 = large.iter().map(|x| (x * 2f64.powi(-54)) as i128).sum();
+                    let small: i128 = small.iter().map(|x| (x * 2f64.powi(72)) as i128).sum();
+                    assert_eq!((large, small), (0, 0), "{at}: the terms cancel");
+                    let magnitude: f64 = column.iter().map(|x| x.abs()).sum();
+                    assert!(
+                        alone.abs() <= sum2_bound(len, 0.0, magnitude),
+                        "{at}: {alone}"
+                    );
+                    alone
+                })
+            })
+            .collect();
+        assert_eq!(bits, MAIN_BITS, "{bits:#x}: the sums' tree moved");
+        fn check<const K: usize>(
+            values: &[[f64; 8]],
+            weight: impl Fn(usize, f64) -> f64 + Sync,
+            lengths: &[usize],
+            alone: &[[f64; 8]],
+        ) {
+            let batch: Vec<[f64; K]> = values
+                .iter()
+                .map(|x| std::array::from_fn(|c| x[c]))
+                .collect();
+            let term = |i: usize, x: [f64; K]| x.map(|x| weight(i, x));
+            for (&len, alone) in lengths.iter().zip(alone) {
+                let x = &batch[..len];
+                let sum = chunked_sum(x, term, Threads::ONE);
+                for c in 0..K {
+                    assert_eq!(
+                        sum[c].to_bits(),
+                        alone[c].to_bits(),
+                        "K={K} len={len} c={c}"
+                    );
+                }
+            }
+            // Past the split: the budgets and pools reach the parallel tree.
+            let three = Threads::Count(std::num::NonZeroUsize::new(3).unwrap());
+            let sums = || {
+                [
+                    Threads::ONE,
+                    three,
+                    Threads::All,
+                    Threads::All,
+                    Threads::All,
+                ]
+                .map(|threads| chunked_sum(&batch, term, threads).map(f64::to_bits))
+            };
+            assert_pool_independent(sums);
+            let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
+            assert!(
+                in_pool(2 * cores, sums) == in_pool(1, sums),
+                "K={K}: {} threads",
+                2 * cores
+            );
+            let alone = alone.last().unwrap().map(f64::to_bits);
+            assert!(
+                in_pool(1, sums).iter().all(|sum| sum[..] == alone[..K]),
+                "K={K}"
+            );
+        }
+        check::<1>(&values, weight, &lengths, &alone);
+        check::<2>(&values, weight, &lengths, &alone);
+        check::<3>(&values, weight, &lengths, &alone);
+        check::<4>(&values, weight, &lengths, &alone);
+        check::<5>(&values, weight, &lengths, &alone);
+        check::<6>(&values, weight, &lengths, &alone);
+        check::<7>(&values, weight, &lengths, &alone);
+        check::<8>(&values, weight, &lengths, &alone);
+    }
+
+    /// [`Sum2`]'s bound for `n` terms of sum `exact` and magnitude `Σ|x|`: `u|Σx| + γ²ₙ₋₁Σ|x|`.
+    fn sum2_bound(n: usize, exact: f64, magnitude: f64) -> f64 {
+        let u = f64::EPSILON / 2.0;
+        let gamma = (n - 1) as f64 * u / (1.0 - (n - 1) as f64 * u);
+        u * exact.abs() + gamma * gamma * magnitude
     }
 }
