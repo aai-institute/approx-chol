@@ -114,22 +114,29 @@ class ScalingPolicy:
 
     ``tolerance`` is the relative dominance violation, in ``[0, 1)``, a row may
     show and still count as dominant; rounding is always tolerated. ``max_iterations`` is the scaling budget a
-    block may spend before it is reported unsettled. An argument left out or
-    ``None`` keeps the default, which the getters report.
+    block may spend before it is reported unsettled. ``shift``, in ``[0, 1)``,
+    scales a block short of dominance until ``(1 + shift)I − N`` is dominant
+    instead of settling whether it floats: it is grounded, its factor corrected
+    along its near-null vector, and it reports a certified clamp of ``shift``;
+    ``0`` settles it. An argument left out or ``None`` keeps the default, which
+    the getters report.
 
     Raises:
-        ValueError: If ``tolerance`` is outside ``[0, 1)``.
+        ValueError: If ``tolerance`` or ``shift`` is outside ``[0, 1)``.
     """
 
     def __new__(
         cls,
         tolerance: float | None = ...,
         max_iterations: int | None = ...,
+        shift: float | None = ...,
     ) -> ScalingPolicy: ...
     @property
     def tolerance(self) -> float: ...
     @property
     def max_iterations(self) -> int: ...
+    @property
+    def shift(self) -> float: ...
 
 @final
 class Clamp:

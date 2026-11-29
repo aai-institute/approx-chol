@@ -7,12 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ScalingPolicy::with_shift(ε)` (Python: `ScalingPolicy(shift=ε)`): a block short of dominance is scaled until `(1 + ε)I − N` is dominant instead of until its scaling settles whether it floats; it is grounded on every row, its factor adds `c (F·1)(F·1)ᵀ` to restore its energy along the near-null vector, and it reports a certified clamp of `ε`. Off by default. On within's near-shared slope-pair complements it cuts the scaling 0.63 → 0.09 s at `ε = 3e-5` (#563).
+
 ### Changed
 
 - **BREAKING:** `Threads` is inflight 0.3's `parallel::Threads`, re-exported: the same budget type schwarz-precond and within take, so a breaking inflight release is a breaking approx-chol release. A budget's splits, the fixed-tree sums and the stack regions of a spread solve come from inflight's `parallel`, with bit-identical results.
 - **BREAKING:** `Threads` no longer converts from faer's `Par`; faer's operator methods still take a `Par`.
 - The crate's code holds no `unsafe`: a factor's blocks keep their vertices in inflight's `Partition`, checked disjoint once when built or loaded, and a spread solve writes each block through the claim inflight hands out once.
-- **BREAKING:** a persisted factor is format `0x4143_0010`: the coupled blocks' sets follow the listed vertices as one list, ahead of the blocks, where each block led with its own. A factor saved by 0.8 is rejected by its version.
+- **BREAKING:** a persisted factor is format `0x4143_0011`: the coupled blocks' sets follow the listed vertices as one list, ahead of the blocks, where each block led with its own, and each block carries its near-null correction. A factor saved by 0.8 is rejected by its version.
+- **BREAKING:** a persisted `ScalingPolicy` carries its shift; postcard reads only the new layout, JSON without a shift reads as unshifted.
 
 ### Fixed
 

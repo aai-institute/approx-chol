@@ -326,18 +326,29 @@ fn a_released_json_config_is_rejected(#[case] json: &str) {
 }
 
 #[test]
-fn a_scaling_policy_decode_rejects_tolerance_outside_unit_interval() {
-    for tolerance in [2.0f64, -0.5, 1.0, f64::NAN] {
-        let bytes = postcard::to_stdvec(&(tolerance, 7usize)).unwrap();
-        assert!(
-            postcard::from_bytes::<ScalingPolicy>(&bytes).is_err(),
-            "{tolerance}"
-        );
+fn a_scaling_policy_decode_rejects_tolerance_or_shift_outside_unit_interval() {
+    for outside in [2.0f64, -0.5, 1.0, f64::NAN] {
+        for fields in [(outside, 7usize, 0.0f64), (0.25, 7, outside)] {
+            let bytes = postcard::to_stdvec(&fields).unwrap();
+            assert!(
+                postcard::from_bytes::<ScalingPolicy>(&bytes).is_err(),
+                "{fields:?}"
+            );
+        }
     }
-    let bytes = postcard::to_stdvec(&(0.25f64, 7usize)).unwrap();
+    let bytes = postcard::to_stdvec(&(0.25f64, 7usize, 1e-3f64)).unwrap();
     let policy: ScalingPolicy = postcard::from_bytes(&bytes).unwrap();
-    assert_eq!(policy, ScalingPolicy::new(0.25, 7).unwrap());
+    let expected = ScalingPolicy::new(0.25, 7).and_then(|p| p.with_shift(1e-3));
+    assert_eq!(Some(policy), expected);
     assert_eq!(postcard::to_stdvec(&policy).unwrap(), bytes);
+}
+
+/// A policy written before the shift existed reads as unshifted.
+#[test]
+fn a_json_scaling_policy_without_a_shift_is_unshifted() {
+    let policy: ScalingPolicy =
+        serde_json::from_str(r#"{"tolerance": 0.25, "max_iterations": 7}"#).unwrap();
+    assert_eq!(Some(policy), ScalingPolicy::new(0.25, 7));
 }
 
 /// Applies `f` to the node at `pointer` below every node of `v`; the count of nodes it edited.
@@ -514,7 +525,7 @@ fn path_block_bytes(len: u64) -> Vec<u8> {
     }
     bytes.extend([3, 2, 1, 0, 3]);
     (0..3).for_each(|_| bytes.extend(1.0f64.to_le_bytes()));
-    bytes.extend([1, 0, 0, 0, 0]);
+    bytes.extend([1, 0, 0, 0, 0, 0]);
     bytes
 }
 

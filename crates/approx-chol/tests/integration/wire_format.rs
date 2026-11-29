@@ -55,6 +55,7 @@ fixtures! {
     SampledAc2 => sampled_ac2,
     Clamped => clamped,
     Signed => signed,
+    Shifted => shifted,
 }
 
 impl Fixture {
@@ -92,19 +93,41 @@ impl Fixture {
                 &[-3.0, 0.0, 1.0, 0.0],
                 &[0.0, -3.0, 0.0, 1.0],
             ]),
+            // `D L D` on a path, `D = (1, 4, 1/4)`, grounded by `0.01` at its first vertex: no row dominant, so a shift scales it and its factor keeps `c`.
+            Self::Shifted => Some(&[
+                &[1.01, -4.0, 0.0],
+                &[-4.0, 32.0, -1.0],
+                &[0.0, -1.0, 0.0625],
+            ]),
             Self::SampledAc | Self::SampledAc2 => None,
+        }
+    }
+
+    fn policy(self) -> ScalingPolicy {
+        match self {
+            Self::Shifted => ScalingPolicy::default()
+                .with_shift(1e-2)
+                .expect("a valid shift"),
+            _ => ScalingPolicy::default(),
         }
     }
 
     /// Whether the factor solves its matrix exactly: neither sampled nor clamped.
     fn exact(self) -> bool {
-        !matches!(self, Self::SampledAc | Self::SampledAc2 | Self::Clamped)
+        !matches!(
+            self,
+            Self::SampledAc | Self::SampledAc2 | Self::Clamped | Self::Shifted
+        )
     }
 
-    /// The clamps the payload lists, by vertices.
-    fn clamps(self) -> &'static [&'static [usize]] {
+    /// The clamps the payload lists, by vertices, with their outcome.
+    fn clamps(self) -> &'static [(&'static [usize], ScalingOutcome)] {
         match self {
-            Self::Clamped => &[&[0, 2], &[1, 3]],
+            Self::Clamped => &[
+                (&[0, 2], ScalingOutcome::Refuted),
+                (&[1, 3], ScalingOutcome::Refuted),
+            ],
+            Self::Shifted => &[(&[0, 1, 2], ScalingOutcome::Certified)],
             _ => &[],
         }
     }
@@ -122,7 +145,7 @@ impl Fixture {
             row_ptrs.push(columns.len() as u32);
         }
         let csr = CsrRef::new(matrix.len(), &row_ptrs, &columns, &values).expect("valid csr");
-        factorize_with(csr, self.config(), ScalingPolicy::default()).expect("factors")
+        factorize_with(csr, self.config(), self.policy()).expect("factors")
     }
 
     fn config(self) -> Config {
@@ -161,6 +184,7 @@ impl Fixture {
             Self::SampledAc | Self::SampledAc2 => &["elimination: Some", "Folded("],
             Self::Clamped => &["scaling: Refuted"],
             Self::Signed => &["n: 3, triangular: Signed("],
+            Self::Shifted => &["near_null: Some("],
         }
     }
 
@@ -248,9 +272,7 @@ fn assert_committed_payload_decodes_and_solves(fixture: Fixture) {
     let clamps: Vec<_> = (restored_clamps.iter())
         .map(|clamp| (clamp.vertices.as_slice(), clamp.scaling))
         .collect();
-    let listed: Vec<_> = (fixture.clamps().iter())
-        .map(|&vertices| (vertices, ScalingOutcome::Refuted))
-        .collect();
+    let listed = fixture.clamps().to_vec();
     assert_eq!(clamps, listed, "{fixture:?}");
     assert_eq!(restored_clamps, factor.clamps(), "this build's clamps");
 
@@ -275,19 +297,19 @@ fn behind(declared: impl serde::Serialize) -> Vec<u8> {
 
 #[rstest]
 #[case::from_the_old_crate(
-    Header { version: 0x4143_0005, scalar: Scalar::F64 },
-    "format version 0x41430005, expected format version 0x41430010"
+    Header { version: 0x4143_0010, scalar: Scalar::F64 },
+    "format version 0x41430010, expected format version 0x41430011"
 )]
 #[case::from_a_future_release(
-    Header { version: 0x4143_0011, scalar: Scalar::F64 },
-    "format version 0x41430011, expected format version 0x41430010"
+    Header { version: 0x4143_0012, scalar: Scalar::F64 },
+    "format version 0x41430012, expected format version 0x41430011"
 )]
 #[case::zero(
     Header { version: 0, scalar: Scalar::F64 },
-    "format version 0x00000000, expected format version 0x41430010"
+    "format version 0x00000000, expected format version 0x41430011"
 )]
 #[case::of_f32(
-    Header { version: 0x4143_0010, scalar: Scalar::F32 },
+    Header { version: 0x4143_0011, scalar: Scalar::F32 },
     "scalar f32, expected scalar f64"
 )]
 fn a_payload_of_another_header_is_rejected_by_name(#[case] declared: Header, #[case] named: &str) {
@@ -340,7 +362,7 @@ fn a_header_wrong_in_both_is_rejected_by_version_first() {
     let mismatch = declared.expect::<f64>().expect_err("another header");
     assert_eq!(
         mismatch.to_string(),
-        "format version 0x00000000, expected format version 0x41430010; \
+        "format version 0x00000000, expected format version 0x41430011; \
          scalar f32, expected scalar f64"
     );
     let error = |json: &str| {
@@ -350,7 +372,7 @@ fn a_header_wrong_in_both_is_rejected_by_version_first() {
     };
     let in_order = error(r#"[[0, "f32"]]"#);
     assert!(
-        in_order.contains("format version 0x00000000, expected format version 0x41430010")
+        in_order.contains("format version 0x00000000, expected format version 0x41430011")
             && !in_order.contains("scalar"),
         "{in_order}"
     );
@@ -390,7 +412,7 @@ const RELEASED_0_7_JSON: &str = r#"[1094909961,[3,[],[{"U32":{"restriction":{"ve
     "invalid type: integer `1094909961`, expected struct Header"
 )]
 #[case::empty(r#"[[]]"#, "invalid length 0, expected struct Header")]
-#[case::version_alone(r#"[[1094909968]]"#, "invalid length 1, expected struct Header")]
+#[case::version_alone(r#"[[1094909969]]"#, "invalid length 1, expected struct Header")]
 fn a_json_header_not_of_two_fields_is_rejected(#[case] json: &str, #[case] named: &str) {
     let error = serde_json::from_str::<ApproxInverse>(json)
         .expect_err("no header")
@@ -400,13 +422,13 @@ fn a_json_header_not_of_two_fields_is_rejected(#[case] json: &str, #[case] named
 
 #[test]
 fn an_unknown_scalar_discriminant_is_corrupt() {
-    let payload = behind((0x4143_0010u32, 2u8));
+    let payload = behind((0x4143_0011u32, 2u8));
     postcard::from_bytes::<ApproxInverse>(&payload).expect_err("no scalar 2");
 }
 
 #[rstest]
-#[case::named(r#"[{"version": 1094909968, "scalar": "f16"}]"#)]
-#[case::in_order(r#"[[1094909968, "f16"]]"#)]
+#[case::named(r#"[{"version": 1094909969, "scalar": "f16"}]"#)]
+#[case::in_order(r#"[[1094909969, "f16"]]"#)]
 fn an_unknown_scalar_name_is_rejected(#[case] json: &str) {
     let error = serde_json::from_str::<ApproxInverse>(json)
         .expect_err("no scalar f16")

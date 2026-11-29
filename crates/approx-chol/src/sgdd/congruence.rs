@@ -4,6 +4,35 @@ use crate::{
     argmax, chunked_sum, compensated_sum, pass_threads, widen, Batch, Real, Threads, SUM_CHUNK,
 };
 
+/// Runs `$body` with `$u`, `F·1` max-normalized as its own closure in each arm, `$uu = uᵀu` and `$largest = max|f|`: every unit `F·1` is its own normalization, with `uᵀu = n` exact below 2⁵³.
+macro_rules! unit {
+    ($congruence:expr, $n:expr, |$u:ident, $uu:ident, $largest:ident| $body:expr) => {
+        match $congruence {
+            Self::Identity => {
+                let ($u, $uu, $largest) = (|_: usize| T::one(), $n as f64, T::one());
+                $body
+            }
+            Self::NegateFrom(first) => {
+                let first = *first;
+                let $u = move |i: usize| if i >= first { -T::one() } else { T::one() };
+                let ($uu, $largest) = ($n as f64, T::one());
+                $body
+            }
+            Self::Signs(factors) => {
+                let $u = |i: usize| factors[i];
+                let ($uu, $largest) = ($n as f64, T::one());
+                $body
+            }
+            Self::Scaled(scales) => {
+                let largest = scales.factors[scales.peak].abs();
+                let $u = move |i: usize| scales.factors[i] / largest;
+                let ($uu, $largest) = (scales.norm, largest);
+                $body
+            }
+        }
+    };
+}
+
 /// `F` in `M = F A_c F`, finite and nonzero; a folded `A_c`'s null vector is then `F·1`.
 #[cfg_attr(
     feature = "serde",
@@ -185,41 +214,56 @@ impl<T: Real> Congruence<T> {
 
     /// Removes the component along `F·1`, max-normalized: the raw norm overflows at a 1e200 scale range.
     fn project_out_null<V: Batch<T>>(&self, x: &mut [V], threads: Threads) {
-        // Every unit `F·1` is its own normalization, with `uᵀu = n` exact below 2⁵³.
-        let n = x.len() as f64;
-        match self {
-            Self::Identity => project_out(x, |_| T::one(), n, threads),
-            Self::NegateFrom(first) => {
-                let first = *first;
-                project_out(
-                    x,
-                    |i| if i >= first { -T::one() } else { T::one() },
-                    n,
-                    threads,
-                )
-            }
-            Self::Signs(factors) => project_out(x, |i| factors[i], n, threads),
-            Self::Scaled(scales) => {
-                let largest = scales.factors[scales.peak].abs();
-                project_out(x, |i| scales.factors[i] / largest, scales.norm, threads)
-            }
-        }
+        let n = x.len();
+        unit!(self, n, |u, uu, _largest| {
+            // Compensated, or a constant added to a floating `b` moves the solution (#147).
+            let along = dot(x, &u, threads).div(uu);
+            add(x, &u, along.neg(), threads);
+        })
+    }
+
+    /// `uᵀb` per column, `u = F·1 / max|f|`: what [`correct`](Self::correct) reads of `b` before the solve overwrites it.
+    pub(crate) fn along<V: Batch<T>>(&self, b: &[V], threads: Threads) -> V::Wide {
+        let n = b.len();
+        unit!(self, n, |u, _uu, _largest| dot(b, &u, threads))
+    }
+
+    /// `x ← x + c (F·1)(F·1)ᵀ b`, `along` being [`along`](Self::along)`(b)`.
+    pub(crate) fn correct<V: Batch<T>>(
+        &self,
+        x: &mut [V],
+        c: f64,
+        along: V::Wide,
+        threads: Threads,
+    ) {
+        let n = x.len();
+        unit!(self, n, |u, _uu, largest| {
+            let largest = widen(largest);
+            add(x, &u, along.mul(c * largest * largest), threads);
+        })
     }
 }
 
-fn project_out<T: Real, V: Batch<T>>(
+/// `uᵀx` per column, compensated.
+fn dot<T: Real, V: Batch<T>>(
+    x: &[V],
+    u: &(impl Fn(usize) -> T + Sync),
+    threads: Threads,
+) -> V::Wide {
+    chunked_sum(x, |i, x: V| x.widen().mul(widen(u(i))), threads)
+}
+
+/// `x ← x + a u` per column.
+fn add<T: Real, V: Batch<T>>(
     x: &mut [V],
-    u: impl Fn(usize) -> T + Sync,
-    uu: f64,
+    u: &(impl Fn(usize) -> T + Sync),
+    a: V::Wide,
     threads: Threads,
 ) {
-    // Compensated, or a constant added to a floating `b` moves the solution (#147).
-    let ux = chunked_sum(x, |i, x: V| x.widen().mul(widen(u(i))), threads);
-    let along = ux.div(uu);
-    let subtract = |start: usize, x: &mut [V]| {
+    let add = |start: usize, x: &mut [V]| {
         for (i, x) in x.iter_mut().enumerate() {
-            *x = V::narrow(x.widen().sub(along.mul(widen(u(start + i)))));
+            *x = V::narrow(x.widen().add(a.mul(widen(u(start + i)))));
         }
     };
-    pass_threads(x.len() * V::WIDTH, threads).for_each_chunk(x, SUM_CHUNK, subtract);
+    pass_threads(x.len() * V::WIDTH, threads).for_each_chunk(x, SUM_CHUNK, add);
 }

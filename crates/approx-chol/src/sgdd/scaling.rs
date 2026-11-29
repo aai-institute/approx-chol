@@ -14,10 +14,18 @@ pub struct ScalingPolicy {
     #[cfg_attr(feature = "serde", serde(deserialize_with = "tolerance"))]
     tolerance: f64,
     max_iterations: usize,
+    #[cfg_attr(feature = "serde", serde(default, deserialize_with = "shift"))]
+    shift: f64,
 }
 
 fn admits(tolerance: f64) -> bool {
     (0.0..1.0).contains(&tolerance)
+}
+
+#[cfg(feature = "serde")]
+fn shift<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let shift = <f64 as serde::Deserialize>::deserialize(deserializer)?;
+    (admits(shift).then_some(shift)).ok_or_else(|| serde::de::Error::custom("shift outside [0, 1)"))
 }
 
 #[cfg(feature = "serde")]
@@ -33,7 +41,13 @@ impl ScalingPolicy {
         admits(tolerance).then_some(Self {
             tolerance,
             max_iterations,
+            shift: 0.0,
         })
+    }
+
+    /// Scales a block short of dominance until `(1 + shift)I − N` is dominant rather than until it settles whether `N`'s `ρ` reaches `1`: its diagonal is raised by `1 + shift`, every row's surplus grounds it, and the factor restores its energy along `F·1`; it reports a certified [`Clamp`] of `shift`. `0` keeps the settling iteration. `None` unless `0 ≤ shift < 1`.
+    pub fn with_shift(self, shift: f64) -> Option<Self> {
+        admits(shift).then_some(Self { shift, ..self })
     }
 
     /// The relative dominance violation a row may show and still count as dominant; never below rounding.
@@ -45,6 +59,11 @@ impl ScalingPolicy {
     pub fn max_iterations(&self) -> usize {
         self.max_iterations
     }
+
+    /// The shift a block short of dominance is scaled under, [`with_shift`](Self::with_shift); `0` settles it instead.
+    pub fn shift(&self) -> f64 {
+        self.shift
+    }
 }
 
 impl Default for ScalingPolicy {
@@ -52,6 +71,7 @@ impl Default for ScalingPolicy {
         Self {
             tolerance: 1e-9,
             max_iterations: 2048,
+            shift: 0.0,
         }
     }
 }
@@ -80,7 +100,7 @@ pub struct Clamp {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScalingOutcome {
-    /// Proven dominant, by rows within the policy's tolerance, a null vector closing within `√ε`, or a Perron vector within the tolerance; the clamp removed that proof's rounding.
+    /// Proven dominant, by rows within the policy's tolerance, a null vector closing within `√ε`, or a Perron vector within the tolerance; the clamp removed that proof's rounding. Under a [shift](ScalingPolicy::with_shift), `(1 + shift)I − N` proven dominant, the shift the clamp.
     Certified,
     /// Proven not dominant past the tolerance.
     Refuted,
@@ -120,6 +140,8 @@ pub(super) enum ScaleVector {
         /// Settled `y` proves the float decision; else a singular block may have been grounded.
         settled: bool,
     },
+    /// A Perron iterate with `Ny ≤ (1 + shift/2) y`, `M`'s diagonal raised by `1 + shift`, its rows `band` as a [`PerronVector`](Self::PerronVector)'s: no float decision, every row's surplus a ground.
+    Shifted { band: f64, shift: f64 },
 }
 
 impl ScaleVector {
@@ -151,14 +173,22 @@ impl ScaleVector {
         match self {
             Self::Identity => rounding.max(RATIO_BAND * epsilon),
             Self::NullVector => rounding + RATIO_BAND * epsilon,
-            Self::PerronVector { band, .. } => rounding + band / m_ii.sqrt(),
+            Self::PerronVector { band, .. } | Self::Shifted { band, .. } => {
+                rounding + band / m_ii.sqrt()
+            }
         }
     }
 
-    /// The clamp of a component whose worst `deficit` is past its band, `None` at `0`.
+    /// The clamp of a component whose worst `deficit` is past its band, `None` at `0`; a shifted one's is its shift at least.
     pub(super) fn clamp(self, deficit: f64) -> Option<Clamp> {
         let (violation, scaling) = match self {
             Self::Identity | Self::NullVector => (0.0, ScalingOutcome::Certified),
+            Self::Shifted { shift, .. } => {
+                return Some(Clamp {
+                    violation: shift.max(deficit),
+                    scaling: ScalingOutcome::Certified,
+                })
+            }
             Self::PerronVector {
                 violation, scaling, ..
             } => (violation, scaling),
@@ -167,6 +197,14 @@ impl ScaleVector {
             violation: violation.max(deficit),
             scaling,
         })
+    }
+
+    /// `M`'s diagonal raise, `1 + shift`, where a shift scaled it.
+    pub(super) fn raise(self) -> Option<f64> {
+        match self {
+            Self::Shifted { shift, .. } => Some(1.0 + shift),
+            _ => None,
+        }
     }
 
     /// Whether the float decision rests on an unsettled Perron vector.
@@ -201,7 +239,7 @@ pub(super) fn null_scaling<T: Real>(
 /// How far, in `ε`, a row ratio `Σ_j|a_ij|f_j / (a_ii f_i)` may sit from `1`: a settled residual and the dominance slack's floor.
 pub(super) const RATIO_BAND: f64 = 16.0;
 
-/// Scales from `N`'s Perron vector, iterated until `ρ < 1` is proven, pinned at `1`, or refuted past the tolerance.
+/// Scales from `N`'s Perron vector, iterated until `ρ < 1` is proven, pinned at `1`, or refuted past the tolerance; under a shift, until `ρ ≤ 1 + shift/2` is proven, on what is left of the budget otherwise.
 pub(super) fn relax<T: Real, I: Index>(
     off_diagonal: &OffDiagonal<T, I>,
     diagonal: &[T],
@@ -216,7 +254,14 @@ pub(super) fn relax<T: Real, I: Index>(
     let rounding = rows.iter().copied().fold(3.0 * f64::EPSILON, f64::max);
     let band = (RATIO_BAND * widen(T::epsilon())).max(rounding);
     let slack = policy.slack(widen(T::epsilon()));
-    let iteration = InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations)?;
+    let mut iteration =
+        InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations)?;
+    let shift = policy.shift;
+    if shift > 0.0 {
+        if let Some(y) = iteration.shifted(shift) {
+            return positive(n.scales(&y), ScaleVector::Shifted { band, shift });
+        }
+    }
     let (y, vector) = iteration.run();
     positive(n.scales(&y), vector)
 }

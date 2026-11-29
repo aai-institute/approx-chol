@@ -331,15 +331,21 @@ struct PyScalingPolicy(ScalingPolicy);
 #[pymethods]
 impl PyScalingPolicy {
     #[new]
-    #[pyo3(signature = (tolerance=None, max_iterations=None))]
-    fn new(tolerance: Option<f64>, max_iterations: Option<usize>) -> PyResult<Self> {
+    #[pyo3(signature = (tolerance=None, max_iterations=None, shift=None))]
+    fn new(
+        tolerance: Option<f64>,
+        max_iterations: Option<usize>,
+        shift: Option<f64>,
+    ) -> PyResult<Self> {
         let default = ScalingPolicy::default();
-        ScalingPolicy::new(
+        let policy = ScalingPolicy::new(
             tolerance.unwrap_or(default.tolerance()),
             max_iterations.unwrap_or(default.max_iterations()),
         )
-        .map(Self)
-        .ok_or_else(|| value_error("tolerance must be in [0, 1)"))
+        .ok_or_else(|| value_error("tolerance must be in [0, 1)"))?;
+        (policy.with_shift(shift.unwrap_or(default.shift())))
+            .map(Self)
+            .ok_or_else(|| value_error("shift must be in [0, 1)"))
     }
 
     #[getter]
@@ -350,6 +356,11 @@ impl PyScalingPolicy {
     #[getter]
     fn max_iterations(&self) -> usize {
         self.0.max_iterations()
+    }
+
+    #[getter]
+    fn shift(&self) -> f64 {
+        self.0.shift()
     }
 }
 

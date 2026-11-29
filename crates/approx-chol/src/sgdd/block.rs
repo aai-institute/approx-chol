@@ -89,6 +89,8 @@ pub(crate) struct IrreducibleBlock<T = f64, I = u32> {
     grounding_unproven: bool,
     /// Boxed, as most components have none.
     clamp: Option<Box<Clamp>>,
+    /// A shifted block's `c`, its factor's correction `c (F·1)(F·1)ᵀ`.
+    near_null: Option<f64>,
 }
 
 /// A bipartite block's Schur complement onto its kept side, unformed: `C`, and `F` on the kept side.
@@ -103,6 +105,8 @@ pub(crate) struct BlockComplement<T, I> {
     grounding_unproven: bool,
     /// The whole block's.
     clamp: Option<Box<Clamp>>,
+    /// The whole block's `c`, its complement's correction along `F·1` on the kept side, as #563 measured it.
+    near_null: Option<f64>,
 }
 
 /// A coupled component's block, which knows the vertices of its component it keeps and its component's clamp.
@@ -117,7 +121,7 @@ pub(crate) trait CoupledBlock {
 impl<T: Real, I: Index> BlockComplement<T, I> {
     /// `block` onto its kept side; `first` is the whole block's first vertex in `A`.
     pub(super) fn new(block: IrreducibleBlock<T, I>, first: usize) -> Self {
-        let (congruence, off_diagonal, balance, grounding, grounding_unproven, clamp) =
+        let (congruence, off_diagonal, balance, grounding, grounding_unproven, clamp, near_null) =
             block.into_parts();
         let OffDiagonal::Bipartite(cross) = off_diagonal else {
             unreachable!("a complement's layout leaves each block both sides")
@@ -132,6 +136,7 @@ impl<T: Real, I: Index> BlockComplement<T, I> {
             grounding,
             grounding_unproven,
             clamp,
+            near_null,
         }
     }
 
@@ -145,6 +150,7 @@ impl<T: Real, I: Index> BlockComplement<T, I> {
             self.grounding,
             self.grounding_unproven,
             self.clamp,
+            self.near_null,
         )
     }
 }
@@ -168,6 +174,7 @@ type ComplementParts<T, I> = (
     Grounding<T>,
     bool,
     Option<Box<Clamp>>,
+    Option<f64>,
 );
 
 /// `M = F · A_c · F` over its vertices, its surplus still to be decided.
@@ -269,11 +276,17 @@ impl<'p, T: Real, I: Index> Congruent<'p, T, I> {
             grounding,
             grounding_unproven: vector.grounding_unproven(),
             clamp: vector.clamp(clamped).map(Box::new),
+            near_null: None,
         }
     }
 }
 
 impl<T: Real, I: Index> IrreducibleBlock<T, I> {
+    /// Its factor corrected by `c (F·1)(F·1)ᵀ` where `near_null` is `c`.
+    pub(super) fn corrected(self, near_null: Option<f64>) -> Self {
+        Self { near_null, ..self }
+    }
+
     /// Moved out, so each part is freed once its factor stops reading it.
     pub(crate) fn into_parts(self) -> BlockParts<T, I> {
         (
@@ -283,6 +296,7 @@ impl<T: Real, I: Index> IrreducibleBlock<T, I> {
             self.grounding,
             self.grounding_unproven,
             self.clamp,
+            self.near_null,
         )
     }
 }
@@ -304,4 +318,5 @@ type BlockParts<T, I> = (
     Grounding<T>,
     bool,
     Option<Box<Clamp>>,
+    Option<f64>,
 );

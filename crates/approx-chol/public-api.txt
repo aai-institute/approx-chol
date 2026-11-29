@@ -502,7 +502,9 @@ pub struct approx_chol::ScalingPolicy
 impl approx_chol::ScalingPolicy
 pub fn approx_chol::ScalingPolicy::max_iterations(&self) -> usize
 pub fn approx_chol::ScalingPolicy::new(f64, usize) -> core::option::Option<Self>
+pub fn approx_chol::ScalingPolicy::shift(&self) -> f64
 pub fn approx_chol::ScalingPolicy::tolerance(&self) -> f64
+pub fn approx_chol::ScalingPolicy::with_shift(self, f64) -> core::option::Option<Self>
 impl core::clone::Clone for approx_chol::ScalingPolicy
 pub fn approx_chol::ScalingPolicy::clone(&self) -> Self
 impl core::cmp::PartialEq for approx_chol::ScalingPolicy

@@ -634,3 +634,62 @@ fn a_bipartite_block_names_the_stored_row_in_the_callers_numbering() {
         Err(BuildError::OutOfRange { vertex: 32 })
     );
 }
+
+/// `A x` for a full-storage CSR.
+fn times((row_ptrs, columns, values): &(Vec<u32>, Vec<u32>, Vec<f64>), x: &[f64]) -> Vec<f64> {
+    (row_ptrs.windows(2))
+        .map(|w| {
+            let row = w[0] as usize..w[1] as usize;
+            (columns[row.clone()].iter().zip(&values[row]))
+                .map(|(&j, &a)| a * x[j as usize])
+                .sum()
+        })
+        .collect()
+}
+
+/// PCG iterations to `1e-8` on `A x = A r`, `r` pseudo-random, as #563's probe measured, preconditioned by `A`'s factor under `policy`.
+fn solved_in(a: &(Vec<u32>, Vec<u32>, Vec<f64>), policy: ScalingPolicy) -> Option<usize> {
+    let factor = reduce_with(&a.0, &a.1, &a.2, policy).expect("admitted");
+    let mut lcg = Lcg(7);
+    let r: Vec<f64> = (0..a.0.len() - 1).map(|_| lcg.unit() - 0.5).collect();
+    let b = times(a, &r);
+    let precondition = |r: &[f64]| factor.solve_at(r, Threads::ONE).expect("rows fit");
+    crate::common::pcg::pcg_iterations(|x| times(a, x), precondition, &b, 1e-8, 500)
+}
+
+/// Within's near-shared blocks in small: `D L_w D` on a grid, its off-diagonals lowered so `ρ(N) = 1 − 1.5e-9`.
+fn near_shared(k: usize) -> (Vec<u32>, Vec<u32>, Vec<f64>) {
+    weighted_raised(k, -1.5e-9, 8, 3)
+}
+
+/// A shifted block is grounded whatever its `ρ`, so no float decision rests on it, and reports its shift as a certified clamp.
+#[test]
+fn a_shift_grounds_a_near_singular_block_and_reports_the_shift() {
+    let (row_ptrs, columns, values) = near_shared(24);
+    let policy = ScalingPolicy::default()
+        .with_shift(3e-5)
+        .expect("a valid shift");
+    let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
+    let block = only(&factor);
+    assert!(!block.floats());
+    assert!(!block.grounding_unproven());
+    let [clamp] = &factor.clamps()[..] else {
+        panic!("one clamp: {:?}", factor.clamps())
+    };
+    assert_eq!(
+        (clamp.scaling, clamp.violation),
+        (ScalingOutcome::Certified, 3e-5)
+    );
+}
+
+/// The near-null correction gives back what the shift took along `F·1`: the shifted factor solves within two iterations of the settled one (17 against 16; 26 uncorrected).
+#[test]
+fn a_shifted_factor_solves_a_near_singular_block_as_the_settled_one_does() {
+    let a = near_shared(24);
+    let settled = solved_in(&a, ScalingPolicy::default()).expect("converges");
+    let policy = ScalingPolicy::default()
+        .with_shift(3e-5)
+        .expect("a valid shift");
+    let shifted = solved_in(&a, policy).expect("converges");
+    assert!(shifted <= settled + 2, "{shifted} against {settled}");
+}

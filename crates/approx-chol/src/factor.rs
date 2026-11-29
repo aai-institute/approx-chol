@@ -1,4 +1,4 @@
-//! Each irreducible block as an optional block elimination `L` and a Cholesky of what it leaves: `A_c⁺ ≈ P F L⁻ᵀ diag(D_e⁻¹, S⁺) L⁻¹ F P`, `P` projecting out `F·1` when the block floats, else `I`.
+//! Each irreducible block as an optional block elimination `L` and a Cholesky of what it leaves: `A_c⁺ ≈ P F L⁻ᵀ diag(D_e⁻¹, S⁺) L⁻¹ F P`, `P` projecting out `F·1` when the block floats, else `I`; a shifted block adds `c (F·1)(F·1)ᵀ`.
 
 mod apply;
 mod block_elimination;
@@ -205,7 +205,7 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
         threads: Threads,
         reused: &mut Workspace<T, I>,
     ) -> Block<T, I> {
-        let (congruence, off_diagonal, balance, grounding, grounding_unproven, clamp) =
+        let (congruence, off_diagonal, balance, grounding, grounding_unproven, clamp, near_null) =
             self.into_parts();
         let streams = Streams::of(slots.vertex(0), config);
         let tail = |from: usize| congruence.factor_tail(from);
@@ -237,6 +237,7 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
             cholesky,
             grounding_unproven,
             clamp,
+            near_null,
         }
     }
 }
@@ -250,7 +251,7 @@ impl<T: Real, I: Index> Summand<T, I> for BlockComplement<T, I> {
         threads: Threads,
         reused: &mut Workspace<T, I>,
     ) -> Block<T, I> {
-        let (first, congruence, cross, balance, grounding, grounding_unproven, clamp) =
+        let (first, congruence, cross, balance, grounding, grounding_unproven, clamp, near_null) =
             self.into_parts();
         let streams = Streams::of(first, config);
         let s = BipartiteBlock::of(cross, balance, grounding).complement(config, streams, threads);
@@ -262,6 +263,7 @@ impl<T: Real, I: Index> Summand<T, I> for BlockComplement<T, I> {
             cholesky,
             grounding_unproven,
             clamp,
+            near_null,
         }
     }
 }
@@ -338,6 +340,8 @@ pub(crate) struct Block<T, I> {
     cholesky: Cholesky<T, I>,
     grounding_unproven: bool,
     clamp: Option<Box<Clamp>>,
+    /// A shifted block's `c`: its solve adds `c (F·1)(F·1)ᵀ b`, restoring the energy the shift took along `F·1`.
+    near_null: Option<f64>,
 }
 
 impl<T: Real, I: Index> Block<T, I> {
@@ -385,6 +389,7 @@ impl<T: Real, I: Index> Block<T, I> {
     #[inline(always)]
     fn solve_unchecked<V: Batch<T>>(&self, x: &mut [V], stack: &mut MemStack, threads: Threads) {
         let singular = self.cholesky.singular();
+        let along = (self.near_null).map(|c| (c, self.congruence.along(x, threads)));
         self.congruence.restrict(x, singular, threads);
         match &self.elimination {
             None => self.cholesky.solve(x, stack),
@@ -393,6 +398,9 @@ impl<T: Real, I: Index> Block<T, I> {
             }),
         }
         self.congruence.prolongate(x, singular, threads);
+        if let Some((c, along)) = along {
+            self.congruence.correct(x, c, along, threads);
+        }
     }
 }
 
@@ -502,7 +510,10 @@ impl<T: Real, I: Index> Block<T, I> {
                 .checked_sub(elimination.n_eliminated())
                 .filter(|&kept| kept == elimination.n_kept()),
         };
-        kept.is_some_and(|kept| kept > 0 && self.congruence.holds(n) && self.cholesky.solves(kept))
+        let near_null = self.near_null.is_none_or(|c| c.is_finite() && c > 0.0);
+        kept.is_some_and(|kept| {
+            kept > 0 && near_null && self.congruence.holds(n) && self.cholesky.solves(kept)
+        })
     }
 }
 

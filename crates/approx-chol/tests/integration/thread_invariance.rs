@@ -106,10 +106,11 @@ fn scaled_grid<T: Real>() -> String {
     assert!(at_once.components().any(unsettled), "relax never ran");
     let stopped = factor(ScalingPolicy::new(1e-9, 8).unwrap());
     let settled = factor(ScalingPolicy::default());
-    format!("{at_once:?}{stopped:?}{settled:?}")
+    let shifted = factor(ScalingPolicy::default().with_shift(3e-5).unwrap());
+    format!("{at_once:?}{stopped:?}{settled:?}{shifted:?}")
 }
 
-/// One thread scatters the Perron product, more gather it: the factors, stopped after `0` and `8` iterations and settled, agree bit for bit, as do a stopped one's clamps, read off a product's bracket.
+/// One thread scatters the Perron product, more gather it: the factors, stopped after `0` and `8` iterations, settled and shifted, agree bit for bit, as do a stopped one's clamps, read off a product's bracket.
 #[rstest]
 #[case::f64(scaled_grid::<f64>)]
 #[case::f32(scaled_grid::<f32>)]
@@ -176,6 +177,7 @@ const NESTED: [usize; 8] = [64, 3000, 64, 3000, 64, 64, 64, 64];
 #[rstest]
 #[case::at_once(ScalingPolicy::new(1e-9, 0).unwrap(), true)]
 #[case::settled(ScalingPolicy::default(), false)]
+#[case::shifted(ScalingPolicy::default().with_shift(3e-5).unwrap(), false)]
 fn gram_blocks_are_bit_identical_across_thread_counts(
     #[values(&MANY[..], &NESTED[..])] sizes: &[usize],
     #[case] policy: ScalingPolicy,

@@ -108,6 +108,9 @@ impl Bracket {
     }
 }
 
+/// The largest violation the identity's `y = √d` may leave and still start the shifted solve. Within's near-shared slope-pair complements start there at 4e-3 to 5e-3 against the Jacobi start's 26 to 212, and their rounds fall 368 → 223 (#561); a worker-slope × firm-intercept block whose identity left 2.1 against Jacobi's 7.5 stopped at a certificate that factored 37% slower (#563). Any value between the two keeps both; none was measured in between.
+const IDENTITY_START: f64 = 1e-2;
+
 /// INI 1's inner tolerance: `‖f_k‖₂ ≤ γ min(x_k)` keeps `x_k + f_k`, so `y_{k+1}`, positive (Jia, Lin, Liu, Numer. Math. 130 (2015), Lemma 3).
 const GAMMA: f64 = 0.8;
 
@@ -167,6 +170,33 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             work,
             patience: 64,
         })
+    }
+
+    /// CG on `((1 + shift/2)I − N) y = y₀` until a positive iterate has every ratio `(Ny)_i/y_i ≤ 1 + shift/2`, as an exact solve has (`Ny = αy − y₀ < αy`); `y₀` the identity's `√d` where it leaves the smaller violation and at most [`IDENTITY_START`], else `best`. That `y`, or `None` at the budget or a refutation, `best` then where the solve left it.
+    pub(super) fn shifted(&mut self, shift: f64) -> Option<Vec<f64>> {
+        let top = 1.0 + 0.5 * shift;
+        let ceiling = self.ceiling;
+        let reached = move |b: &Bracket| b.high <= top || b.refutes(ceiling);
+        self.start_from_identity();
+        if !reached(&self.best.1) {
+            let peak = self.best.0.iter().copied().fold(0.0f64, f64::max);
+            let start = self.best.0.iter().map(|&y| y / peak).collect();
+            self.solve(top, start, reached);
+        }
+        (self.best.1.high <= top && !self.refuted).then(|| std::mem::take(&mut self.best.0))
+    }
+
+    /// `best` becomes the identity's `y = √d` where that leaves the smaller violation and at most [`IDENTITY_START`], the floor the higher of both, each a proven `ρ ≥ floor`.
+    fn start_from_identity(&mut self) {
+        let identity = self.n.identity();
+        let open = (self.tolerance, self.band, self.best.1.floor);
+        let Ok(bracket) = Bracket::of(self.n, &identity, &mut self.work, &self.rows, open) else {
+            return;
+        };
+        let violation = bracket.violation();
+        if violation < self.best.1.violation() && violation <= IDENTITY_START {
+            self.best = (identity, bracket);
+        }
     }
 
     /// `α = 1 + tolerance/2` until a step certifies or refutes (as `M⁻¹𝟙` does: Ahmadinejad et al., arXiv:1810.02348 §3.1); unless that refuted, [Noda steps](Self::noda_step) while each lowers the top and `best` is not yet near settling; then each step from the bracket's [`shift`](Bracket::shift) until it settles, refutes, or a certified `best` proves `ρ > 1 + band`, which [`settled`](Bracket::settled) excludes and no restart can refute.
@@ -495,5 +525,48 @@ mod tests {
         // In `ε`, how far the floor sits under the least ratio.
         let under = (1.0 - bracket.floor / bracket.low) / f64::EPSILON;
         assert!(under < 64.0, "{under:.1}ε under the least ratio");
+    }
+
+    /// A `30 × 30` grid of uneven weights, off-diagonals raised by `1 + η` over a diagonal of unraised degrees: the identity's `y = √d` has every ratio `1 + η`, the Jacobi start's `1` spreads around it.
+    fn uneven_grid(eta: f64) -> (OffDiagonal<f64, u32>, Vec<f64>, Vec<f64>) {
+        let k = 30;
+        let weight = |e: usize| 0.1 + ((7919 * e) % 1000) as f64 / 100.0;
+        let edges = (0..k * k).flat_map(|v| {
+            let right = (v % k + 1 < k).then_some(v + 1);
+            let down = (v + k < k * k).then_some(v + k);
+            [right, down].into_iter().flatten().map(move |j| (v, j))
+        });
+        raised(
+            k * k,
+            edges.enumerate().map(|(e, (i, j))| (i, j, weight(e))),
+            eta,
+        )
+    }
+
+    /// Which start the shifted solve takes on `uneven_grid(eta)`, `true` for the identity, and its violation.
+    fn start(eta: f64) -> (bool, f64) {
+        let (off_diagonal, degree, rows) = uneven_grid(eta);
+        let normalized = Normalized::new(&off_diagonal, &degree, crate::Threads::ONE);
+        let band = 1e-12;
+        let rows = rows.into_boxed_slice();
+        let mut iteration =
+            InverseIteration::new(&normalized, 1e-9, band, rows, band, 64).expect("positive");
+        iteration.start_from_identity();
+        let (y, bracket) = &iteration.best;
+        (y.iter().any(|&y| y != 1.0), bracket.violation())
+    }
+
+    #[test]
+    fn the_identity_starts_where_it_leaves_the_smaller_violation_within_its_cap() {
+        let (identity, violation) = start(1e-3);
+        assert!(identity);
+        assert!((violation - 1e-3).abs() < 1e-12, "{violation:e}");
+    }
+
+    #[test]
+    fn the_jacobi_start_stays_where_the_identity_leaves_more_than_its_cap() {
+        let (identity, violation) = start(0.05);
+        assert!(!identity, "{violation:e}");
+        assert!(violation > 0.05);
     }
 }
