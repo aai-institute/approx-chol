@@ -228,7 +228,7 @@ fn chunked_sum<X: Copy + Sync, W: Batch<f64>>(
     if x.len() <= SUM_CHUNK {
         return compensated_sum(x, term);
     }
-    let threads = pass_threads(x.len() * W::LANES, threads);
+    let threads = pass_threads(x.len() * W::WIDTH, threads);
     let leaf = |(start, x): (usize, &[X])| Sum2::of(x, |i, x| term(start + i, x));
     let merge = |left: Sum2<W>, right| left.merge(right);
     let blocks = Blocks::new(x, SUM_CHUNK);
@@ -322,7 +322,7 @@ fn add_terms<W: Batch<f64>>(
         )*};
     }
     const _: () = assert!(SUM2_LANES == 8, "one literal a lane");
-    if W::LANES == 1 {
+    if W::WIDTH == 1 {
         let terms: [W; SUM2_LANES] = array::from_fn(term);
         lanes!(|lane: usize| terms[lane]);
     } else {

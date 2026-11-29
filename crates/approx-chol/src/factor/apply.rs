@@ -418,10 +418,10 @@ impl<T: Real> Kernel<'_, T> {
         Ok(())
     }
 
-    /// Solves `rows` of `V`, one right-hand side per lane, where they are.
+    /// Solves `rows` of `V`, a right-hand side per slot, where they are.
     fn in_place<V: Batch<T>>(self, rows: &mut [V]) -> Result<(), ApplyError> {
         self.on(
-            |room| room.in_place(V::LANES),
+            |room| room.in_place(V::WIDTH),
             |inverse, threads, stack| inverse.solve_unchecked(rows, threads, stack),
         )
     }

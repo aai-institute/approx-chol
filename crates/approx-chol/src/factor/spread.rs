@@ -37,10 +37,10 @@ impl Room {
         Spread::of(inverse, threads).room(inverse)
     }
 
-    /// Rows of `lanes` right-hand sides each, solved where they are.
-    pub(super) fn in_place(&self, lanes: usize) -> StackReq {
-        let regions = self.region.array(lanes).array(self.regions);
-        self.alone.array(lanes).or(regions)
+    /// Rows `width` slots wide, solved where they are.
+    pub(super) fn in_place(&self, width: usize) -> StackReq {
+        let regions = self.region.array(width).array(self.regions);
+        self.alone.array(width).or(regions)
     }
 }
 
