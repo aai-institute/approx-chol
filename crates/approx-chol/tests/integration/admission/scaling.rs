@@ -657,15 +657,11 @@ fn solved_in(a: &(Vec<u32>, Vec<u32>, Vec<f64>), policy: ScalingPolicy) -> Optio
     crate::common::pcg::pcg_iterations(|x| times(a, x), precondition, &b, 1e-8, 500)
 }
 
-/// Within's near-shared blocks in small: `D L_w D` on a grid, its off-diagonals lowered so `ρ(N) = 1 − 1.5e-9`.
-fn near_shared(k: usize) -> (Vec<u32>, Vec<u32>, Vec<f64>) {
-    weighted_raised(k, -1.5e-9, 8, 3)
-}
-
 /// The near-null correction gives back what the shift took along `F·1`: the shifted factor solves within two iterations of the settled one (17 against 16; 26 uncorrected), and reports the shift.
 #[test]
 fn a_shifted_factor_solves_a_near_singular_block_as_the_settled_one_does() {
-    let a = near_shared(24);
+    // Within's near-shared blocks in small: `ρ(N) = 1 − 1.5e-9`.
+    let a = weighted_raised(24, -1.5e-9, 8, 3);
     let settled = solved_in(&a, ScalingPolicy::default()).expect("converges");
     let policy = ScalingPolicy::default()
         .with_shift(3e-5)

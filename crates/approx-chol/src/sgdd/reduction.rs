@@ -353,15 +353,14 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             .map(move |(i, (s, &abs))| s > widen(abs) || stated(i, s))
     }
 
-    /// A shifted `M`, its diagonal raised by `1 + shift`, grounded on every row's surplus with no float decision: as `Ny ≤ (1 + shift/2) y`, each row holds about `shift/2 · m_ii`, past its rounding once the shift is past the band [`relax`](scaling::relax) floors it to, so `M`'s own rows find it, as [`RowSurplus`] reads them; a Gram's `V`, and the `(ones, trace)` it summed for the unraised `M`, would add nothing. Its factor carries `c = 1/(1ᵀM1) − 1/(1ᵀM̃1)`, which restores `M`'s energy along `F·1` (#563), unless `1ᵀM1` is within [`within_band`] of singular: there `c` would be rounding's.
+    /// A shifted `M`, its diagonal raised by `1 + shift`, grounded on every row's surplus with no float decision: as `Ny ≤ (1 + shift/2) y`, each row holds about `shift/2 · m_ii`, past its band, as [`relax`](scaling::relax) floors the shift at twice it, so `M`'s own rows find it, as [`RowSurplus`] reads them; a Gram's `V`, and the `(ones, trace)` it summed for the unraised `M`, would add nothing. Its factor carries `c = 1/(1ᵀM1)`, an additive coarse correction along `F·1` (Nicolaides 1987), which restores what the raise took from `M`'s near-null direction, unless `1ᵀM1` is within [`within_band`] of singular: there `c` would be rounding's. The prototype's `c` less `1/(1ᵀM̃1)` solved alike on every case #566 measured.
     fn shifted(self, shift: f64) -> Result<IrreducibleBlock<T, I>, BuildError> {
         let (ones, trace) = self.band();
         // `ε·1ᵀM̃1 − ε·1ᵀM1`, the raise summed: `ε·tr M̃ · shift/(1 + shift)`.
         let raised = trace * (shift / (1.0 + shift));
         let unraised = ones - raised;
         let near_null = (!within_band::<T>(unraised, trace - raised))
-            .then(|| widen(T::epsilon()) * raised / (ones * unraised))
-            // Positive past the band; `ones·unraised` may still underflow on a block scaled near the range's floor.
+            .then(|| widen(T::epsilon()) / unraised)
             .filter(|c| c.is_finite());
         let grounding = (RowSurplus.grounds(&self))
             .kept(None)

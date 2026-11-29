@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `ScalingPolicy::with_shift(ε)` (Python: `ScalingPolicy(shift=ε)`): a block short of dominance is scaled until `(1 + ε)I − N` is dominant instead of until its scaling settles whether it floats; it is grounded on every row, its factor adds `c (F·1)(F·1)ᵀ` to restore its energy along the near-null vector, and it reports a certified clamp of `ε`. Off by default. At `ε = 3e-5` on within's near-shared slope-pair complements the reduce falls 0.62 → 0.10 s, about the factor's cost, and within's solves 15–33% faster for 9% more iterations; approx-chol's own PCG takes up to 2 more iterations, and an exactly singular block (the scaled rings), grounded rather than floated, factors 17% larger (#563, #566).
+- `ScalingPolicy::with_shift(ε)` (Python: `ScalingPolicy(shift=ε)`): a block short of dominance is scaled until `(1 + ε)I − N` is dominant instead of until its scaling settles whether it floats; it is grounded on every row, its factor adds `c (F·1)(F·1)ᵀ` to restore its energy along the near-null vector, and it reports a certified clamp of `ε`. Off by default. At `ε = 3e-5` on within's near-shared slope-pair complements the reduce falls 0.62 → 0.10 s, about the factor's cost, and within's solves 15–33% faster for 9% more iterations; approx-chol's own PCG takes up to 2 more iterations, and an exactly singular block (the scaled rings), grounded rather than floated, peaks 17% higher in its factor (#563, #566).
 
 ### Changed
 

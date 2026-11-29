@@ -510,7 +510,9 @@ impl<T: Real, I: Index> Block<T, I> {
                 .checked_sub(elimination.n_eliminated())
                 .filter(|&kept| kept == elimination.n_kept()),
         };
-        let near_null = self.near_null.is_none_or(|c| c.is_finite() && c > 0.0);
+        // Only a grounded block is shifted: a floating one projects `F·1` out, which `c` would add back.
+        let near_null =
+            (self.near_null).is_none_or(|c| c.is_finite() && c > 0.0 && !self.cholesky.singular());
         kept.is_some_and(|kept| {
             kept > 0 && near_null && self.congruence.holds(n) && self.cholesky.solves(kept)
         })
