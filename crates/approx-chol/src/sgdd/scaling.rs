@@ -14,10 +14,7 @@ pub struct ScalingPolicy {
     #[cfg_attr(feature = "serde", serde(deserialize_with = "tolerance"))]
     tolerance: f64,
     max_iterations: usize,
-    #[cfg_attr(
-        feature = "serde",
-        serde(default = "default_shift", deserialize_with = "shift")
-    )]
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "shift"))]
     shift: f64,
 }
 
@@ -205,14 +202,6 @@ impl ScaleVector {
             violation: violation.max(deficit),
             scaling,
         })
-    }
-
-    /// `M`'s diagonal raise, `1 + shift`, where a shift scaled it.
-    pub(super) fn raise(self) -> Option<f64> {
-        match self {
-            Self::Shifted { shift, .. } => Some(1.0 + shift),
-            _ => None,
-        }
     }
 
     /// Whether the float decision rests on an unsettled Perron vector.

@@ -489,3 +489,26 @@ fn write_new(path: &str, bytes: &[u8]) {
         Err(error) => panic!("cannot create {path}: {error}"),
     }
 }
+
+/// A shifted block's `c` past what a build writes, negative or not finite, is corrupt.
+#[rstest]
+#[case::negative(-1.0)]
+#[case::not_finite(f64::NAN)]
+fn a_near_null_scalar_out_of_range_is_corrupt(#[case] c: f64) {
+    let committed = std::fs::read(Fixture::Shifted.path()).expect("a committed payload");
+    let restored: ApproxInverse = postcard::from_bytes(&committed).expect("decodes");
+    let shown = format!("{restored:?}");
+    let written = shown
+        .split("near_null: Some(")
+        .nth(1)
+        .expect("a near-null scalar");
+    let written: f64 = written[..written.find(')').expect("closed")]
+        .parse()
+        .expect("a number");
+    let at = (committed.windows(8))
+        .position(|w| w == written.to_le_bytes())
+        .expect("its bytes in the payload");
+    let mut forged = committed.clone();
+    forged[at..at + 8].copy_from_slice(&c.to_le_bytes());
+    postcard::from_bytes::<ApproxInverse>(&forged).expect_err("a scalar out of range is corrupt");
+}

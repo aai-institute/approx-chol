@@ -662,27 +662,7 @@ fn near_shared(k: usize) -> (Vec<u32>, Vec<u32>, Vec<f64>) {
     weighted_raised(k, -1.5e-9, 8, 3)
 }
 
-/// A shifted block is grounded whatever its `ρ`, so no float decision rests on it, and reports its shift as a certified clamp.
-#[test]
-fn a_shift_grounds_a_near_singular_block_and_reports_the_shift() {
-    let (row_ptrs, columns, values) = near_shared(24);
-    let policy = ScalingPolicy::default()
-        .with_shift(3e-5)
-        .expect("a valid shift");
-    let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
-    let block = only(&factor);
-    assert!(!block.floats());
-    assert!(!block.grounding_unproven());
-    let [clamp] = &factor.clamps()[..] else {
-        panic!("one clamp: {:?}", factor.clamps())
-    };
-    assert_eq!(
-        (clamp.scaling, clamp.violation),
-        (ScalingOutcome::Certified, 3e-5)
-    );
-}
-
-/// The near-null correction gives back what the shift took along `F·1`: the shifted factor solves within two iterations of the settled one (17 against 16; 26 uncorrected).
+/// The near-null correction gives back what the shift took along `F·1`: the shifted factor solves within two iterations of the settled one (17 against 16; 26 uncorrected), and reports the shift.
 #[test]
 fn a_shifted_factor_solves_a_near_singular_block_as_the_settled_one_does() {
     let a = near_shared(24);
@@ -692,4 +672,12 @@ fn a_shifted_factor_solves_a_near_singular_block_as_the_settled_one_does() {
         .expect("a valid shift");
     let shifted = solved_in(&a, policy).expect("converges");
     assert!(shifted <= settled + 2, "{shifted} against {settled}");
+    // Grounded whatever its `ρ`, so no float decision rests on it; its shift reported as a certified clamp.
+    let factor = reduce_with(&a.0, &a.1, &a.2, policy).expect("admitted");
+    let block = only(&factor);
+    assert!(!block.floats() && !block.grounding_unproven());
+    let clamps: Vec<_> = (factor.clamps().iter())
+        .map(|c| (c.scaling, c.violation))
+        .collect();
+    assert_eq!(clamps, [(ScalingOutcome::Certified, 3e-5)]);
 }

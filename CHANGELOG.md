@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** `Threads` no longer converts from faer's `Par`; faer's operator methods still take a `Par`.
 - The crate's code holds no `unsafe`: a factor's blocks keep their vertices in inflight's `Partition`, checked disjoint once when built or loaded, and a spread solve writes each block through the claim inflight hands out once.
 - **BREAKING:** a persisted factor is format `0x4143_0011`: the coupled blocks' sets follow the listed vertices as one list, ahead of the blocks, where each block led with its own, and each block carries its near-null correction. A factor saved by 0.8 is rejected by its version.
-- **BREAKING:** a persisted `ScalingPolicy` carries its shift; postcard reads only the new layout, JSON without a shift reads as unshifted.
+- **BREAKING:** a persisted `ScalingPolicy` carries its shift, so one persisted before it no longer reads.
 
 ### Fixed
 

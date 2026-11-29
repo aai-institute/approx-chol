@@ -108,7 +108,7 @@ impl Bracket {
     }
 }
 
-/// The largest violation the identity's `y = √d` may leave and still start the shifted solve. Within's near-shared slope-pair complements start there at 4e-3 to 5e-3 against the Jacobi start's 26 to 212, and their rounds fall 368 → 223 (#561); a worker-slope × firm-intercept block whose identity left 2.1 against Jacobi's 7.5 stopped at a certificate that factored 37% slower (#563). Any value between the two keeps both; none was measured in between.
+/// The largest violation the identity's `y = √d` may leave and still start the shifted solve: within's near-shared blocks leave 4e-3 to 5e-3 and run 40% fewer rounds from it (#561); one left 2.1 and its certificate factored 37% slower (#563). Unmeasured between the two.
 const IDENTITY_START: f64 = 1e-2;
 
 /// INI 1's inner tolerance: `‖f_k‖₂ ≤ γ min(x_k)` keeps `x_k + f_k`, so `y_{k+1}`, positive (Jia, Lin, Liu, Numer. Math. 130 (2015), Lemma 3).

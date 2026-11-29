@@ -141,11 +141,12 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
                     Congruent::scaled(self.vertices, self.entries.off_diagonal, signs, &scales)
                         .map_err(at)?;
                 let diagonal = self.entries.rows.diagonal.iter().zip(&scales[..]);
-                let diagonal = match vector.raise() {
-                    None => diagonal.map(|(&a, &f)| f * a * f).collect(),
-                    Some(raise) => diagonal
-                        .map(|(&a, &f)| narrow(widen(f * a * f) * raise))
+                // A shift raises `M`'s diagonal by `1 + shift`.
+                let diagonal = match vector {
+                    ScaleVector::Shifted { shift, .. } => diagonal
+                        .map(|(&a, &f)| narrow(widen(f * a * f) * (1.0 + shift)))
                         .collect(),
+                    _ => diagonal.map(|(&a, &f)| f * a * f).collect(),
                 };
                 (m, RowSums { diagonal, abs }, vector)
             }
@@ -360,7 +361,8 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         let unraised = ones - raised;
         let near_null = (!within_band::<T>(unraised, trace - raised))
             .then(|| widen(T::epsilon()) * raised / (ones * unraised))
-            .filter(|c| c.is_finite() && *c > 0.0);
+            // Positive past the band; `ones·unraised` may still underflow on a block scaled near the range's floor.
+            .filter(|c| c.is_finite());
         let grounding = (RowSurplus.grounds(&self))
             .kept(None)
             .map_err(|i| out_of_range(self.m.vertices(), i))?;

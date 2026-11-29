@@ -64,6 +64,11 @@ def test_scaling_policy_defaults_getters_and_range():
     assert policy == approx_chol.ScalingPolicy(0.25, 7) != default
     with pytest.raises(ValueError, match=r"tolerance must be in \[0, 1\)"):
         approx_chol.ScalingPolicy(tolerance=1.0)
+    shifted = approx_chol.ScalingPolicy(shift=3e-5)
+    assert (default.shift, shifted.shift) == (0.0, 3e-5)
+    assert shifted != default
+    with pytest.raises(ValueError, match=r"shift must be in \[0, 1\)"):
+        approx_chol.ScalingPolicy(shift=1.0)
 
 
 def _dld_path(n: int) -> sp.csr_matrix:

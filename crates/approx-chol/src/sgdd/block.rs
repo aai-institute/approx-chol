@@ -105,7 +105,7 @@ pub(crate) struct BlockComplement<T, I> {
     grounding_unproven: bool,
     /// The whole block's.
     clamp: Option<Box<Clamp>>,
-    /// The whole block's `c`, its complement's correction along `F·1` on the kept side, as #563 measured it.
+    /// The whole block's `c`, its complement's correction along `F·1` on the kept side.
     near_null: Option<f64>,
 }
 

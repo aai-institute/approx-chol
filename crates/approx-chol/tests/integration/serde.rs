@@ -343,14 +343,6 @@ fn a_scaling_policy_decode_rejects_tolerance_or_shift_outside_unit_interval() {
     assert_eq!(postcard::to_stdvec(&policy).unwrap(), bytes);
 }
 
-/// A policy written before the shift existed reads as unshifted.
-#[test]
-fn a_json_scaling_policy_without_a_shift_is_unshifted() {
-    let policy: ScalingPolicy =
-        serde_json::from_str(r#"{"tolerance": 0.25, "max_iterations": 7}"#).unwrap();
-    assert_eq!(Some(policy), ScalingPolicy::new(0.25, 7));
-}
-
 /// Applies `f` to the node at `pointer` below every node of `v`; the count of nodes it edited.
 fn edit(
     v: &mut serde_json::Value,
