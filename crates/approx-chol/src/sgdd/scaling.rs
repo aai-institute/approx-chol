@@ -39,7 +39,7 @@ impl ScalingPolicy {
         })
     }
 
-    /// Scales a block short of dominance until `(1 + shift)I − N` is dominant rather than until it settles whether `N`'s `ρ` reaches `1`: its diagonal is raised by `1 + shift`, every row's surplus grounds it, and its factor adds a near-null correction; it reports a certified [`Clamp`] of `shift`, floored at twice the iteration's rounding band. A row whose share of the shift sits within its own rounding, as a row of high degree may in `f32`, grounds on rounding, as an unshifted row does. A frustrated block, which never floats, is raised and grounded alike, without the correction; a Gram block certified by its null vector is not scaled, so not shifted. `0` keeps the settling iteration. `None` unless `0 ≤ shift < 1`.
+    /// Scales a block short of dominance until `(1 + shift)I − N` is dominant rather than until it settles whether `N`'s `ρ` reaches `1`: its diagonal is raised by `1 + shift`, every row's surplus grounds it, and its factor adds a near-null correction; it reports a certified [`Clamp`] of `shift`, floored at twice the iteration's rounding band. A row whose share of the shift sits within its own rounding, as a row of high degree may in `f32`, grounds on rounding, as an unshifted row does. A block of at most 24 vertices settles as unshifted. A frustrated block, which never floats, is raised and grounded alike, without the correction; a Gram block certified by its null vector is not scaled, so not shifted. `0` keeps the settling iteration. `None` unless `0 ≤ shift < 1`.
     pub fn with_shift(self, shift: f64) -> Option<Self> {
         admits(shift).then_some(Self { shift, ..self })
     }
@@ -234,6 +234,9 @@ pub(super) fn null_scaling<T: Real>(
 /// How far, in `ε`, a row ratio `Σ_j|a_ij|f_j / (a_ii f_i)` may sit from `1`: a settled residual and the dominance slack's floor.
 pub(super) const RATIO_BAND: f64 = 16.0;
 
+/// The largest block that settles under a shift: its settling is cheap, and the raise and correction cost its solve (#567: mobility's tiny components, within +6 iterations).
+const SETTLED_UP_TO: usize = 24;
+
 /// Scales from `N`'s Perron vector, iterated until `ρ < 1` is proven, pinned at `1`, or refuted past the tolerance; under a shift, until `ρ ≤ 1 + shift/2` is proven, on what is left of the budget otherwise.
 pub(super) fn relax<T: Real, I: Index>(
     off_diagonal: &OffDiagonal<T, I>,
@@ -252,7 +255,8 @@ pub(super) fn relax<T: Real, I: Index>(
     let mut iteration =
         InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations)?;
     // The certificate leaves each row `shift/2`: at `2·band`, at least the iteration's rounding, so the raise does not vanish in it.
-    let shift = (policy.shift > 0.0).then(|| policy.shift.max(2.0 * band));
+    let shift = (policy.shift > 0.0 && diagonal.len() > SETTLED_UP_TO)
+        .then(|| policy.shift.max(2.0 * band));
     if let Some(shift) = shift {
         if let Some(y) = iteration.shifted(shift) {
             return positive(n.scales(&y), ScaleVector::Shifted { band, shift });

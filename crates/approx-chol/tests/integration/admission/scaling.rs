@@ -677,3 +677,23 @@ fn a_shifted_factor_solves_a_near_singular_block_as_the_settled_one_does() {
         .collect();
     assert_eq!(clamps, [(ScalingOutcome::Certified, 3e-5)]);
 }
+
+/// A block of at most 24 vertices settles under a shift: its settling is cheap, and the raise would cost its solve.
+#[rstest]
+#[case::settles(24, [].as_slice())]
+#[case::shifts(25, [(ScalingOutcome::Certified, 3e-5)].as_slice())]
+fn only_a_block_past_24_vertices_is_shifted(
+    #[case] n: usize,
+    #[case] expected: &[(ScalingOutcome, f64)],
+) {
+    let (row_ptrs, columns, values) = dld(n, &path(n), 0.5, 0);
+    let policy = ScalingPolicy::default()
+        .with_shift(3e-5)
+        .expect("a valid shift");
+    let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
+    let clamps: Vec<_> = (factor.clamps().iter())
+        .map(|c| (c.scaling, c.violation))
+        .collect();
+    assert_eq!(clamps, expected);
+    assert_eq!(only(&factor).floats(), expected.is_empty());
+}
