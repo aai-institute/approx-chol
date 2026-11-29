@@ -12,7 +12,7 @@ use approx_chol::{
     factorize, ApplyError, ApproxInverse, ColumnMajor, Columns, Config, MatrixMut, MemBuffer,
     MemStack, Threads,
 };
-use criterion::{criterion_group, criterion_main, Bencher, BenchmarkId, Criterion};
+use criterion::{criterion_group, criterion_main, Bencher, BenchmarkId, Criterion, Throughput};
 use csr::{build, OwnedCsr};
 use grid::grid_laplacian;
 use panel::Panel;
@@ -271,5 +271,42 @@ fn bench_solve(c: &mut Criterion) {
     bench_many_components(c, 1000, 100);
 }
 
-criterion_group!(benches, bench_solve);
+/// Vertices in [`bench_sums`]' chains at every length, so short chains add up to sums worth timing.
+const CHAIN_VERTICES: usize = 1 << 18;
+
+/// `D L D` for `CHAIN_VERTICES / length` chains of `length` vertices, `D` powers of two over three decades so every chain is exactly singular: each a floating component with a scaled congruence.
+fn scaled_chains(length: usize) -> OwnedCsr {
+    let d: Vec<f64> = (0..CHAIN_VERTICES)
+        .map(|i| 2f64.powi((i * 7 % 11) as i32 - 5))
+        .collect();
+    let links = (1..CHAIN_VERTICES).filter(|i| i % length != 0);
+    OwnedCsr::congruent_laplacian(&d, links.map(|i| (i - 1, i, 1.0 + (i % 3) as f64)))
+}
+
+/// The compensated sums of floating components' projections, `x·u` with `u` read by index, where they run: one-thread applies on chains of each length, from below `compensated_sum`'s serial cutoff (20) to past `chunked_sum`'s chunk (2^15), at k = 1, 2, 4, 8. A block of one chain sums its projection twice an apply; a block of several fixes each chain's gauge instead. A spill in `Sum2`'s accumulators shows as time per vertex and column.
+fn bench_sums(c: &mut Criterion) {
+    let one = Threads::Count(std::num::NonZeroUsize::MIN);
+    let mut group = c.benchmark_group("sums");
+    group.warm_up_time(Duration::from_millis(200));
+    group.measurement_time(Duration::from_secs(1));
+    for length in [16, 20, 32, 128, 1024, CHAIN_VERTICES] {
+        let factor = build(scaled_chains(length).csr(), Config::default());
+        let rhs: Vec<f64> = (0..factor.n())
+            .map(|i| ((i * 31) % 101) as f64 - 50.0)
+            .collect();
+        let mut bench = |k: usize, apply: fn(&mut Bencher, &ApproxInverse, &[f64], Threads)| {
+            group.throughput(Throughput::Elements((factor.n() * k) as u64));
+            group.bench_function(BenchmarkId::new(format!("k{k}"), length), |b| {
+                apply(b, &factor, &rhs, one)
+            });
+        };
+        bench(1, timed_apply::<1>);
+        bench(2, timed_apply::<2>);
+        bench(4, timed_apply::<4>);
+        bench(8, timed_apply::<8>);
+    }
+    group.finish();
+}
+
+criterion_group!(benches, bench_solve, bench_sums);
 criterion_main!(benches);
