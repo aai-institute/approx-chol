@@ -23,3 +23,7 @@ pub(crate) type ReducedComplement<T, I> = Summands<BlockComplement<T, I>, I, T>;
 /// PROTOTYPE(#561): scaling rounds, summed over every block.
 pub(crate) static PROBE_ROUNDS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+
+/// PROTOTYPE(#563): factors the scaling built, summed over every block.
+pub(crate) static PROBE_OUTER: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);

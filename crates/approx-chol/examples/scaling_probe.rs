@@ -128,6 +128,99 @@ impl Dump {
     }
 }
 
+impl Dump {
+    /// `out = S x`, `S` the complement of `G = V Vᵀ` onto the kept side: `G_kk x − G_ke G_ee⁻¹ G_ek x`, `G_ee` diagonal.
+    fn complement_times(&self, x: &[f64], out: &mut [f64]) {
+        let kept_right = matches!(self.side, Some(Side::Right));
+        let (n_e, n_k) = match kept_right {
+            true => (self.n_left, self.n_right),
+            false => (self.n_right, self.n_left),
+        };
+        let (mut d_e, mut d_k, mut t) = (vec![0.0; n_e], vec![0.0; n_k], vec![0.0; n_e]);
+        let column = |k: usize| {
+            let s = self.s.as_ref().map_or(1.0, |s| s[k]);
+            let (u, v) = (
+                s * self.x.as_ref().map_or(1.0, |x| x[k]),
+                s * self.y.as_ref().map_or(1.0, |y| y[k]),
+            );
+            let (a, b) = (self.a[k] as usize, self.b[k] as usize);
+            match kept_right {
+                true => (a, u, b, v),
+                false => (b, v, a, u),
+            }
+        };
+        for k in 0..self.a.len() {
+            let (e, ve, q, vk) = column(k);
+            d_e[e] += ve * ve;
+            d_k[q] += vk * vk;
+            t[e] += ve * vk * x[q];
+        }
+        for (t, &d) in t.iter_mut().zip(&d_e) {
+            *t = if d > 0.0 { *t / d } else { 0.0 };
+        }
+        for (o, (&d, &x)) in out.iter_mut().zip(d_k.iter().zip(x)) {
+            *o = d * x;
+        }
+        for k in 0..self.a.len() {
+            let (e, ve, q, vk) = column(k);
+            out[q] -= ve * vk * t[e];
+        }
+    }
+}
+
+/// `out = V Vᵀ x` of a factor-width-2 Gram.
+fn gram_times(g: &disjoint::Disjoint, x: &[f64], out: &mut [f64]) {
+    out.iter_mut().for_each(|o| *o = 0.0);
+    for k in 0..g.a.len() {
+        let (a, b) = (g.a[k] as usize, g.b[k] as usize);
+        let c = g.x[k] * x[a] + g.y[k] * x[b];
+        out[a] += g.x[k] * c;
+        out[b] += g.y[k] * c;
+    }
+}
+
+/// PCG on `A x = b`, `b = A r` (consistent where `A` is singular), preconditioned by `inverse`: the iterations to `‖b − Ax‖ ≤ 1e-8 ‖b‖`, at most 1000, and the final relative residual.
+fn pcg(times: &Times<'_>, inverse: &ApproxInverse<f64>, threads: Threads) -> (usize, f64) {
+    let n = inverse.n();
+    let r0: Vec<f64> = (0..n).map(|i| ((i as f64) * 1.3 + 0.2).cos()).collect();
+    let mut b = vec![0.0; n];
+    times(&r0, &mut b);
+    let norm_b = b.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let (mut x, mut r) = (vec![0.0; n], b.clone());
+    let precondition = |r: &[f64]| {
+        let mut z = r.to_vec();
+        inverse.apply(&mut z[..], threads).expect("applies");
+        z
+    };
+    let mut z = precondition(&r);
+    let mut p = z.clone();
+    let mut rz: f64 = r.iter().zip(&z).map(|(r, z)| r * z).sum();
+    let mut ap = vec![0.0; n];
+    for k in 1..=1000 {
+        times(&p, &mut ap);
+        let curvature: f64 = p.iter().zip(&ap).map(|(p, a)| p * a).sum();
+        if curvature <= 0.0 || !curvature.is_finite() {
+            return (k, f64::NAN);
+        }
+        let step = rz / curvature;
+        for i in 0..n {
+            x[i] += step * p[i];
+            r[i] -= step * ap[i];
+        }
+        let residual = r.iter().map(|v| v * v).sum::<f64>().sqrt() / norm_b;
+        if residual <= 1e-8 {
+            return (k, residual);
+        }
+        z = precondition(&r);
+        let next: f64 = r.iter().zip(&z).map(|(r, z)| r * z).sum();
+        for i in 0..n {
+            p[i] = z[i] + next / rz * p[i];
+        }
+        rz = next;
+    }
+    (1000, r.iter().map(|v| v * v).sum::<f64>().sqrt() / norm_b)
+}
+
 /// What a reduction reports, before it is factored.
 struct Reduction {
     outcomes: [usize; 3],
@@ -168,6 +261,9 @@ fn of_sgdd(s: Sgdd<f64>) -> Reduction {
     }
 }
 
+/// `out = A x` of a case.
+type Times<'a> = dyn Fn(&[f64], &mut [f64]) + 'a;
+
 /// FNV-1a over the bits of every value.
 fn checksum(values: impl IntoIterator<Item = u64>) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -187,7 +283,11 @@ fn main() {
         "all" => Threads::All,
         n => Threads::Count(NonZeroUsize::new(n.parse().expect("a count")).expect("positive")),
     };
-    let policy = ScalingPolicy::default();
+    // PROTOTYPE(#561): `PROBE_TOL`, the scaling's tolerance.
+    let policy = (std::env::var("PROBE_TOL").ok())
+        .and_then(|t| t.parse().ok())
+        .and_then(|t| ScalingPolicy::new(t, 2048))
+        .unwrap_or_default();
     // Inputs are built outside the timed phases.
     let (dump, ring, gram) = match case.split_once(':').expect("kind:name") {
         ("dump", path) => (Some(Dump::read(path)), None, None),
@@ -202,7 +302,7 @@ fn main() {
         }
         other => panic!("unknown case {other:?}"),
     };
-    let rounds_before = approx_chol::probe_rounds();
+    let (rounds_before, outer_before) = (approx_chol::probe_rounds(), approx_chol::probe_outer());
     let start = Instant::now();
     let (reduction, reduce_peak) = peak::peak_while(|| {
         if let Some(d) = &dump {
@@ -219,6 +319,7 @@ fn main() {
     });
     let reduce_s = start.elapsed().as_secs_f64();
     let rounds = approx_chol::probe_rounds() - rounds_before;
+    let outer = approx_chol::probe_outer() - outer_before;
     let Reduction {
         outcomes,
         violation,
@@ -230,10 +331,25 @@ fn main() {
     let n = inverse.n();
     let mut x: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.7).sin()).collect();
     inverse.apply(&mut x[..], threads).expect("applies");
-    let bits = x.iter().map(|v| v.to_bits()).chain([violation.to_bits()]);
+    let times: Box<Times<'_>> = if let Some(d) = &dump {
+        Box::new(move |x: &[f64], out: &mut [f64]| d.complement_times(x, out))
+    } else if let Some(r) = &ring {
+        Box::new(move |x: &[f64], out: &mut [f64]| r.times(x, out))
+    } else {
+        let g = gram.as_ref().expect("a case");
+        Box::new(move |x: &[f64], out: &mut [f64]| gram_times(g, x, out))
+    };
+    let start = Instant::now();
+    let (pcg_iterations, pcg_residual) = pcg(&*times, &inverse, threads);
+    let pcg_s = start.elapsed().as_secs_f64();
+    let bits = (x.iter().map(|v| v.to_bits())).chain([
+        violation.to_bits(),
+        pcg_iterations as u64,
+        pcg_residual.to_bits(),
+    ]);
     let sum = checksum(bits);
     println!(
-        "{{\"case\": \"{case}\", \"threads\": \"{}\", \"n\": {n}, \"reduce_s\": {reduce_s:.6}, \"factor_s\": {factor_s:.6}, \"reduce_peak\": {reduce_peak}, \"factor_peak\": {factor_peak}, \"rounds\": {rounds}, \"certified\": {}, \"refuted\": {}, \"unsettled\": {}, \"violation\": {violation:e}, \"checksum\": \"{sum:016x}\"}}",
+        "{{\"case\": \"{case}\", \"threads\": \"{}\", \"n\": {n}, \"reduce_s\": {reduce_s:.6}, \"factor_s\": {factor_s:.6}, \"reduce_peak\": {reduce_peak}, \"factor_peak\": {factor_peak}, \"rounds\": {rounds}, \"outer\": {outer}, \"certified\": {}, \"refuted\": {}, \"unsettled\": {}, \"violation\": {violation:e}, \"pcg\": {pcg_iterations}, \"pcg_residual\": {pcg_residual:e}, \"pcg_s\": {pcg_s:.6}, \"checksum\": \"{sum:016x}\"}}",
         args[2], outcomes[0], outcomes[1], outcomes[2]
     );
 }

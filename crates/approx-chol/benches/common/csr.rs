@@ -9,6 +9,19 @@ pub struct OwnedCsr {
 }
 
 impl OwnedCsr {
+    /// `out = A x`.
+    #[allow(dead_code, reason = "only the scaling probe multiplies")]
+    pub fn times(&self, x: &[f64], out: &mut [f64]) {
+        for (i, o) in out.iter_mut().enumerate() {
+            let range = self.row_ptrs[i] as usize..self.row_ptrs[i + 1] as usize;
+            *o = (self.col_indices[range.clone()]
+                .iter()
+                .zip(&self.values[range]))
+            .map(|(&j, &a)| a * x[j as usize])
+            .sum();
+        }
+    }
+
     /// Row `i`'s entries `(column, value)` as the `i`-th item.
     pub fn from_rows(rows: impl IntoIterator<Item = impl IntoIterator<Item = (u32, f64)>>) -> Self {
         let (mut row_ptrs, mut col_indices, mut values) = (vec![0u32], Vec::new(), Vec::new());

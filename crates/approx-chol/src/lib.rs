@@ -94,6 +94,12 @@ pub fn probe_rounds() -> usize {
     sgdd::PROBE_ROUNDS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// PROTOTYPE(#563): factors the scaling built since the process started.
+#[doc(hidden)]
+pub fn probe_outer() -> usize {
+    sgdd::PROBE_OUTER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The scalar every stage computes in: `f32` or `f64`, each summed in `f64`, which holds it exactly.
 pub trait Real: Float + TotalOrder + Debug + Send + Sync + 'static + seal::Real {}
 
