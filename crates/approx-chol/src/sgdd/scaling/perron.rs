@@ -1,6 +1,6 @@
 use super::normalized::{Normalized, Shifted};
 use super::{ScaleVector, ScalingOutcome};
-use crate::{Index, Real};
+use crate::{Index, Real, Threads};
 
 /// `[min_i, max_i] (Ny)_i / y_i` of a positive `y`, which brackets `ρ(N)` (Collatz 1942, Wielandt 1950).
 #[derive(Clone, Copy)]
@@ -118,6 +118,9 @@ fn start_max() -> f64 {
     })
 }
 
+/// PROTOTYPE(#563, from #561): PCG steps per factor of the path's last level.
+const INNER: usize = 32;
+
 /// INI 1's inner tolerance: `‖f_k‖₂ ≤ γ min(x_k)` keeps `x_k + f_k`, so `y_{k+1}`, positive (Jia, Lin, Liu, Numer. Math. 130 (2015), Lemma 3).
 const GAMMA: f64 = 0.8;
 
@@ -147,6 +150,8 @@ pub(super) struct InverseIteration<'n, 'a, T, I> {
     work: Vec<f64>,
     /// Steps a nearly settled `best` may go unimproved; doubles per restart and per stall before an adoption, so stalls cannot chain.
     patience: usize,
+    /// PROTOTYPE(#563): the budget the path's factors run under.
+    threads: Threads,
 }
 
 impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
@@ -158,6 +163,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         rows: Box<[f64]>,
         rounding: f64,
         max_iterations: usize,
+        threads: Threads,
     ) -> Result<Self, usize> {
         let mut work = vec![0.0; n.n()];
         let unit = vec![1.0; n.n()];
@@ -196,6 +202,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             best: (unit, bracket),
             work,
             patience: 64,
+            threads,
         })
     }
 
@@ -272,6 +279,39 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         done.then(|| self.best.0.clone())
     }
 
+    /// PROTOTYPE(#563): a two-level path of shifts: [`shifted`](Self::shifted) to `1 + ε₀/2`, then PCG preconditioned by the factor under those scales down to `1 + ε/2`, refactoring at each step that improves; the `y` reached, or `None`.
+    pub(super) fn path(&mut self, eps0: f64, eps: f64) -> Option<Vec<f64>> {
+        let top0 = 1.0 + 0.5 * eps0;
+        let ceiling = self.ceiling;
+        let reached0 = move |b: &Bracket| b.high <= top0 || b.refutes(ceiling);
+        if !reached0(&self.best.1) {
+            let peak = self.best.0.iter().copied().fold(0.0f64, f64::max);
+            let start = self.best.0.iter().map(|&y| y / peak).collect();
+            self.solve(top0, start, reached0);
+        }
+        if std::env::var_os("PROBE_TRACE").is_some() && self.n.n() > 10_000 {
+            let b = &self.best.1;
+            eprintln!(
+                "[563p] m={} level0 it={} high-1={:e} refuted={}",
+                self.n.n(),
+                self.iterations,
+                b.high - 1.0,
+                self.refuted
+            );
+        }
+        let top = 1.0 + 0.5 * eps;
+        let reached = move |b: &Bracket| b.high <= top || b.refutes(ceiling);
+        if !self.refuted && self.best.1.high <= top0 {
+            self.preconditioned(top, &reached);
+        }
+        let done = self.best.1.high <= top && !self.refuted;
+        if done {
+            crate::sgdd::PROBE_ROUNDS
+                .fetch_add(self.iterations, std::sync::atomic::Ordering::Relaxed);
+        }
+        done.then(|| self.best.0.clone())
+    }
+
     /// CG on `(αI − N) y = b`; each probed iterate, and a vanishing curvature's or refuting Rayleigh quotient's direction, replaces `best` when it ranks above it. Whether one did.
     fn solve(&mut self, alpha: f64, b: Vec<f64>, goal: impl Fn(&Bracket) -> bool) -> bool {
         let n = self.n;
@@ -341,6 +381,223 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             }
         }
         adopted
+    }
+
+    /// PROTOTYPE(#563, from #561): until `goal`, the budget or a factor that improves nothing: `K`, `Y(αI − N)Y` with `Y = diag(best)` and each row short of dominance clamped to its sum, factored; PCG on `(αI − N) x = √d / max √d` preconditioned by `Y K⁻¹ Y`, from `best` scaled to minimise the energy error, each iterate considered.
+    fn preconditioned(&mut self, first: f64, goal: &impl Fn(&Bracket) -> bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let n = self.n;
+        let sqrt_d: Vec<f64> = n.inv_sqrt().iter().map(|&s| 1.0 / s).collect();
+        let top = sqrt_d.iter().copied().fold(0.0f64, f64::max);
+        let _whole_b: Vec<f64> = sqrt_d.iter().map(|&v| v / top).collect();
+        // A bipartite block iterates on its kept side, preconditioned by the clamped complement's factor.
+        let kept = match n.off_diagonal() {
+            crate::storage::OffDiagonal::Bipartite(cross) if !false => Some(cross.n_rows()),
+            _ => None,
+        };
+        while !goal(&self.best.1) && self.iterations < self.max_iterations {
+            let peak = self.best.0.iter().copied().fold(0.0f64, f64::max);
+            let full: Vec<f64> = self.best.0.iter().map(|&y| y / peak).collect();
+            // PROTOTYPE(#563): the path's last level, `(αI − N) y = 1` at `α = 1 + ε/2`, preconditioned by the factor under the scales the cheaper level left.
+            let (alpha, whole_rhs) = (first, vec![1.0; full.len()]);
+            let (system, b) = match kept {
+                Some(_) => n.shifted(alpha, &whole_rhs),
+                None => (n.whole(alpha), whole_rhs.clone()),
+            };
+            let b = &b[..];
+            let m = b.len();
+            let clock = std::time::Instant::now();
+            let factor = match kept {
+                Some(e) => self.clamped_complement(&full, alpha, e),
+                None => self.clamped_factor(&full, alpha),
+            };
+            let Some(factor) = factor else {
+                return;
+            };
+            let y0: Vec<f64> = full[full.len() - m..].to_vec();
+            let trace = std::env::var_os("PROBE_TRACE").is_some() && m > 10_000;
+            if trace {
+                let b = &self.best.1;
+                eprintln!("[561] outer alpha-1={:e} m={m} it={} high-1={:e} low={:e} eig={:e} floor-1={:e} factor={:.3}s", alpha - 1.0, self.iterations, b.high - 1.0, b.low, b.eigen_residual, b.floor - 1.0, clock.elapsed().as_secs_f64());
+            }
+            crate::sgdd::PROBE_OUTER.fetch_add(1, Relaxed);
+            let threads = self.threads;
+            let precondition = |r: &[f64]| -> Vec<f64> {
+                let mut w: Vec<f64> = r.iter().zip(&y0).map(|(&r, &y)| r * y).collect();
+                factor
+                    .apply(&mut w[..], threads)
+                    .expect("one column of n rows");
+                w.iter_mut().zip(&y0).for_each(|(w, &y)| *w *= y);
+                w
+            };
+            // `x₀ = c y₀`, `c = y₀ᵀb / y₀ᵀS y₀`.
+            let mut image = vec![0.0; m];
+            let (_, curvature) = system.apply(&y0, &mut image);
+            let c = y0.iter().zip(b).map(|(y, b)| y * b).sum::<f64>() / curvature;
+            if !(c.is_finite() && c > 0.0) {
+                return;
+            }
+            let mut x: Vec<f64> = y0.iter().map(|&y| c * y).collect();
+            let mut r: Vec<f64> = (b.iter().zip(&image)).map(|(&b, &s)| b - c * s).collect();
+            let mut z = precondition(&r);
+            let mut p = z.clone();
+            let mut rz: f64 = r.iter().zip(&z).map(|(r, z)| r * z).sum();
+            let mut improved = false;
+            for k in 0..INNER {
+                if goal(&self.best.1)
+                    || self.iterations >= self.max_iterations
+                    || rz.is_nan()
+                    || rz <= 0.0
+                {
+                    break;
+                }
+                self.iterations += 1;
+                let (_, curvature) = system.apply(&p, &mut image);
+                if !(curvature.is_finite() && curvature > 0.0) {
+                    break;
+                }
+                let step = rz / curvature;
+                for i in 0..m {
+                    x[i] += step * p[i];
+                    r[i] -= step * image[i];
+                }
+                if k < 8 || k % 4 == 3 || k + 1 == INNER {
+                    improved |= self.consider(&system.solution(&x), goal);
+                }
+                z = precondition(&r);
+                let next: f64 = r.iter().zip(&z).map(|(r, z)| r * z).sum();
+                let beta = next / rz;
+                for i in 0..m {
+                    p[i] = z[i] + beta * p[i];
+                }
+                rz = next;
+            }
+            if trace {
+                eprintln!(
+                    "[561]   inner done it={} improved={improved} loop={:.3}s",
+                    self.iterations,
+                    clock.elapsed().as_secs_f64()
+                );
+            }
+            if !improved {
+                return;
+            }
+        }
+    }
+
+    /// PROTOTYPE(#563, from #561): as [`clamped_factor`](Self::clamped_factor), `K`'s complement onto the kept side of a bipartite block whose first `e` vertices are eliminated, built as a bipartite Gram: a column `√w (e_i − e_j)` an edge and `√σ e_i` a row's surplus.
+    fn clamped_complement(
+        &self,
+        y: &[f64],
+        alpha: f64,
+        e: usize,
+    ) -> Option<crate::ApproxInverse<f64>> {
+        let n = self.n;
+        let m = n.n();
+        let s: Vec<f64> = y.iter().zip(n.inv_sqrt()).map(|(&y, &i)| y * i).collect();
+        let mut sums = vec![0.0f64; m];
+        let (mut left, mut x, mut right, mut z) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let floor = f64::MIN_POSITIVE / f64::EPSILON;
+        let clean = |v: f64| if v < floor { 0.0 } else { v };
+        for (i, row) in n.off_diagonal().upper_rows() {
+            for (j, &a) in row {
+                let w = a.to_f64()?.abs() * s[i] * s[j];
+                if w == 0.0 {
+                    continue;
+                }
+                sums[i] += w;
+                sums[j] += w;
+                let r = clean(w.sqrt());
+                left.push(i as u32);
+                x.push(r);
+                right.push((j - e) as u32);
+                z.push(-r);
+            }
+        }
+        for i in 0..m {
+            let surplus = alpha * y[i] * y[i] - sums[i];
+            if surplus > 0.0 {
+                let r = clean(surplus.sqrt());
+                match i < e {
+                    true => (left.push(i as u32), x.push(r), right.push(0), z.push(0.0)),
+                    false => (
+                        left.push(0),
+                        x.push(0.0),
+                        right.push((i - e) as u32),
+                        z.push(r),
+                    ),
+                };
+            }
+        }
+        let clock = std::time::Instant::now();
+        let l = crate::input::FactorWidth1::valued(e, &left, &x).ok()?;
+        let r = crate::input::FactorWidth1::valued(m - e, &right, &z).ok()?;
+        let gram = crate::input::BipartiteFactorWidth2::new(l, r).ok()?;
+        let reduced = crate::Complement::reduce_onto(
+            gram,
+            crate::input::Side::Right,
+            super::ScalingPolicy::default(),
+            self.threads,
+        )
+        .ok()?;
+        let reduce = clock.elapsed().as_secs_f64();
+        let factor = reduced.factor(crate::Config::default(), self.threads);
+        if std::env::var_os("PROBE_TRACE").is_some() && m > 10_000 {
+            eprintln!("[561]   clamped complement m={m} kept={} columns={} reduce={reduce:.3}s factor={:.3}s", m - e, x.len(), clock.elapsed().as_secs_f64() - reduce);
+        }
+        Some(factor)
+    }
+
+    /// PROTOTYPE(#563, from #561): `K = Y(αI − N)Y`, each row short of dominance raised to its off-diagonal sum, factored at `Config::default()`.
+    fn clamped_factor(&self, y: &[f64], alpha: f64) -> Option<crate::ApproxInverse<f64>> {
+        let n = self.n;
+        let m = n.n();
+        let s: Vec<f64> = y.iter().zip(n.inv_sqrt()).map(|(&y, &i)| y * i).collect();
+        let mut sums = vec![0.0f64; m];
+        let mut count = vec![1usize; m];
+        let mut entries: Vec<(usize, usize, f64)> = Vec::new();
+        for (i, row) in n.off_diagonal().upper_rows() {
+            for (j, &a) in row {
+                let v = a.to_f64()?.abs() * s[i] * s[j];
+                if v == 0.0 {
+                    continue;
+                }
+                sums[i] += v;
+                sums[j] += v;
+                count[i] += 1;
+                entries.push((i, j, -v));
+            }
+        }
+        let mut ptrs = vec![0u32; m + 1];
+        for i in 0..m {
+            ptrs[i + 1] = ptrs[i] + count[i] as u32;
+        }
+        let mut cols = vec![0u32; ptrs[m] as usize];
+        let mut vals = vec![0.0f64; ptrs[m] as usize];
+        let mut next: Vec<usize> = ptrs[..m].iter().map(|&p| p as usize).collect();
+        for i in 0..m {
+            let diagonal = (alpha * y[i] * y[i]).max(sums[i]);
+            (cols[next[i]], vals[next[i]]) = (i as u32, diagonal);
+            next[i] += 1;
+        }
+        for (i, j, v) in entries {
+            (cols[next[i]], vals[next[i]]) = (j as u32, v);
+            next[i] += 1;
+        }
+        let clock = std::time::Instant::now();
+        let csr = crate::input::TriangleCsrRef::upper(m, &ptrs, &cols, &vals).ok()?;
+        let reduced =
+            crate::Sgdd::reduce(csr, super::ScalingPolicy::default(), self.threads).ok()?;
+        let reduce = clock.elapsed().as_secs_f64();
+        let factor = reduced.factor(crate::Config::default(), self.threads);
+        if std::env::var_os("PROBE_TRACE").is_some() && m > 10_000 {
+            eprintln!(
+                "[561]   clamped factor m={m} nnz={} reduce={reduce:.3}s factor={:.3}s",
+                vals.len(),
+                clock.elapsed().as_secs_f64() - reduce
+            );
+        }
+        Some(factor)
     }
 
     /// One INI 1 step from `x_k = best`, `α_k = high_k + max(g, rounding · high_k)`: CG until `‖f_k‖₂ ≤ γ min(x_k)`. `(α_k I − N)⁻¹` is nonnegative and commutes with `N`, so `y = (α_k I − N)⁻¹ (x_k + f_k)` is positive, which [`Bracket::of`] checks in rounding, and an exact solve never raises the top. A `y` that lowers the top is taken, the approach's own goal; whether one was. The approach ends at the first that is not, which still goes to [`consider`](Self::consider), at the budget, or at curvature `≤ 0`, whose iterate and `|direction|` are considered as [`solve`](Self::solve) considers them.

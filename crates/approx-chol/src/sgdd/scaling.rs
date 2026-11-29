@@ -231,12 +231,24 @@ pub(super) fn relax<T: Real, I: Index>(
     let rounding = rows.iter().copied().fold(3.0 * f64::EPSILON, f64::max);
     let band = (RATIO_BAND * widen(T::epsilon())).max(rounding);
     let slack = policy.slack(widen(T::epsilon()));
-    let mut iteration =
-        InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations)?;
+    let mut iteration = InverseIteration::new(
+        &n,
+        slack,
+        band,
+        rows,
+        rounding,
+        policy.max_iterations,
+        threads,
+    )?;
     // PROTOTYPE(#563): `shift`, dominance of `(1 + ε)I − N` alone, falling back to main's iteration if the solve does not reach it.
     if crate::sgdd::probe_scaling("shift") && widen(T::epsilon()) == f64::EPSILON {
         let eps = crate::sgdd::probe_eps();
-        if let Some(y) = iteration.shifted(eps) {
+        // `path`: a two-level path from `PROBE_EPS0` (1e-5) down to `ε`.
+        let reached = match crate::sgdd::probe_scaling("path") {
+            true => iteration.path(crate::sgdd::probe_eps0(), eps),
+            false => iteration.shifted(eps),
+        };
+        if let Some(y) = reached {
             let violation = 0.0;
             return positive(
                 n.scales(&y),

@@ -1,0 +1,61 @@
+diff --git a/crates/within/src/precond/schwarz.rs b/crates/within/src/precond/schwarz.rs
+index ec4d54d..31f5ca1 100644
+--- a/crates/within/src/precond/schwarz.rs
++++ b/crates/within/src/precond/schwarz.rs
+@@ -365,7 +365,7 @@ fn factor_pair(
+     // The factor's components are disjoint blocks, so one subdomain per pair solves each alone.
+     let domain = LocalDomain {
+         core: SubdomainCore::uniform((0..inverse.n()).map(global).collect()),
+-        solver: BlockSolver { inverse },
++        solver: BlockSolver { corrections: corrections(&inverse), inverse },
+     };
+     Ok((Some(domain), warnings))
+ }
+@@ -413,6 +413,24 @@ fn compute_partition_weights(domain_pairs: &mut [LocalDomain], n_dofs: usize) {
+ #[derive(Clone, Serialize, Deserialize)]
+ struct BlockSolver {
+     inverse: ApproxInverse,
++    /// PROBE(approx-chol#563): `PROBE_NEAR_NULL`, each shifted component's `c`, local vertices and `F1` there.
++    corrections: Vec<(f64, Vec<usize>, Vec<f64>)>,
++}
++
++/// PROBE(approx-chol#563): the factor's near-null corrections, under `PROBE_NEAR_NULL`.
++fn corrections(inverse: &ApproxInverse) -> Vec<(f64, Vec<usize>, Vec<f64>)> {
++    if std::env::var_os("PROBE_NEAR_NULL").is_none() {
++        return Vec::new();
++    }
++    let mut out = Vec::new();
++    for component in inverse.components() {
++        let Some(clamp) = component.clamp() else { continue };
++        let (Some(c), Some(z)) = (clamp.near_null, clamp.near_null_vector.as_deref()) else { continue };
++        let vertices: Vec<usize> = component.vertices().collect();
++        let tail = z[z.len() - vertices.len()..].to_vec();
++        out.push((c, vertices, tail));
++    }
++    out
+ }
+ 
+ fn budget(threads: Threads) -> approx_chol::Threads {
+@@ -437,12 +455,21 @@ impl LocalSolver for BlockSolver {
+         threads: Threads,
+         stack: &mut MemStack,
+     ) -> Result<(), LocalSolveError> {
++        let dots: Vec<f64> = (self.corrections.iter())
++            .map(|(_, v, z)| v.iter().zip(z).map(|(&v, &z)| z * x[v]).sum())
++            .collect();
+         self.inverse
+             .apply_with(x, budget(threads), stack)
+             .map_err(|e| LocalSolveError::BackendFailed {
+                 context: "BlockSolver::solve_local",
+                 message: e.to_string(),
+-            })
++            })?;
++        for ((c, v, z), t) in self.corrections.iter().zip(dots) {
++            for (&v, &z) in v.iter().zip(z) {
++                x[v] += c * t * z;
++            }
++        }
++        Ok(())
+     }
+ 
+     fn inner_parallelism_work_estimate(&self) -> usize {

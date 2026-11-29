@@ -42,5 +42,15 @@ pub(crate) fn probe_eps() -> f64 {
     })
 }
 
+/// PROTOTYPE(#563): the path's first shift `ε₀`, `PROBE_EPS0` or 1e-5.
+pub(crate) fn probe_eps0() -> f64 {
+    static EPS0: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *EPS0.get_or_init(|| {
+        (std::env::var("PROBE_EPS0").ok())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1e-5)
+    })
+}
+
 pub(crate) static PROBE_OUTER: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
