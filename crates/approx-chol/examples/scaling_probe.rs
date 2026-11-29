@@ -131,6 +131,9 @@ impl Dump {
 impl Dump {
     /// `out = S x`, `S` the complement of `G = V Vᵀ` onto the kept side: `G_kk x − G_ke G_ee⁻¹ G_ek x`, `G_ee` diagonal.
     fn complement_times(&self, x: &[f64], out: &mut [f64]) {
+        if self.side.is_none() {
+            return self.gram_times(x, out);
+        }
         let kept_right = matches!(self.side, Some(Side::Right));
         let (n_e, n_k) = match kept_right {
             true => (self.n_left, self.n_right),
@@ -164,6 +167,22 @@ impl Dump {
         for k in 0..self.a.len() {
             let (e, ve, q, vk) = column(k);
             out[q] -= ve * vk * t[e];
+        }
+    }
+}
+
+impl Dump {
+    /// `out = V Vᵀ x` over both sides, left first.
+    fn gram_times(&self, x: &[f64], out: &mut [f64]) {
+        out.iter_mut().for_each(|o| *o = 0.0);
+        for k in 0..self.a.len() {
+            let s = self.s.as_ref().map_or(1.0, |s| s[k]);
+            let u = s * self.x.as_ref().map_or(1.0, |x| x[k]);
+            let v = s * self.y.as_ref().map_or(1.0, |y| y[k]);
+            let (a, b) = (self.a[k] as usize, self.n_left + self.b[k] as usize);
+            let c = u * x[a] + v * x[b];
+            out[a] += u * c;
+            out[b] += v * c;
         }
     }
 }
@@ -306,10 +325,12 @@ fn main() {
     let start = Instant::now();
     let (reduction, reduce_peak) = peak::peak_while(|| {
         if let Some(d) = &dump {
-            let side = d.side.expect("a complement block");
-            of_complement(
-                Complement::reduce_onto(d.view(), side, policy, threads).expect("reduces"),
-            )
+            match d.side {
+                Some(side) => of_complement(
+                    Complement::reduce_onto(d.view(), side, policy, threads).expect("reduces"),
+                ),
+                None => of_sgdd(Sgdd::reduce(d.view(), policy, threads).expect("reduces")),
+            }
         } else if let Some(r) = &ring {
             of_sgdd(Sgdd::reduce(r.csr(), policy, threads).expect("reduces"))
         } else {

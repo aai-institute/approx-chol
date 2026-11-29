@@ -108,6 +108,16 @@ impl Bracket {
     }
 }
 
+/// PROTOTYPE(#563): the identity's clamp the start takes it at, `PROBE_START_MAX` or 1e-2.
+fn start_max() -> f64 {
+    static MAX: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        (std::env::var("PROBE_START_MAX").ok())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1e-2)
+    })
+}
+
 /// INI 1's inner tolerance: `‖f_k‖₂ ≤ γ min(x_k)` keeps `x_k + f_k`, so `y_{k+1}`, positive (Jia, Lin, Liu, Numer. Math. 130 (2015), Lemma 3).
 const GAMMA: f64 = 0.8;
 
@@ -158,7 +168,15 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         if crate::sgdd::probe_scaling("start") {
             let identity: Vec<f64> = n.inv_sqrt().iter().map(|&s| 1.0 / s).collect();
             if let Ok(b) = Bracket::of(n, &identity, &mut work, &rows, open) {
-                if b.violation() < bracket.violation() {
+                if std::env::var_os("PROBE_TRACE").is_some() && n.n() > 10_000 {
+                    eprintln!(
+                        "[563s] m={} jacobi {:e} identity {:e}",
+                        n.n(),
+                        bracket.violation(),
+                        b.violation()
+                    );
+                }
+                if b.violation() < bracket.violation() && b.violation() <= start_max() {
                     let floor = bracket.floor.max(b.floor);
                     (unit, bracket) = (identity, b);
                     bracket.floor = floor;
