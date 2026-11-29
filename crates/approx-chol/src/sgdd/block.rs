@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::congruence::{Congruence, ScaledFactors};
-use super::scaling::{Clamp, ScaleVector};
+use super::scaling::{Clamp, Clamping, ScaleVector};
 use crate::storage::{OffDiagonal, Rows};
 use crate::{Index, Real};
 
@@ -87,10 +87,7 @@ pub(crate) struct IrreducibleBlock<T = f64, I = u32> {
     balance: Balance,
     grounding: Grounding<T>,
     grounding_unproven: bool,
-    /// Boxed, as most components have none.
-    clamp: Option<Box<Clamp>>,
-    /// A shifted block's `c`, its factor's correction `c (F·1)(F·1)ᵀ`.
-    near_null: Option<f64>,
+    clamp: Option<Box<Clamping>>,
 }
 
 /// A bipartite block's Schur complement onto its kept side, unformed: `C`, and `F` on the kept side.
@@ -103,10 +100,8 @@ pub(crate) struct BlockComplement<T, I> {
     balance: Balance,
     grounding: Grounding<T>,
     grounding_unproven: bool,
-    /// The whole block's.
-    clamp: Option<Box<Clamp>>,
-    /// The whole block's `c`, its complement's correction along `F·1` on the kept side.
-    near_null: Option<f64>,
+    /// The whole block's; its `c` corrects the complement along `F·1` on the kept side.
+    clamp: Option<Box<Clamping>>,
 }
 
 /// A coupled component's block, which knows the vertices of its component it keeps and its component's clamp.
@@ -121,7 +116,7 @@ pub(crate) trait CoupledBlock {
 impl<T: Real, I: Index> BlockComplement<T, I> {
     /// `block` onto its kept side; `first` is the whole block's first vertex in `A`.
     pub(super) fn new(block: IrreducibleBlock<T, I>, first: usize) -> Self {
-        let (congruence, off_diagonal, balance, grounding, grounding_unproven, clamp, near_null) =
+        let (congruence, off_diagonal, balance, grounding, grounding_unproven, clamp) =
             block.into_parts();
         let OffDiagonal::Bipartite(cross) = off_diagonal else {
             unreachable!("a complement's layout leaves each block both sides")
@@ -136,7 +131,6 @@ impl<T: Real, I: Index> BlockComplement<T, I> {
             grounding,
             grounding_unproven,
             clamp,
-            near_null,
         }
     }
 
@@ -150,7 +144,6 @@ impl<T: Real, I: Index> BlockComplement<T, I> {
             self.grounding,
             self.grounding_unproven,
             self.clamp,
-            self.near_null,
         )
     }
 }
@@ -162,7 +155,7 @@ impl<T: Real, I: Index> CoupledBlock for BlockComplement<T, I> {
     }
 
     fn clamp(&self) -> Option<&Clamp> {
-        self.clamp.as_deref()
+        self.clamp.as_deref().map(|c| &c.clamp)
     }
 }
 
@@ -173,8 +166,7 @@ type ComplementParts<T, I> = (
     Balance,
     Grounding<T>,
     bool,
-    Option<Box<Clamp>>,
-    Option<f64>,
+    Option<Box<Clamping>>,
 );
 
 /// `M = F · A_c · F` over its vertices, its surplus still to be decided.
@@ -275,16 +267,24 @@ impl<'p, T: Real, I: Index> Congruent<'p, T, I> {
             balance,
             grounding,
             grounding_unproven: vector.grounding_unproven(),
-            clamp: vector.clamp(clamped).map(Box::new),
-            near_null: None,
+            clamp: (vector.clamp(clamped)).map(|clamp| {
+                Box::new(Clamping {
+                    clamp,
+                    near_null: None,
+                })
+            }),
         }
     }
 }
 
 impl<T: Real, I: Index> IrreducibleBlock<T, I> {
     /// Its factor corrected by `c (F·1)(F·1)ᵀ` where `near_null` is `c`.
-    pub(super) fn corrected(self, near_null: Option<f64>) -> Self {
-        Self { near_null, ..self }
+    pub(super) fn corrected(mut self, near_null: Option<f64>) -> Self {
+        match self.clamp.as_deref_mut() {
+            Some(clamping) => clamping.near_null = near_null,
+            None => debug_assert!(near_null.is_none(), "a correction only beside a clamp"),
+        }
+        self
     }
 
     /// Moved out, so each part is freed once its factor stops reading it.
@@ -296,7 +296,6 @@ impl<T: Real, I: Index> IrreducibleBlock<T, I> {
             self.grounding,
             self.grounding_unproven,
             self.clamp,
-            self.near_null,
         )
     }
 }
@@ -307,7 +306,7 @@ impl<T: Real, I: Index> CoupledBlock for IrreducibleBlock<T, I> {
     }
 
     fn clamp(&self) -> Option<&Clamp> {
-        self.clamp.as_deref()
+        self.clamp.as_deref().map(|c| &c.clamp)
     }
 }
 
@@ -317,6 +316,5 @@ type BlockParts<T, I> = (
     Balance,
     Grounding<T>,
     bool,
-    Option<Box<Clamp>>,
-    Option<f64>,
+    Option<Box<Clamping>>,
 );

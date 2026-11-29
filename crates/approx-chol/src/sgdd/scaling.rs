@@ -39,7 +39,7 @@ impl ScalingPolicy {
         })
     }
 
-    /// Scales a block short of dominance until `(1 + shift)I − N` is dominant rather than until it settles whether `N`'s `ρ` reaches `1`: its diagonal is raised by `1 + shift`, every row's surplus grounds it, and the factor adds the additive coarse correction `c (F·1)(F·1)ᵀ`, `c = 1/(1ᵀM1)`; it reports a certified [`Clamp`] of `shift`, floored at twice the iteration's rounding band. A row whose share of the shift sits within its own rounding, as a row of high degree may in `f32`, grounds on rounding, as an unshifted row does. A frustrated block, which never floats, is raised and grounded alike, without the correction; a Gram block certified by its null vector is not scaled, so not shifted. `0` keeps the settling iteration. `None` unless `0 ≤ shift < 1`.
+    /// Scales a block short of dominance until `(1 + shift)I − N` is dominant rather than until it settles whether `N`'s `ρ` reaches `1`: its diagonal is raised by `1 + shift`, every row's surplus grounds it, and its factor adds a near-null correction; it reports a certified [`Clamp`] of `shift`, floored at twice the iteration's rounding band. A row whose share of the shift sits within its own rounding, as a row of high degree may in `f32`, grounds on rounding, as an unshifted row does. A frustrated block, which never floats, is raised and grounded alike, without the correction; a Gram block certified by its null vector is not scaled, so not shifted. `0` keeps the settling iteration. `None` unless `0 ≤ shift < 1`.
     pub fn with_shift(self, shift: f64) -> Option<Self> {
         admits(shift).then_some(Self { shift, ..self })
     }
@@ -76,6 +76,15 @@ fn violation<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D
     (violation.is_finite() && violation > 0.0)
         .then_some(violation)
         .ok_or_else(|| serde::de::Error::custom("clamp violation not finite and positive"))
+}
+
+/// A block's clamp and, on a shifted block it grounds, its factor's near-null correction `c`: boxed together, as most blocks have neither.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Clamping {
+    pub(crate) clamp: Clamp,
+    /// Its solve adds `c (F·1)(F·1)ᵀ b`, as `Folded::shifted` computes `c`.
+    pub(crate) near_null: Option<f64>,
 }
 
 /// How the reduction clamped a component's rows past rounding to make it dominant.

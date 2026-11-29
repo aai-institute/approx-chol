@@ -364,9 +364,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             .map_err(|i| out_of_range(self.m.vertices(), i))?;
         // A block left floating projects `F·1` out, which `c` would add back.
         let near_null = (grounding.is_grounded() && !within_band::<T>(unraised, trace - raised))
-            .then(|| widen(T::epsilon()) / unraised)
-            // Finite for any positive `unraised`: only a `NaN` sum is dropped.
-            .filter(|c| c.is_finite());
+            .then(|| widen(T::epsilon()) / unraised);
         let Self {
             m,
             vector,

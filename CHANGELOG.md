@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `ScalingPolicy::with_shift(ε)` (Python: `ScalingPolicy(shift=ε)`): a block short of dominance is scaled until `(1 + ε)I − N` is dominant instead of until its scaling settles whether it floats; it is grounded on every row, its factor adds the additive coarse correction `c (F·1)(F·1)ᵀ`, `c = 1/(1ᵀM1)`, along its near-null vector, and it reports a certified clamp of `ε`. Off by default (#566).
+- `ScalingPolicy::with_shift(ε)` (Python: `ScalingPolicy(shift=ε)`): a block short of dominance is scaled until `(1 + ε)I − N` is dominant instead of until its scaling settles whether it floats; it is grounded on every row, its factor adds a coarse correction along its near-null vector, and it reports a certified clamp of `ε`. Off by default (#566).
 
 ### Changed
 

@@ -23,6 +23,7 @@ pub use header::{Header, HeaderMismatch, Scalar};
 #[cfg(feature = "serde")]
 use crate::order::Segment;
 use crate::order::{on_claimed, Order, Slots};
+use crate::sgdd::Clamping;
 use crate::sgdd::{BlockComplement, Congruence, CoupledBlock, IrreducibleBlock, Packed};
 use crate::storage::OffDiagonal;
 use crate::{Batch, Index, MemStack, Real, StackReq, Threads};
@@ -205,7 +206,7 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
         threads: Threads,
         reused: &mut Workspace<T, I>,
     ) -> Block<T, I> {
-        let (congruence, off_diagonal, balance, grounding, grounding_unproven, clamp, near_null) =
+        let (congruence, off_diagonal, balance, grounding, grounding_unproven, clamp) =
             self.into_parts();
         let streams = Streams::of(slots.vertex(0), config);
         let tail = |from: usize| congruence.factor_tail(from);
@@ -237,7 +238,6 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
             cholesky,
             grounding_unproven,
             clamp,
-            near_null,
         }
     }
 }
@@ -251,7 +251,7 @@ impl<T: Real, I: Index> Summand<T, I> for BlockComplement<T, I> {
         threads: Threads,
         reused: &mut Workspace<T, I>,
     ) -> Block<T, I> {
-        let (first, congruence, cross, balance, grounding, grounding_unproven, clamp, near_null) =
+        let (first, congruence, cross, balance, grounding, grounding_unproven, clamp) =
             self.into_parts();
         let streams = Streams::of(first, config);
         let s = BipartiteBlock::of(cross, balance, grounding).complement(config, streams, threads);
@@ -263,7 +263,6 @@ impl<T: Real, I: Index> Summand<T, I> for BlockComplement<T, I> {
             cholesky,
             grounding_unproven,
             clamp,
-            near_null,
         }
     }
 }
@@ -315,7 +314,7 @@ impl<'f, T: Real> Component<'f, T> {
 
     /// How the reduction clamped its rows to make it dominant, if it did; a complement's is its whole block's.
     pub fn clamp(self) -> Option<&'f Clamp> {
-        on!(&self.factor.blocks, blocks => blocks.get(self.k).and_then(|b| b.clamp.as_deref()))
+        on!(&self.factor.blocks, blocks => blocks.get(self.k).and_then(|b| b.clamp.as_deref().map(|c| &c.clamp)))
     }
 
     /// Whether it is folded and solved as singular, `A_c⁺b` or its complement's `S_c⁺b`.
@@ -339,9 +338,7 @@ pub(crate) struct Block<T, I> {
     elimination: Option<Box<BlockElimination<T, I>>>,
     cholesky: Cholesky<T, I>,
     grounding_unproven: bool,
-    clamp: Option<Box<Clamp>>,
-    /// A shifted block's `c`: its solve adds `c (F·1)(F·1)ᵀ b`, the additive coarse correction along `F·1`, `c = 1/(1ᵀM1)`.
-    near_null: Option<f64>,
+    clamp: Option<Box<Clamping>>,
 }
 
 impl<T: Real, I: Index> Block<T, I> {
@@ -389,7 +386,8 @@ impl<T: Real, I: Index> Block<T, I> {
     #[inline(always)]
     fn solve_unchecked<V: Batch<T>>(&self, x: &mut [V], stack: &mut MemStack, threads: Threads) {
         let singular = self.cholesky.singular();
-        let along = (self.near_null).map(|c| (c, self.congruence.along(x, threads)));
+        let along = (self.clamp.as_deref().and_then(|c| c.near_null))
+            .map(|c| (c, self.congruence.along(x, threads)));
         self.congruence.restrict(x, singular, threads);
         match &self.elimination {
             None => self.cholesky.solve(x, stack),
@@ -510,10 +508,9 @@ impl<T: Real, I: Index> Block<T, I> {
                 .checked_sub(elimination.n_eliminated())
                 .filter(|&kept| kept == elimination.n_kept()),
         };
-        // A build writes `c` only beside a shift's clamp, on a block it grounds: a floating one projects `F·1` out, which `c` would add back. A clamp does not record a shift, so a `c` forged onto another clamped block decodes; any positive `c` keeps the solve positive definite.
-        let near_null = (self.near_null).is_none_or(|c| {
-            c.is_finite() && c > 0.0 && self.clamp.is_some() && !self.cholesky.singular()
-        });
+        // A build writes `c` only on a block it grounds: a floating one projects `F·1` out, which `c` would add back. A clamp does not record a shift, so a `c` forged beside another clamp decodes; any positive `c` keeps the solve positive definite.
+        let near_null = (self.clamp.as_deref().and_then(|c| c.near_null))
+            .is_none_or(|c| c.is_finite() && c > 0.0 && !self.cholesky.singular());
         kept.is_some_and(|kept| {
             kept > 0 && near_null && self.congruence.holds(n) && self.cholesky.solves(kept)
         })
