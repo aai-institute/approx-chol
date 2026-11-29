@@ -80,7 +80,7 @@ fn violation<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D
 
 /// A block's clamp and, on a shifted block it grounds, its factor's near-null correction `c`: boxed together, as most blocks have neither.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Clamping {
     pub(crate) clamp: Clamp,
     /// Its solve adds `c (F·1)(F·1)ᵀ b`, as `Folded::shifted` computes `c`.
@@ -182,13 +182,13 @@ impl ScaleVector {
         }
     }
 
-    /// The clamp of a component whose worst `deficit` is past its band, `None` at `0`; a shifted one's is its shift at least.
+    /// The clamp of a component whose worst `deficit` is past its band, `None` at `0`; a shifted one's is its shift.
     pub(super) fn clamp(self, deficit: f64) -> Option<Clamp> {
         let (violation, scaling) = match self {
             Self::Identity | Self::NullVector => (0.0, ScalingOutcome::Certified),
             Self::Shifted { shift, .. } => {
                 return Some(Clamp {
-                    violation: shift.max(deficit),
+                    violation: shift,
                     scaling: ScalingOutcome::Certified,
                 })
             }

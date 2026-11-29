@@ -557,9 +557,7 @@ fn a_policy_reports_what_it_was_built_from() {
         (default.tolerance(), default.max_iterations()),
         (1e-9, 2048)
     );
-    let policy = ScalingPolicy::new(0.25, 7)
-        .and_then(|p| p.with_shift(0.0))
-        .expect("a valid policy");
+    let policy = ScalingPolicy::new(0.25, 7).expect("a valid policy");
     assert_eq!((policy.tolerance(), policy.max_iterations()), (0.25, 7));
 }
 

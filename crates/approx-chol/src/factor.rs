@@ -23,8 +23,7 @@ pub use header::{Header, HeaderMismatch, Scalar};
 #[cfg(feature = "serde")]
 use crate::order::Segment;
 use crate::order::{on_claimed, Order, Slots};
-use crate::sgdd::Clamping;
-use crate::sgdd::{BlockComplement, Congruence, CoupledBlock, IrreducibleBlock, Packed};
+use crate::sgdd::{BlockComplement, Clamping, Congruence, CoupledBlock, IrreducibleBlock, Packed};
 use crate::storage::OffDiagonal;
 use crate::{Batch, Index, MemStack, Real, StackReq, Threads};
 use crate::{Clamp, Indexed};
@@ -508,7 +507,7 @@ impl<T: Real, I: Index> Block<T, I> {
                 .checked_sub(elimination.n_eliminated())
                 .filter(|&kept| kept == elimination.n_kept()),
         };
-        // A build writes `c` only on a block it grounds: a floating one projects `F·1` out, which `c` would add back. A clamp does not record a shift, so a `c` forged beside another clamp decodes; any positive `c` keeps the solve positive definite.
+        // A build writes `c` only on a block it grounds: a floating one projects `F·1` out, which `c` would add back.
         let near_null = (self.clamp.as_deref().and_then(|c| c.near_null))
             .is_none_or(|c| c.is_finite() && c > 0.0 && !self.cholesky.singular());
         kept.is_some_and(|kept| {

@@ -100,7 +100,7 @@ pub(crate) struct BlockComplement<T, I> {
     balance: Balance,
     grounding: Grounding<T>,
     grounding_unproven: bool,
-    /// The whole block's; its `c` corrects the complement along `F·1` on the kept side.
+    /// The whole block's.
     clamp: Option<Box<Clamping>>,
 }
 
@@ -280,9 +280,8 @@ impl<'p, T: Real, I: Index> Congruent<'p, T, I> {
 impl<T: Real, I: Index> IrreducibleBlock<T, I> {
     /// Its factor corrected by `c (F·1)(F·1)ᵀ` where `near_null` is `c`.
     pub(super) fn corrected(mut self, near_null: Option<f64>) -> Self {
-        match self.clamp.as_deref_mut() {
-            Some(clamping) => clamping.near_null = near_null,
-            None => debug_assert!(near_null.is_none(), "a correction only beside a clamp"),
+        if let Some(clamping) = self.clamp.as_deref_mut() {
+            clamping.near_null = near_null;
         }
         self
     }
