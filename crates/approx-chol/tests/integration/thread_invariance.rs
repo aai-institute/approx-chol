@@ -288,3 +288,33 @@ fn a_panels_complement_is_bit_identical_across_thread_counts() {
         shown
     });
 }
+
+/// Formed under one budget and factored under another, a complement's factor is the one [`Complement::factor`] builds in one call.
+#[rstest]
+#[case::ac(Config::default())]
+#[case::ac2(Config { sampling: clique_tree(3), ..Config::default() })]
+#[case::exact(Config { complement: SchurMode::Exact, ..Config::default() })]
+fn a_complement_formed_then_factored_is_the_one_call(
+    #[case] config: Config,
+    #[values(Side::Left, Side::Right)] kept: Side,
+) {
+    let g = Bipartite::three_groups();
+    let policy = ScalingPolicy::default();
+    let reduce = |threads| Complement::reduce_onto(g.view(), kept, policy, threads).unwrap();
+    threads::across_pools(|| {
+        let whole = format!("{:?}", reduce(threads::ONE).factor(config, threads::ONE));
+        for form_at in threads::BUDGETS {
+            for factor_at in threads::BUDGETS {
+                let split = format!(
+                    "{:?}",
+                    reduce(form_at).form(config, form_at).factor(factor_at)
+                );
+                assert_eq!(
+                    split, whole,
+                    "formed at {form_at:?}, factored at {factor_at:?}"
+                );
+            }
+        }
+        whole
+    });
+}
