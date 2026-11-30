@@ -269,3 +269,22 @@ fn phased_blocks_are_bit_identical_across_thread_counts() {
         (shown, solved)
     });
 }
+
+/// A panel as within hands one over: 80 000 people, three consecutive of 40 000 firms each, as an incidence. Its people's ascending rows pass the assembly's piece size and its fill is counting-sorted across tasks, so the complement onto the firms factors bit for bit alike across budgets and pools.
+#[test]
+fn a_panels_complement_is_bit_identical_across_thread_counts() {
+    let g = Bipartite::round_robin(80_000, 40_000, 3);
+    threads::across_pools(|| {
+        let policy = ScalingPolicy::default();
+        let build = |threads| {
+            let complement = Complement::reduce_onto(g.view(), Side::Right, policy, threads);
+            complement.unwrap().factor(Config::default(), threads)
+        };
+        let [factor, rest @ ..] = threads::BUDGETS.map(build);
+        let shown = format!("{factor:?}");
+        for (threads, built) in threads::BUDGETS[1..].iter().zip(&rest) {
+            assert_eq!(format!("{built:?}"), shown, "built at {threads:?}");
+        }
+        shown
+    });
+}

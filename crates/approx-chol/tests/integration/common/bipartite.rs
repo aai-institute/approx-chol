@@ -59,6 +59,22 @@ impl Bipartite {
         }
     }
 
+    /// `people` in order, each at `per_person` consecutive of `firms` firms in turn, as an incidence: within's difficult panel.
+    #[allow(
+        dead_code,
+        reason = "only the integration tests and the complement bench build panels"
+    )]
+    pub fn round_robin(people: usize, firms: usize, per_person: usize) -> Self {
+        let columns = 0..people * per_person;
+        Self {
+            n_left: people,
+            n_right: firms,
+            left: columns.clone().map(|k| (k / per_person) as u32).collect(),
+            right: columns.map(|k| (k % firms) as u32).collect(),
+            values: None,
+        }
+    }
+
     pub fn view(&self) -> BipartiteFactorWidth2<'_, f64> {
         let (x, y) = match &self.values {
             Some((x, y)) => (Some(&x[..]), Some(&y[..])),
