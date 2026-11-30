@@ -57,7 +57,7 @@ impl<T: Real, I: Index> BipartiteBlock<T, I> {
         let rows = match formation(config, self.cross.n_cols()) {
             Formation::Exact => self.exact(&inv_pivot, route, threads, kept),
             Formation::Sampled(copies) => {
-                (self.sample(copies, route, streams, threads)).merge(kept)
+                (self.sample(copies, route, streams, threads)).merge(kept, threads)
             }
         };
         let s = rows.close();
@@ -81,7 +81,7 @@ impl<T: Real, I: Index> BipartiteBlock<T, I> {
                 let fill = self.sample(copies, route, streams, threads);
                 // The merge never reads `C`.
                 drop(self.cross);
-                fill.merge(kept)
+                fill.merge(kept, threads)
             }
         };
         rows.close()
@@ -330,9 +330,15 @@ struct Fill<T, I> {
     pieces: Vec<Buckets<T, I>>,
 }
 
+/// Fill a merge task takes at least, as a shift: each task sums in a dense row as wide as `S`'s rows. `benches/complement.rs` on four threads, 4M–40M: 2¹⁴ and 2¹⁸ were not told apart from it, one round each under load 4–18; not swept on more threads.
+const MERGE_GRAIN_BITS: u32 = 16;
+
+/// Runs of rows per task at most, so a heavy run doesn't hold up the rest and few dense rows are zeroed; swept alike with the assembly's `PIECES_PER_TASK`: 1, 2 and 8 were not told apart from it.
+const MERGE_RUNS_PER_TASK: usize = 4;
+
 impl<T: Real, I: Index> Fill<T, I> {
-    /// Bucket by bucket, counting-sorts the chunks' rows unflattened, merges each row's duplicates, stores `−w`; each row's ground is its vertex's `ground`.
-    fn merge(self, ground: Option<Vec<T>>) -> SddRows<T, I> {
+    /// Bucket by bucket: the sampling tasks' fill counting-sorted unflattened, a run of their pieces a task, each row's fill in piece order; then each row merges its duplicates and stores `−w`, a run of rows a task, so the bits match one thread's at any count. Each row's ground is its vertex's `ground`.
+    fn merge(self, ground: Option<Vec<T>>, threads: Threads) -> SddRows<T, I> {
         let Self {
             route,
             kept,
@@ -343,38 +349,34 @@ impl<T: Real, I: Index> Fill<T, I> {
         let count = n.div_ceil(stride);
         let bucket = |b: usize| pieces.iter().map(|p| p[b].len()).sum();
         let most = (0..count).map(bucket).max().unwrap_or(0);
-        let (mut columns, mut weights) = (vec![I::zero(); most], vec![T::zero(); most]);
-        let (mut starts, mut next) = (Vec::new(), Vec::new());
+        let mut sorted = vec![(I::zero(), T::zero()); most];
         let mut rows = SddRows::new(route, kept, ground);
         for b in 0..count {
             let first = b * stride;
             let len = (n - first).min(stride);
-            starts.clear();
-            starts.resize(len + 1, 0);
-            // Nested loops, not `flatten()`: the flat iterator cost ~10% on both passes at 1M+ edges.
-            for piece in &pieces {
-                for &(lo, _, _) in &piece[b] {
-                    starts[lo.index() - first + 1] += 1;
+            let places = threads.places(&pieces[..], 1, len, |_, fills, counts| {
+                // Nested loops, not `flatten()`: the flat iterator cost ~10% on both passes at 1M+ edges.
+                for fill in fills {
+                    for &(lo, _, _) in &fill[b] {
+                        counts[lo.index() - first] += 1;
+                    }
                 }
-            }
-            for i in 0..len {
-                starts[i + 1] += starts[i];
-            }
-            next.clear();
-            next.extend_from_slice(&starts[..len]);
-            for piece in &mut pieces {
-                for (lo, hi, w) in std::mem::take(&mut piece[b]) {
-                    let at = next[lo.index() - first];
-                    columns[at] = hi;
-                    weights[at] = w;
-                    next[lo.index() - first] += 1;
+            });
+            let sorted = &mut sorted[..places.total()];
+            places.place(&mut pieces[..], sorted, |_, fills, slots| {
+                for fill in fills {
+                    for (lo, hi, w) in std::mem::take(&mut fill[b]) {
+                        slots.push(lo.index() - first, (hi, w));
+                    }
                 }
-            }
-            let (columns, weights) = (&columns, &weights);
-            rows.extend(len, len, Threads::ONE, |mut sums, i| {
-                let span = starts[i]..starts[i + 1];
-                let (columns, weights) = (&columns[span.clone()], &weights[span]);
-                (columns.iter().zip(weights)).for_each(|(&hi, &w)| sums.add(hi.index(), w));
+            });
+            let starts: Vec<usize> = places.offsets().collect();
+            let min_len = crate::grain(len, places.total() as u64, MERGE_GRAIN_BITS)
+                .max(len.div_ceil(MERGE_RUNS_PER_TASK * threads.tasks()));
+            rows.extend(len, min_len, threads, |mut sums, i| {
+                for &(hi, w) in &sorted[starts[i]..starts[i + 1]] {
+                    sums.add(hi.index(), w);
+                }
             });
         }
         rows
