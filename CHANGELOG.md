@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.8.3] - 2026-11-24
+## [0.8.3] - 2026-11-30
 
 The elimination order changed on grids, AKM and random graphs, so factors differ from 0.8.2 there. API and persisted format are unchanged.
 
