@@ -80,6 +80,10 @@ harness = false
 name = "reduce_peak"
 harness = false
 
+[[bench]]
+name = "complement"
+harness = false
+
 # Counts `nnz(L)` from the serde payload.
 [[bench]]
 name = "frustrated_ab"
