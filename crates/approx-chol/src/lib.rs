@@ -391,7 +391,7 @@ mod tests {
         }
     }
 
-    /// Strided so each `±1e16·k` pair meets the `1.0`s across lanes and chunks: only every lane's carry keeps them.
+    /// Strided so each `±1e16·k` pair meets the `1.0`s across lanes: only every lane's carry keeps them, so dropping any one leaves the bound.
     #[test]
     fn compensated_sum_holds_its_bound_across_lanes() {
         let (triples, stride) = (1001, 5);
@@ -409,8 +409,15 @@ mod tests {
             (values.iter().sum::<f64>() - exact).abs() > bound,
             "plain sum is within the bound"
         );
-        let sum = Sum2::of(&values, |_, x| x).total();
+        let lanes = Sum2::of(&values, |_, x| x);
+        let sum = lanes.total();
         assert!((sum - exact).abs() <= bound, "{sum} vs {exact}");
+        for lane in 0..SUM2_LANES {
+            let mut dropped = lanes;
+            dropped.carries[lane] = 0.0;
+            let sum = dropped.total();
+            assert!((sum - exact).abs() > bound, "lane {lane}'s carry: {sum}");
+        }
     }
 
     /// Lane 0 holds `1.0` in one chunk, `1e16` in the next and `−1e16` in the one after, across the merge of their pairs: the first merge rounds the `1.0` off, so only its TwoSum error keeps it; every budget sums alike; at one chunk it is the plain compensated sum.
