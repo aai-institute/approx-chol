@@ -515,7 +515,50 @@ pub(super) fn descend<T: Real, V: Batch<T>>(rows: &[V], x: &mut [V]) {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+
     use super::*;
+
+    /// Rows written in runs across threads under `route`, `split` rows then the rest after them, as `(ptrs, indices, value bits)`: a twisted cover's rows twist by their place among all the rows.
+    fn extended(
+        route: Route,
+        threads: Threads,
+        min_len: usize,
+        split: usize,
+    ) -> (Vec<usize>, Vec<u32>, Vec<u64>) {
+        let n = 250;
+        let ground = (0..n).map(|k| 1.0 + (k % 5) as f64 / 4.0).collect();
+        let mut rows = SddRows::<f64, u32>::new(route, n, Some(ground));
+        let columns = route.layout().columns(n);
+        for (first, len) in [(0, split), (split, 2 * n - split)] {
+            rows.extend(len, min_len, threads, |mut sums, i| {
+                for d in 0..5 {
+                    let k = first + i;
+                    sums.add((k * 7 + d * 13) % columns, 1.0 + ((k + d) % 7) as f64 / 8.0);
+                }
+            });
+        }
+        let RowSums {
+            ptrs,
+            indices,
+            values,
+        } = rows.rows;
+        (ptrs, indices, values.iter().map(|v| v.to_bits()).collect())
+    }
+
+    /// Each run sums in its own dense row and joins in order, and a later call's rows keep their place, so the rows match one call's on one thread bit for bit.
+    #[test]
+    fn rows_extended_in_runs_match_one_thread() {
+        let three = Threads::Count(NonZeroUsize::new(3).unwrap());
+        for route in [Route::Cover, Route::TwistedCover] {
+            let one = extended(route, Threads::ONE, 1, 0);
+            for threads in [Threads::ONE, Threads::All, three] {
+                let run = || extended(route, threads, 1, 201);
+                let split = inflight::parallel::testing::in_pool(4, run);
+                assert_eq!(split, one, "{route:?} at {threads:?}");
+            }
+        }
+    }
 
     /// A frustrated 9-cycle of `2^1020` plus `extra` on vertex 0: `Σ|a_ij|` overflows `f64`, the band `≈ 2^974.5` does not.
     fn cycle_cover(extra: f64) -> Sdd<f64, u32> {
