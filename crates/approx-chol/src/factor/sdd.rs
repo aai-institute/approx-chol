@@ -1,7 +1,5 @@
 //! The SDD matrix a block's Cholesky factors: `M` itself or its Gremban cover, and the rows that form it.
 
-use rayon::prelude::*;
-
 use super::config::{Config, CoverSurplus, FrustratedRoute};
 use super::sign::cancel;
 use crate::sgdd::{Balance, FactorTail, Grounding};
@@ -194,53 +192,71 @@ impl Layout {
     }
 }
 
-/// Rows in the [`Layout`] of what they are formed for, and each vertex's ground.
+/// Rows in the [`Layout`] of what they are formed for, over `columns` columns, and each vertex's ground.
 pub(super) struct SddRows<T, I> {
     route: Route,
     ground: Option<Vec<T>>,
+    columns: usize,
     rows: RowSums<T, I>,
 }
 
-/// Rows summed one at a time, each column's addends in arrival order and stored as `−w` by column. Apart from the layout: a task moves these per row, and a layout byte among them measured extra stores in each move.
+/// Rows closed one at a time, each column's addends summed in arrival order and stored as `−w` by column.
 struct RowSums<T, I> {
-    sums: Vec<T>,
-    touched: Vec<I>,
     ptrs: Vec<usize>,
     indices: Vec<I>,
     values: Vec<T>,
 }
 
-impl<T: Real, I: Index> RowSums<T, I> {
-    fn new(n: usize) -> Self {
+/// The row a task sums, dense: each column's sum and the columns touched, kept out of the rows it returns: under `All` the exact rows cut hundreds of chunks, each holding one as wide as the rows until joined.
+struct DenseRow<T, I> {
+    sums: Vec<T>,
+    touched: Vec<I>,
+}
+
+impl<T: Real, I: Index> DenseRow<T, I> {
+    fn new(columns: usize) -> Self {
         Self {
-            sums: vec![T::zero(); n],
+            sums: vec![T::zero(); columns],
             touched: Vec::new(),
+        }
+    }
+}
+
+impl<T: Real, I: Index> RowSums<T, I> {
+    fn new() -> Self {
+        Self {
             ptrs: vec![0],
             indices: Vec::new(),
             values: Vec::new(),
         }
     }
 
-    /// One row, and where `ground` twists row `at`, a cover's `k⁺`, its edge to `k⁻` first, where the column sorts.
-    fn row(&mut self, ground: Option<&[T]>, at: usize, add: impl FnOnce(ColumnSums<'_, T, I>)) {
+    /// One row summed in `dense`, and where `ground` twists row `at`, a cover's `k⁺`, its edge to `k⁻` first, where the column sorts.
+    fn row(
+        &mut self,
+        dense: &mut DenseRow<T, I>,
+        ground: Option<&[T]>,
+        at: usize,
+        add: impl FnOnce(ColumnSums<'_, T, I>),
+    ) {
         let mut sums = ColumnSums {
-            sums: &mut self.sums,
-            touched: &mut self.touched,
+            sums: &mut dense.sums,
+            touched: &mut dense.touched,
         };
         if let Some(t) = ground.filter(|_| at % 2 == 0).map(|g| twist(g[at / 2])) {
             sums.add(at + 1, t);
         }
         add(sums);
-        self.touched.sort_unstable();
-        for &j in &self.touched {
-            let sum = std::mem::replace(&mut self.sums[j.index()], T::zero());
+        dense.touched.sort_unstable();
+        for &j in &dense.touched {
+            let sum = std::mem::replace(&mut dense.sums[j.index()], T::zero());
             // A stored zero couples nothing, and a column pushed twice reads zero the second time.
             if sum != T::zero() {
                 self.indices.push(j);
                 self.values.push(-sum);
             }
         }
-        self.touched.clear();
+        dense.touched.clear();
         self.ptrs.push(self.indices.len());
     }
 
@@ -261,22 +277,71 @@ impl<T: Real, I: Index> RowSums<T, I> {
         }
         self.ptrs.push(self.indices.len());
     }
+
+    /// `len` rows more over `columns` columns, `write(rows, dense, i)` closing row `i`'s; split across threads in chunks of at least `min_len` rows in order, each chunk summing alone in its own dense, so the bits match at any count.
+    fn extend(
+        &mut self,
+        columns: usize,
+        len: usize,
+        min_len: usize,
+        threads: Threads,
+        write: impl Fn(&mut Self, &mut DenseRow<T, I>, usize) + Sync,
+    ) {
+        if threads.per_task(len, min_len).is_none() {
+            let mut dense = DenseRow::new(columns);
+            return (0..len).for_each(|i| write(self, &mut dense, i));
+        }
+        let parts = threads.map_chunks(0..len, min_len, |_, chunk| {
+            let (mut rows, mut dense) = (Self::new(), DenseRow::new(columns));
+            chunk.for_each(|i| write(&mut rows, &mut dense, i));
+            rows
+        });
+        let mut parts = parts.into_iter();
+        // Into no rows yet, the first part is taken whole; the rest are joined behind one growth.
+        if self.ptrs.len() == 1 {
+            *self = parts.next().unwrap_or_else(Self::new);
+        }
+        let rest = parts.as_slice();
+        self.ptrs
+            .reserve(rest.iter().map(|p| p.ptrs.len() - 1).sum());
+        self.indices
+            .reserve(rest.iter().map(|p| p.indices.len()).sum());
+        self.values
+            .reserve(rest.iter().map(|p| p.values.len()).sum());
+        for part in parts {
+            let offset = self.indices.len();
+            self.ptrs.extend(part.ptrs[1..].iter().map(|&p| p + offset));
+            self.indices.extend(part.indices);
+            self.values.extend(part.values);
+        }
+    }
 }
 
 impl<T: Real, I: Index> SddRows<T, I> {
-    /// Rows of `n` vertices for `route`, each [`row`](Self::row) in order, one `ground` per vertex.
+    /// Rows of `n` vertices for `route`, [`extend`](Self::extend)ed in order, one `ground` per vertex.
     pub(super) fn new(route: Route, n: usize, ground: Option<Vec<T>>) -> Self {
-        let rows = RowSums::new(route.layout().columns(n));
         Self {
             route,
             ground,
-            rows,
+            columns: route.layout().columns(n),
+            rows: RowSums::new(),
         }
     }
 
-    pub(super) fn row(&mut self, add: impl FnOnce(ColumnSums<'_, T, I>)) {
+    /// The next `len` rows, row `i` of them written by `row(sums, i)`; split by row across threads, at least `min_len` a task, so each sums alone and the bits match at any count.
+    pub(super) fn extend(
+        &mut self,
+        len: usize,
+        min_len: usize,
+        threads: Threads,
+        row: impl Fn(ColumnSums<'_, T, I>, usize) + Sync,
+    ) {
         let twists = self.route.twists(&self.ground);
-        self.rows.row(twists, self.rows.ptrs.len() - 1, add);
+        let first = self.rows.ptrs.len() - 1;
+        self.rows
+            .extend(self.columns, len, min_len, threads, |rows, dense, i| {
+                rows.row(dense, twists, first + i, |sums| row(sums, i));
+            });
     }
 
     /// Rows of `n` vertices for `route`, one `ground` per vertex, `row` writing vertex `k`'s row once, `k⁺`'s on a cover, which `k⁻` mirrors; split by vertex across threads, at least `min_len` a task, so each sums alone and the bits match at any count.
@@ -293,33 +358,17 @@ impl<T: Real, I: Index> SddRows<T, I> {
         // A bool, tested against zero as the balance was: comparing the three-way layout measured a `cmp` more per row.
         let mirrored = layout.copy_shift() != 0;
         let twists = route.twists(&ground);
-        let add = |mut rows: RowSums<T, I>, k| {
-            rows.row(twists, 2 * k, |sums| row(sums, k));
+        let mut rows = RowSums::new();
+        rows.extend(columns, n, min_len, threads, |rows, dense, k| {
+            rows.row(dense, twists, 2 * k, |sums| row(sums, k));
             if mirrored {
                 rows.mirror_row(2 * k);
             }
-            rows
-        };
-        let rows = match threads.per_task(n, min_len) {
-            None => (0..n).fold(RowSums::new(columns), add),
-            Some(per) => {
-                let rows = (0..n)
-                    .into_par_iter()
-                    .with_min_len(per)
-                    .fold(|| RowSums::new(columns), add);
-                let rows = rows.reduce_with(|mut rows, part| {
-                    let offset = rows.indices.len();
-                    rows.ptrs.extend(part.ptrs[1..].iter().map(|&p| p + offset));
-                    rows.indices.extend(part.indices);
-                    rows.values.extend(part.values);
-                    rows
-                });
-                rows.unwrap_or_else(|| RowSums::new(columns))
-            }
-        };
+        });
         Self {
             route,
             ground,
+            columns,
             rows,
         }
     }
@@ -329,14 +378,14 @@ impl<T: Real, I: Index> SddRows<T, I> {
         let Self {
             route,
             ground,
+            columns,
             rows,
         } = self;
         let ground = ground.unwrap_or_default();
         let (off_diagonal, surplus) = match route.layout() {
             Layout::Signed => fold(rows, ground),
             Layout::Like | Layout::Cover => {
-                let n = rows.sums.len();
-                let rows = Rows::new(rows.ptrs, rows.indices, rows.values, n);
+                let rows = Rows::new(rows.ptrs, rows.indices, rows.values, columns);
                 (UpperAdjacency::new(rows), Grounding::of(ground))
             }
         };
@@ -390,7 +439,7 @@ fn fold<T: Real, I: Index>(
     (UpperAdjacency::new(rows), Grounding::of(surplus))
 }
 
-/// One open row's sums by column and the columns they touch, borrowed apart from the finished rows so the sums stay in registers.
+/// A [`DenseRow`]'s sums and touched columns, borrowed apart so the sums stay in registers.
 pub(super) struct ColumnSums<'a, T, I> {
     sums: &'a mut [T],
     touched: &'a mut Vec<I>,

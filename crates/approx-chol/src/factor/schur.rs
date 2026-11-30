@@ -370,12 +370,12 @@ impl<T: Real, I: Index> Fill<T, I> {
                     next[lo.index() - first] += 1;
                 }
             }
-            for span in starts.windows(2) {
-                let (columns, weights) = (&columns[span[0]..span[1]], &weights[span[0]..span[1]]);
-                rows.row(|mut sums| {
-                    (columns.iter().zip(weights)).for_each(|(&hi, &w)| sums.add(hi.index(), w));
-                });
-            }
+            let (columns, weights) = (&columns, &weights);
+            rows.extend(len, len, Threads::ONE, |mut sums, i| {
+                let span = starts[i]..starts[i + 1];
+                let (columns, weights) = (&columns[span.clone()], &weights[span]);
+                (columns.iter().zip(weights)).for_each(|(&hi, &w)| sums.add(hi.index(), w));
+            });
         }
         rows
     }
