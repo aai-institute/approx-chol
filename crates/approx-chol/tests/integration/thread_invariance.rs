@@ -91,12 +91,12 @@ fn scaled_grid<T: Real>() -> String {
     let factor = |policy| {
         let build = |threads| {
             let sgdd = Sgdd::reduce(csr, policy, threads).unwrap();
-            let clamps: Vec<String> = sgdd.clamps().map(|c| format!("{c:?}")).collect();
-            (clamps, sgdd.factor(Config::default(), threads))
+            let components: Vec<String> = sgdd.components().map(|c| format!("{c:?}")).collect();
+            (components, sgdd.factor(Config::default(), threads))
         };
-        let [(clamps, factor), rest @ ..] = threads::BUDGETS.map(build);
+        let [(components, factor), rest @ ..] = threads::BUDGETS.map(build);
         for (threads, (at, built)) in threads::BUDGETS[1..].iter().zip(rest) {
-            assert_eq!(at, clamps, "clamps at {threads:?}");
+            assert_eq!(at, components, "components at {threads:?}");
             assert_eq!(format!("{built:?}"), format!("{factor:?}"), "{threads:?}");
         }
         factor

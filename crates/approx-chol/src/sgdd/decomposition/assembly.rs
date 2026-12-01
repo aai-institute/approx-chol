@@ -12,7 +12,7 @@ use crate::diagonal_in_range;
 use crate::input::{BipartiteFactorWidth2, FactorWidth2, Side};
 use crate::sgdd::block::Grounding;
 use crate::sgdd::forest::Forest;
-use crate::sgdd::scaling::ScaleVector;
+use crate::sgdd::scaling::ScaleSource;
 use crate::sgdd::within_band;
 use crate::storage::{OffDiagonal, Rows, UpperAdjacency};
 use crate::{narrow, widen, BuildError, Index, Real, Threads};
@@ -178,7 +178,7 @@ fn rounded<'a, T: Real, I: Index>(
         let diagonal = (vertices.iter().zip(surplus.clone())).map(|(v, s)| s + abs[v.index()]);
         let past = || {
             let (surplus, diagonal) = (surplus.clone(), diagonal.clone());
-            ScaleVector::Identity.past_band(epsilon, surplus, diagonal, (0, |_| 0))
+            ScaleSource::Identity.past_band(epsilon, surplus, diagonal, (0, |_| 0))
         };
         let floats = || {
             let ones = crate::Sum2::of(vertices, |_, v| epsilon * widen(s[v.index()])).total();

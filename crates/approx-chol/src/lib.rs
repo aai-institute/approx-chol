@@ -80,14 +80,14 @@ use batch::Batch;
 pub use dyn_stack::{MemBuffer, MemStack, StackReq};
 pub use error::BuildError;
 pub use factor::{
-    factorize, factorize_complement, factorize_with, ApplyError, ApproxInverse, Clamped,
-    ColumnMajor, Columns, Complement, Component, Config, CoverSurplus, FormedComplement,
-    FrustratedRoute, Header, HeaderMismatch, LayoutError, MatrixMut, Sampling, Scalar, SchurMode,
+    factorize, factorize_complement, factorize_with, ApplyError, ApproxInverse, ColumnMajor,
+    Columns, Complement, Component, Config, CoverSurplus, FormedComplement, FrustratedRoute,
+    Header, HeaderMismatch, LayoutError, MatrixMut, ReducedComponent, Sampling, Scalar, SchurMode,
     Sgdd,
 };
 use inflight::parallel::Blocks;
 pub use inflight::parallel::Threads;
-pub use sgdd::{Clamp, ScalingOutcome, ScalingPolicy};
+pub use sgdd::{Clamp, ScaleVector, ScalingOutcome, ScalingPolicy};
 
 /// The scalar every stage computes in: `f32` or `f64`, each summed in `f64`, which holds it exactly.
 pub trait Real: Float + TotalOrder + Debug + Send + Sync + 'static + seal::Real {}

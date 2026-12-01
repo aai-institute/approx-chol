@@ -1,5 +1,5 @@
 use super::normalized::{Normalized, Shifted};
-use super::{ScaleVector, ScalingOutcome};
+use super::{ScaleSource, ScalingOutcome};
 use crate::{Index, Real};
 
 /// `[min_i, max_i] (Ny)_i / y_i` of a positive `y`, which brackets `ρ(N)` (Collatz 1942, Wielandt 1950).
@@ -170,7 +170,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
     }
 
     /// `α = 1 + tolerance/2` until a step certifies or refutes (as `M⁻¹𝟙` does: Ahmadinejad et al., arXiv:1810.02348 §3.1); unless that refuted, [Noda steps](Self::noda_step) while each lowers the top and `best` is not yet near settling; then each step from the bracket's [`shift`](Bracket::shift) until it settles, refutes, or a certified `best` proves `ρ > 1 + band`, which [`settled`](Bracket::settled) excludes and no restart can refute.
-    pub(super) fn run(mut self) -> (Vec<f64>, ScaleVector) {
+    pub(super) fn run(mut self) -> (Vec<f64>, ScaleSource) {
         let (tolerance, band, ceiling) = (self.tolerance, self.band, self.ceiling);
         let polished = |b: &Bracket| b.settled(tolerance, band) || b.refutes(ceiling);
         // Hands over once the top, which bounds `ρ`, is within `64×` the band of `1` while `ρ ≤ 1 + band` is open: the polish's shift `max(1, high) + 1000ε` then sits that close to `ρ`, where main's polish is measured to settle. The approach's own measure, not `nearly_settled`'s eigen-residual; a block proven past `1 + band` keeps approaching, so its clamp falls to `ρ − 1`.
@@ -202,10 +202,11 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         } else {
             ScalingOutcome::Unsettled
         };
-        let vector = ScaleVector::PerronVector {
+        let vector = ScaleSource::PerronVector {
             band,
             violation: bracket.violation(),
             scaling,
+            iterations: self.iterations,
             settled: bracket.settled(tolerance, band),
         };
         (y, vector)

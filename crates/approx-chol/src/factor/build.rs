@@ -7,9 +7,9 @@ use super::{ApproxInverse, FormedBlock, Indexed, Summand};
 use crate::input::{BipartiteFactorWidth2, Input, Side};
 use crate::order::Slots;
 use crate::sgdd::{
-    BlockComplement, CoupledBlock, IrreducibleBlock, Packed, Reduced, ReducedComplement, Summands,
+    BlockComplement, IrreducibleBlock, Packed, Reduced, ReducedBlock, ReducedComplement, Summands,
 };
-use crate::{BuildError, Clamp, Config, Real, ScalingPolicy, Threads};
+use crate::{BuildError, Clamp, Config, Real, ScaleVector, ScalingPolicy, Threads};
 
 /// Factorizes any [`Input`] with [`Config::default`] and [`ScalingPolicy::default`].
 pub fn factorize<'a, T, I, M>(input: M) -> Result<ApproxInverse<T>, BuildError>
@@ -83,14 +83,16 @@ impl<N, W> Indexed<N, W> {
     }
 }
 
-impl<T: Real, B: Summand<T, u32>, C: Summand<T, u64>> Indexed<Packed<B, T>, Packed<C, T>> {
-    fn clamps(&self) -> impl Iterator<Item = Clamped<'_>> {
+impl<B: ReducedBlock, C: ReducedBlock, T> Indexed<Packed<B, T>, Packed<C, T>> {
+    fn components(&self) -> impl ExactSizeIterator<Item = ReducedComponent<'_>> {
         match self {
-            Self::U32(packed) => Either::Left(Clamped::of(packed)),
-            Self::U64(packed) => Either::Right(Clamped::of(packed)),
+            Self::U32(packed) => Either::Left(ReducedComponent::of(packed)),
+            Self::U64(packed) => Either::Right(ReducedComponent::of(packed)),
         }
     }
+}
 
+impl<T: Real, B: Summand<T, u32>, C: Summand<T, u64>> Indexed<Packed<B, T>, Packed<C, T>> {
     fn factor(self, config: &Config, threads: Threads) -> ApproxInverse<T> {
         on!(self, packed => ApproxInverse::build(packed, config, threads))
     }
@@ -113,9 +115,9 @@ impl<T: Real> Sgdd<T> {
         Indexed::of(input.n(), narrow, wide).map(Self)
     }
 
-    /// One [`Clamped`] per clamped component of `A`, in the order [`ApproxInverse::components`] will list them.
-    pub fn clamps(&self) -> impl Iterator<Item = Clamped<'_>> {
-        self.0.clamps()
+    /// One per coupled component of `A`, in the order [`ApproxInverse::components`] will list them, ahead of the isolated vertices.
+    pub fn components(&self) -> impl ExactSizeIterator<Item = ReducedComponent<'_>> {
+        self.0.components()
     }
 
     /// Factors each block under `threads`; clone first to factor again under another `config`.
@@ -141,9 +143,9 @@ impl<T: Real> Complement<T> {
         Indexed::of(input.n(), narrow, wide).map(Self)
     }
 
-    /// One [`Clamped`] per clamped component of `A`, on its kept vertices, in the order [`ApproxInverse::components`] will list them.
-    pub fn clamps(&self) -> impl Iterator<Item = Clamped<'_>> {
-        self.0.clamps()
+    /// One per coupled component of `A`, on its kept vertices, in the order [`ApproxInverse::components`] will list them, ahead of the isolated vertices.
+    pub fn components(&self) -> impl ExactSizeIterator<Item = ReducedComponent<'_>> {
+        self.0.components()
     }
 
     /// Forms each block's complement under [`Config::complement`], a block a task under `threads`, freeing each block's coupling to its eliminated side and the sampled fill: the first half of [`factor`](Self::factor), so a caller can hold several formed complements, factoring each on the side while it forms the next, without holding their inputs at once.
@@ -178,32 +180,44 @@ impl<T> core::fmt::Debug for FormedComplement<T> {
     }
 }
 
-/// A clamped component of `A`, borrowed from its reduction before factoring.
+/// A coupled component of `A`, borrowed from its reduction before factoring: what its [`Component`](crate::Component) will report, and the vector it was scaled by.
 #[derive(Clone, Copy, Debug)]
-pub struct Clamped<'s> {
+pub struct ReducedComponent<'s> {
     slots: Slots<'s>,
-    clamp: &'s Clamp,
+    clamp: Option<&'s Clamp>,
+    vector: ScaleVector,
+    grounding_unproven: bool,
 }
 
-impl<'s> Clamped<'s> {
-    /// Each clamped block of `packed` on its set of the order.
-    fn of<B: CoupledBlock, T>(packed: &'s Packed<B, T>) -> impl Iterator<Item = Self> {
-        (packed.coupled.iter().enumerate()).filter_map(|(k, block)| {
-            Some(Self {
-                slots: packed.order.slots(k),
-                clamp: block.clamp()?,
-            })
+impl<'s> ReducedComponent<'s> {
+    /// Each coupled block of `packed` on its set of the order.
+    fn of<B: ReducedBlock, T>(packed: &'s Packed<B, T>) -> impl ExactSizeIterator<Item = Self> {
+        (packed.coupled.iter().enumerate()).map(|(k, block)| Self {
+            slots: packed.order.slots(k),
+            clamp: block.clamp(),
+            vector: block.vector(),
+            grounding_unproven: block.grounding_unproven(),
         })
     }
 
     /// Its vertices in the factored matrix's numbering, in the order its factor will number them, as [`Component::vertices`](crate::Component::vertices) lists them.
-    pub fn vertices(&self) -> impl ExactSizeIterator<Item = usize> + 's {
+    pub fn vertices(self) -> impl ExactSizeIterator<Item = usize> + 's {
         self.slots.vertices()
     }
 
-    /// How the reduction clamped the component's rows to make it dominant.
-    pub fn clamp(&self) -> &'s Clamp {
+    /// How the reduction clamped its rows to make it dominant, if it did; a complement's is its whole block's.
+    pub fn clamp(self) -> Option<&'s Clamp> {
         self.clamp
+    }
+
+    /// Whether it will be grounded or floated on a scaling that did not settle, as [`Component::grounding_unproven`](crate::Component::grounding_unproven) reads it.
+    pub fn grounding_unproven(self) -> bool {
+        self.grounding_unproven
+    }
+
+    /// The vector its scales were taken from; a complement's is its whole block's.
+    pub fn scale_vector(self) -> ScaleVector {
+        self.vector
     }
 }
 
@@ -236,13 +250,22 @@ mod tests {
         (ptrs, columns, values)
     }
 
-    fn read<'s>(clamps: impl Iterator<Item = Clamped<'s>>) -> Vec<(Vec<usize>, Clamp)> {
-        clamps
-            .map(|c| (c.vertices().collect(), c.clamp().clone()))
-            .collect()
+    type Read = (Vec<usize>, Option<Clamp>, ScaleVector, bool);
+
+    fn read<'s>(components: impl Iterator<Item = ReducedComponent<'s>>) -> Vec<Read> {
+        let read = |c: ReducedComponent<'_>| {
+            let vertices = c.vertices().collect();
+            (
+                vertices,
+                c.clamp().cloned(),
+                c.scale_vector(),
+                c.grounding_unproven(),
+            )
+        };
+        components.map(read).collect()
     }
 
-    /// The `u64` arm reads the clamps the `u32` arm reads, on the same vertices in the same order.
+    /// The `u64` arm reads the components the `u32` arm reads, on the same vertices in the same order.
     #[test]
     fn the_wide_index_reads_the_clamps_the_narrow_one_reads() {
         let (ptrs, columns, values) = clamped();
@@ -253,8 +276,9 @@ mod tests {
         let narrow: Indexed<_, PackedSgdd<f64, u64>> =
             Indexed::U32(narrow.expect("reduces").pack());
         let wide: Indexed<PackedSgdd<f64, u32>, _> = Indexed::U64(wide.expect("reduces").pack());
-        let clamps = read(narrow.clamps());
-        assert_eq!(clamps.len(), 2, "{clamps:?}");
-        assert_eq!(read(wide.clamps()), clamps);
+        let components = read(narrow.components());
+        let clamped = components.iter().filter(|c| c.1.is_some()).count();
+        assert_eq!(clamped, 2, "{components:?}");
+        assert_eq!(read(wide.components()), components);
     }
 }

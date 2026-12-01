@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ReducedComponent::scale_vector` names the vector a component's scales came from, a `ScaleVector`: none, a certified null vector, or a Perron vector with the iterations it took; `ReducedComponent::grounding_unproven` reads, before factoring, what `Component::grounding_unproven` will.
+
+### Changed
+
+- **BREAKING:** `Sgdd::clamps`, `Complement::clamps` and `Clamped` are `Sgdd::components`, `Complement::components` and `ReducedComponent`: one per coupled component, unclamped ones included, with its vertices, its clamp if any, its grounding and its scale vector. Upgrading: [MIGRATING.md](MIGRATING.md).
+
 ## [0.9.0] - 2026-12-01
 
 Breaking: `Threads` is inflight's, and factors saved by 0.8 no longer load. Upgrading: [MIGRATING.md](MIGRATING.md).

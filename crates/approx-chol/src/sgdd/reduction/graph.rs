@@ -3,7 +3,7 @@ use num_traits::PrimInt;
 use crate::input::FactorWidth2;
 use crate::sgdd::block::{Balance, Congruent};
 use crate::sgdd::decomposition::{assemble_incidence, AdjacencyLayout};
-use crate::sgdd::scaling::ScaleVector;
+use crate::sgdd::scaling::ScaleSource;
 use crate::sgdd::Reduced;
 use crate::{BuildError, Index, Real, Threads};
 
@@ -18,7 +18,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
             threads,
             |vertices, (off_diagonal, grounding), _| {
                 let m = Congruent::incidence(vertices, off_diagonal);
-                Ok(m.block(Balance::Balanced, grounding, ScaleVector::Identity, 0.0))
+                Ok(m.block(Balance::Balanced, grounding, ScaleSource::Identity, 0.0))
             },
         )
     }

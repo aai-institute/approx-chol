@@ -19,7 +19,8 @@ use rand::SeedableRng;
 
 pub use apply::{ApplyError, ColumnMajor, Columns, LayoutError, MatrixMut};
 pub use build::{
-    factorize, factorize_complement, factorize_with, Clamped, Complement, FormedComplement, Sgdd,
+    factorize, factorize_complement, factorize_with, Complement, FormedComplement,
+    ReducedComponent, Sgdd,
 };
 pub use config::{Config, CoverSurplus, FrustratedRoute, Sampling, SchurMode};
 pub use header::{Header, HeaderMismatch, Scalar};
@@ -209,7 +210,7 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
         threads: Threads,
         reused: &mut Workspace<T, I>,
     ) -> Block<T, I> {
-        let (congruence, off_diagonal, balance, grounding, grounding_unproven, clamp) =
+        let (congruence, off_diagonal, balance, grounding, _, grounding_unproven, clamp) =
             self.into_parts();
         let streams = Streams::of(slots.vertex(0), config);
         let tail = |from: usize| congruence.factor_tail(from);
@@ -272,7 +273,7 @@ impl<T: Real, I: Index> BlockComplement<T, I> {
     /// `S` formed under `config.complement`, keyed as a whole block keys its draws.
     pub(crate) fn form(self, config: &Config, threads: Threads) -> FormedBlock<T, I> {
         let kept = self.kept();
-        let (first, congruence, cross, balance, grounding, grounding_unproven, clamp) =
+        let (first, congruence, cross, balance, grounding, _, grounding_unproven, clamp) =
             self.into_parts();
         let streams = Streams::of(first, config);
         let s = BipartiteBlock::of(cross, balance, grounding).complement(config, streams, threads);
@@ -290,10 +291,6 @@ impl<T: Real, I: Index> BlockComplement<T, I> {
 impl<T, I> CoupledBlock for FormedBlock<T, I> {
     fn kept(&self) -> Range<usize> {
         self.kept.clone()
-    }
-
-    fn clamp(&self) -> Option<&Clamp> {
-        self.clamp.as_deref()
     }
 }
 

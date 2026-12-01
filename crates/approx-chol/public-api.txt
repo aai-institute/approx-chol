@@ -305,6 +305,20 @@ impl serde_core::ser::Serialize for approx_chol::Scalar
 pub fn approx_chol::Scalar::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for approx_chol::Scalar
 pub fn approx_chol::Scalar::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+#[non_exhaustive] pub enum approx_chol::ScaleVector
+pub approx_chol::ScaleVector::Identity
+pub approx_chol::ScaleVector::NullVector
+#[non_exhaustive] pub approx_chol::ScaleVector::PerronVector
+pub approx_chol::ScaleVector::PerronVector::iterations: usize
+impl core::clone::Clone for approx_chol::ScaleVector
+pub fn approx_chol::ScaleVector::clone(&self) -> Self
+impl core::cmp::Eq for approx_chol::ScaleVector
+impl core::cmp::PartialEq for approx_chol::ScaleVector
+pub fn approx_chol::ScaleVector::eq(&self, &Self) -> bool
+impl core::fmt::Debug for approx_chol::ScaleVector
+pub fn approx_chol::ScaleVector::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for approx_chol::ScaleVector
+impl core::marker::StructuralPartialEq for approx_chol::ScaleVector
 pub enum approx_chol::ScalingOutcome
 pub approx_chol::ScalingOutcome::Certified
 pub approx_chol::ScalingOutcome::Refuted
@@ -392,15 +406,6 @@ impl serde_core::ser::Serialize for approx_chol::Clamp
 pub fn approx_chol::Clamp::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for approx_chol::Clamp
 pub fn approx_chol::Clamp::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-pub struct approx_chol::Clamped<'s>
-impl<'s> approx_chol::Clamped<'s>
-pub fn approx_chol::Clamped<'s>::clamp(&self) -> &'s approx_chol::Clamp
-pub fn approx_chol::Clamped<'s>::vertices(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = usize> + 's
-impl<'s> core::clone::Clone for approx_chol::Clamped<'s>
-pub fn approx_chol::Clamped<'s>::clone(&self) -> Self
-impl<'s> core::fmt::Debug for approx_chol::Clamped<'s>
-pub fn approx_chol::Clamped<'s>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<'s> core::marker::Copy for approx_chol::Clamped<'s>
 pub struct approx_chol::ColumnMajor<'a, T>
 impl<'a, T> approx_chol::ColumnMajor<'a, T>
 pub fn approx_chol::ColumnMajor<'a, T>::new(&'a mut [T], usize) -> core::result::Result<Self, approx_chol::LayoutError>
@@ -423,7 +428,7 @@ pub fn approx_chol::Columns<'_, C>::rows(&self) -> usize
 pub fn approx_chol::Columns<'_, C>::write_column(&mut self, usize, &[T])
 pub struct approx_chol::Complement<T>(_)
 impl<T: approx_chol::Real> approx_chol::Complement<T>
-pub fn approx_chol::Complement<T>::clamps(&self) -> impl core::iter::traits::iterator::Iterator<Item = approx_chol::Clamped<'_>>
+pub fn approx_chol::Complement<T>::components(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = approx_chol::ReducedComponent<'_>>
 pub fn approx_chol::Complement<T>::factor(self, approx_chol::Config, inflight::parallel::budget::Threads) -> approx_chol::ApproxInverse<T>
 pub fn approx_chol::Complement<T>::form(self, approx_chol::Config, inflight::parallel::budget::Threads) -> approx_chol::FormedComplement<T>
 pub fn approx_chol::Complement<T>::reduce_onto<I: num_traits::int::PrimInt + core::marker::Sync>(approx_chol::input::BipartiteFactorWidth2<'_, T, I>, approx_chol::input::Side, approx_chol::ScalingPolicy, inflight::parallel::budget::Threads) -> core::result::Result<Self, approx_chol::BuildError>
@@ -504,6 +509,17 @@ impl core::fmt::Display for approx_chol::HeaderMismatch
 pub fn approx_chol::HeaderMismatch::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for approx_chol::HeaderMismatch
 impl core::marker::StructuralPartialEq for approx_chol::HeaderMismatch
+pub struct approx_chol::ReducedComponent<'s>
+impl<'s> approx_chol::ReducedComponent<'s>
+pub fn approx_chol::ReducedComponent<'s>::clamp(self) -> core::option::Option<&'s approx_chol::Clamp>
+pub fn approx_chol::ReducedComponent<'s>::grounding_unproven(self) -> bool
+pub fn approx_chol::ReducedComponent<'s>::scale_vector(self) -> approx_chol::ScaleVector
+pub fn approx_chol::ReducedComponent<'s>::vertices(self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = usize> + 's
+impl<'s> core::clone::Clone for approx_chol::ReducedComponent<'s>
+pub fn approx_chol::ReducedComponent<'s>::clone(&self) -> Self
+impl<'s> core::fmt::Debug for approx_chol::ReducedComponent<'s>
+pub fn approx_chol::ReducedComponent<'s>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'s> core::marker::Copy for approx_chol::ReducedComponent<'s>
 pub struct approx_chol::ScalingPolicy
 impl approx_chol::ScalingPolicy
 pub fn approx_chol::ScalingPolicy::max_iterations(&self) -> usize
@@ -525,7 +541,7 @@ impl<'de> serde_core::de::Deserialize<'de> for approx_chol::ScalingPolicy
 pub fn approx_chol::ScalingPolicy::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct approx_chol::Sgdd<T>(_)
 impl<T: approx_chol::Real> approx_chol::Sgdd<T>
-pub fn approx_chol::Sgdd<T>::clamps(&self) -> impl core::iter::traits::iterator::Iterator<Item = approx_chol::Clamped<'_>>
+pub fn approx_chol::Sgdd<T>::components(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = approx_chol::ReducedComponent<'_>>
 pub fn approx_chol::Sgdd<T>::factor(self, approx_chol::Config, inflight::parallel::budget::Threads) -> approx_chol::ApproxInverse<T>
 pub fn approx_chol::Sgdd<T>::reduce<'a, I, M>(M, approx_chol::ScalingPolicy, inflight::parallel::budget::Threads) -> core::result::Result<Self, approx_chol::BuildError> where I: num_traits::int::PrimInt + core::marker::Sync + 'a, M: core::convert::Into<approx_chol::input::Input<'a, T, I>>
 impl<T: core::clone::Clone> core::clone::Clone for approx_chol::Sgdd<T>
