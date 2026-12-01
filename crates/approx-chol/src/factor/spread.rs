@@ -24,9 +24,9 @@ fn slots<V>(count: usize) -> StackReq {
 pub(super) struct Room {
     /// A column of the operator's rows.
     pub(super) column: StackReq,
-    /// Per lane, the most a block past the budget's share takes alone.
+    /// Per right-hand side, the most a block past the budget's share takes alone.
     alone: StackReq,
-    /// Per lane, the most one of the others takes, on each thread solving them at once.
+    /// Per right-hand side, the most one of the others takes, on each thread solving them at once.
     region: StackReq,
     /// Threads solving the others at once.
     regions: usize,

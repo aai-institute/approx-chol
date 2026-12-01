@@ -170,10 +170,10 @@ fn narrow<T: Real>(sum: f64) -> T {
     T::from(sum).unwrap_or_else(T::infinity)
 }
 
-/// `scale · Σ|x|` in eight fixed lanes, uncompensated: it vectorizes and sums alike at any thread count, for nonnegative sums nothing cancels in.
+/// `scale · Σ|x|` in eight fixed lanes, a count of its own apart from [`SUM2_LANES`] and part of its bits, uncompensated: it vectorizes and sums alike at any thread count, for nonnegative sums nothing cancels in.
 fn lane_sum<T: Real>(x: &[T], scale: f64) -> f64 {
     let mut lanes = [0.0f64; 8];
-    let chunks = x.chunks_exact(8);
+    let chunks = x.chunks_exact(lanes.len());
     let rest = chunks.remainder();
     for chunk in chunks {
         (lanes.iter_mut().zip(chunk)).for_each(|(lane, &x)| *lane += scale * widen(x.abs()));
@@ -238,7 +238,7 @@ fn chunked_sum<X: Copy + Sync, W: Batch<f64>>(
     threads.fold_tree(blocks, leaf, merge).total()
 }
 
-/// Ogita–Rump–Oishi Sum2 (SISC 26(6), 2005) in eight fixed TwoSum lanes: `n` terms land within `u|Σx| + γ²ₙ₋₁ Σ|x|` of their sum, `u = 2⁻⁵³` (`f64::EPSILON / 2`), `γₖ = ku/(1 − ku)`, Prop. 4.5's bound.
+/// Ogita–Rump–Oishi Sum2 (SISC 26(6), 2005) in [`SUM2_LANES`] fixed TwoSum lanes: `n` terms land within `u|Σx| + γ²ₙ₋₁ Σ|x|` of their sum, `u = 2⁻⁵³` (`f64::EPSILON / 2`), `γₖ = ku/(1 − ku)`, Prop. 4.5's bound.
 ///
 /// Prop. 4.5 is proved for one cascade; the proof holds for the tree the lanes, merges and final fold make. The sum plus every TwoSum error is exact (4.2). An error is at most `u` times its TwoSum's sum (3.2), a float sum of the terms below it, so at most `u(1 + γₙ₋₁)` times their magnitudes (2.4). A term lies below at most `n − 1` TwoSums that join terms on both sides; the others add a padded or starting zero, exactly. So the errors total at most `(n − 1)u(1 + γₙ₋₁) Σ|x| = γₙ₋₁ Σ|x|`, (4.4) for a tree; the carries sum them in any order within `γₙ₋₂` of that (2.4), and (4.12) finishes unchanged.
 #[derive(Clone, Copy)]
@@ -308,7 +308,7 @@ impl<W: Batch<f64>> Sum2<W> {
     }
 }
 
-/// `term(lane)` added to each of [`Sum2`]'s lanes; the same terms to the same lanes in the same order at every width, so only speed differs. One right-hand side builds the eight terms first, so SLP packs them with the lanes into vector registers (adding each as evaluated ran 1.02–1.03× slower on one-thread `sums/k1` at 20 to 2^18 terms, three rounds). Wider, the eight terms beside the lanes spill, so each is added as it is evaluated: one-thread applies of `sums/k{2,4,8}` (benches/solve.rs), whose projections sum 20 to 2^18 terms, ran 0.76–0.98× building them first (M2 Max, rustc 1.100, one thread). Unrolled: rolled around `project_out`'s term, LLVM vectorizes across lane pairs and transposes the lanes through memory every two terms (1.25× main, #550).
+/// `term(lane)` added to each of [`Sum2`]'s lanes; the same terms to the same lanes in the same order at every width, so only speed differs. One right-hand side builds a term for every lane first, so SLP packs them with the lanes into vector registers (adding each as evaluated ran 1.02–1.03× slower on one-thread `sums/k1` at 20 to 2^18 terms, three rounds). Wider, those terms beside the lanes spill, so each is added as it is evaluated: one-thread applies of `sums/k{2,4,8}` (benches/solve.rs), whose projections sum 20 to 2^18 terms, ran 0.76–0.98× building them first (M2 Max, rustc 1.100, one thread). Unrolled: rolled around `project_out`'s term, LLVM vectorizes across lane pairs and transposes the lanes through memory every two terms (1.25× main, #550).
 // If outlined, every chunk round-trips the lanes through memory.
 #[inline(always)]
 fn add_terms<W: Batch<f64>>(
@@ -392,7 +392,7 @@ mod tests {
         }
     }
 
-    /// Strided so each `±1e16·k` pair meets the `1.0`s across lanes and chunks: only every lane's carry keeps them.
+    /// Strided so each `±1e16·k` pair meets the `1.0`s across lanes: only every lane's carry keeps them, so dropping any one leaves the bound.
     #[test]
     fn compensated_sum_holds_its_bound_across_lanes() {
         let (triples, stride) = (1001, 5);
@@ -410,8 +410,15 @@ mod tests {
             (values.iter().sum::<f64>() - exact).abs() > bound,
             "plain sum is within the bound"
         );
-        let sum = Sum2::of(&values, |_, x| x).total();
+        let lanes = Sum2::of(&values, |_, x| x);
+        let sum = lanes.total();
         assert!((sum - exact).abs() <= bound, "{sum} vs {exact}");
+        for lane in 0..SUM2_LANES {
+            let mut dropped = lanes;
+            dropped.carries[lane] = 0.0;
+            let sum = dropped.total();
+            assert!((sum - exact).abs() > bound, "lane {lane}'s carry: {sum}");
+        }
     }
 
     /// Lane 0 holds `1.0` in one chunk, `1e16` in the next and `−1e16` in the one after, across the merge of their pairs: the first merge rounds the `1.0` off, so only its TwoSum error keeps it; at one chunk it is the plain compensated sum. It checks the sum, not its bits under the budgets: a tree cut by the budget's tasks sums these terms exactly too. `each_batch_column_sums_as_that_column_alone` checks the budgets, on terms another tree sums otherwise.

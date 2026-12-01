@@ -294,7 +294,7 @@ fn a_copied_block_takes_one_packs_stack_whatever_its_width() {
     }
 }
 
-/// Fifteen columns take a pack of eight, then seven in a pack of eight whose spare lane keeps column 7's solution: NaN or inf there leaves columns 8 to 14 as they solve alone.
+/// Fifteen columns take a pack of eight, then seven in a pack of eight whose spare slot keeps column 7's solution: NaN or inf there leaves columns 8 to 14 as they solve alone.
 #[test]
 fn a_column_solved_to_nan_reaches_no_column_of_the_next_pack() {
     let interleaved = Laplacian::new(6, &[0u32, 2, 1, 3], &[2, 4, 3, 5]).unwrap();
