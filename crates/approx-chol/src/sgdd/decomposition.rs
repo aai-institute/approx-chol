@@ -359,6 +359,27 @@ pub(crate) struct Packed<B, T> {
     pub(crate) pivots: Vec<T>,
 }
 
+impl<B: Send, T> Packed<B, T> {
+    /// Each block as `f` makes it, a block a task within `threads`, each under the budget its task leaves it.
+    pub(crate) fn map<C: Send>(
+        self,
+        threads: Threads,
+        f: impl Fn(B, Threads) -> C + Sync,
+    ) -> Packed<C, T> {
+        let Self {
+            order,
+            coupled,
+            pivots,
+        } = self;
+        let coupled = (threads.schedule(1)).map(coupled, |_, block, nested| f(block, nested));
+        Packed {
+            order,
+            coupled,
+            pivots,
+        }
+    }
+}
+
 impl<I: Index, T, B: CoupledBlock> Summands<B, I, T> {
     /// Its vertices packed into the factor's order, the one form a factor or a reader of its blocks' vertices takes.
     pub(crate) fn pack(self) -> Packed<B, T>

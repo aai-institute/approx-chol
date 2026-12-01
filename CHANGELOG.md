@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Complement::form` forms each block's complement and frees the block's coupling to its eliminated side and the sampled fill; `FormedComplement::factor` factors them, bit for bit as `Complement::factor` does in one call. A caller can form one complement while it factors another, without holding both inputs.
+
 ### Changed
 
 - **BREAKING:** `Threads` is inflight 0.4's `parallel::Threads`, re-exported: the same budget type schwarz-precond and within take, so a breaking inflight release is a breaking approx-chol release. A budget's splits, the fixed-tree sums and the stack regions of a spread solve come from inflight's `parallel`, with bit-identical results.

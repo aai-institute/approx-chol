@@ -3,7 +3,7 @@
 use std::num::NonZeroUsize;
 
 use approx_chol::input::Side;
-use approx_chol::{ApproxInverse, Complement, Config, ScalingPolicy, Sgdd, Threads};
+use approx_chol::{Complement, Config, ScalingPolicy, Sgdd, Threads};
 
 #[path = "integration/common/bipartite.rs"]
 #[allow(dead_code, reason = "only its `groups`")]
@@ -19,21 +19,18 @@ use bipartite::Bipartite;
 use disjoint::Disjoint;
 use peak::{live, peak_while};
 
-/// Bytes the reduction holds, bytes the factor holds, and the most live past the reduction's start while factoring.
-fn bytes<R>(
-    reduce: impl FnOnce() -> R,
-    factor: impl FnOnce(R) -> ApproxInverse<f64>,
-) -> [usize; 3] {
+/// Bytes the reduction holds, bytes its next stage holds, and the most live past the reduction's start during that stage.
+fn bytes<R, F>(reduce: impl FnOnce() -> R, next: impl FnOnce(R) -> F) -> [usize; 3] {
     let start = live();
     let reduced = reduce();
     let held = live() - start;
-    let (factored, past_held) = peak_while(|| factor(reduced));
+    let (factored, past_held) = peak_while(|| next(reduced));
     let kept = live() - start;
     drop(factored);
     [held, kept, held + past_held]
 }
 
-/// 400 blocks each way: on 1 and 4 threads the peaks sit within 4% of the larger of reduction and factor; inputs held to the end put them 44% (complement) and 67% (sgdd) past it.
+/// 400 blocks each way, and the complement formed apart: on 1 and 4 threads each stage's peak sits within 4% of the larger of what it takes and what it makes; inputs held to the end put them 44% (complement) and 67% (sgdd) past it.
 #[test]
 fn factoring_many_blocks_never_holds_the_reduction_beside_the_factor() {
     let gram = Disjoint::new(&[500; 400], |_| false);
@@ -56,7 +53,14 @@ fn factoring_many_blocks_never_holds_the_reduction_beside_the_factor() {
                 |reduced| reduced.factor(config, threads),
             )
         });
-        for (name, [held, kept, peak]) in [("sgdd", sgdd), ("complement", complement)] {
+        let formed = pool.install(|| {
+            bytes(
+                || Complement::reduce_onto(bipartite.view(), Side::Right, policy, threads).unwrap(),
+                |reduced| reduced.form(config, threads),
+            )
+        });
+        let stages = [("sgdd", sgdd), ("complement", complement), ("form", formed)];
+        for (name, [held, kept, peak]) in stages {
             let bound = held.max(kept) + held.min(kept) / 4;
             assert!(
                 peak < bound,
