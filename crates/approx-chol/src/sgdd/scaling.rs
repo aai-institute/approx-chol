@@ -92,7 +92,7 @@ pub enum ScalingOutcome {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScaleVector {
-    /// None: dominant by its rows.
+    /// `R = I`: the component is dominant by its rows, so no scaling runs.
     Identity,
     /// `|u|` of a certified null vector; no iteration runs.
     NullVector,
@@ -117,11 +117,11 @@ impl ScalingPolicy {
 }
 
 /// Scales `R = μ/√a_ii`, positive once [`positive`] admits them, making `R|A|R` weakly dominant (Daitch, Spielman, arXiv:0803.0988 §4), and what `μ` is.
-pub(super) type Relaxation<T> = (Box<[T]>, ScaleSource);
+pub(super) type Relaxation<T> = (Box<[T]>, Scaling);
 
 /// The vector the scales are taken from, and so how far past rounding each row of `M` may sit.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum ScaleSource {
+pub(super) enum Scaling {
     /// `R = I`: a row rounds by its `k_i` entries, never tighter than a settled residual.
     Identity,
     /// `|u|` of a certified null vector, accurate relative to each entry.
@@ -139,7 +139,7 @@ pub(super) enum ScaleSource {
     },
 }
 
-impl ScaleSource {
+impl Scaling {
     /// Each row's `excess_i / m_ii` past its band, `0` within it; `None` while every row is within the `RATIO_BAND ε` floor, which costs one pass; `degree(i) = k_i ≤ max_k` is read only for a row the bands at `0` and `max_k` leave open.
     pub(super) fn past_band(
         self,
@@ -173,7 +173,7 @@ impl ScaleSource {
     }
 
     /// The clamp of a component whose worst `deficit` is past its band, `None` at `0`.
-    pub(super) fn clamp(self, deficit: f64) -> Option<Clamp> {
+    fn clamp(self, deficit: f64) -> Option<Clamp> {
         let (violation, scaling) = match self {
             Self::Identity | Self::NullVector => (0.0, ScalingOutcome::Certified),
             Self::PerronVector {
@@ -185,23 +185,59 @@ impl ScaleSource {
             scaling,
         })
     }
+}
 
-    pub(super) fn vector(self) -> ScaleVector {
-        match self {
-            Self::Identity => ScaleVector::Identity,
-            Self::NullVector => ScaleVector::NullVector,
-            Self::PerronVector { iterations, .. } => ScaleVector::PerronVector { iterations },
+/// What the reduction reports of a component: the vector its scales came from, whether a Perron vector settled, and its clamp. Its block keeps it until factoring, which keeps the grounding's proof and the clamp.
+#[derive(Clone, Debug)]
+pub(crate) struct Report {
+    vector: ScaleVector,
+    /// Read only for a Perron vector.
+    settled: bool,
+    /// Boxed, as most components have none.
+    clamp: Option<Box<Clamp>>,
+}
+
+impl Report {
+    /// `scaling`'s report, clamped where its worst `deficit` is past its band.
+    pub(super) fn new(scaling: Scaling, deficit: f64) -> Self {
+        let (vector, settled) = match scaling {
+            Scaling::Identity => (ScaleVector::Identity, true),
+            Scaling::NullVector => (ScaleVector::NullVector, true),
+            Scaling::PerronVector {
+                iterations,
+                settled,
+                ..
+            } => (ScaleVector::PerronVector { iterations }, settled),
+        };
+        let clamp = scaling.clamp(deficit).map(Box::new);
+        Self {
+            vector,
+            settled,
+            clamp,
         }
     }
 
-    /// Whether the float decision rests on an unsettled Perron vector.
-    pub(super) fn grounding_unproven(self) -> bool {
-        matches!(self, Self::PerronVector { settled, .. } if !settled)
+    pub(crate) fn vector(&self) -> ScaleVector {
+        self.vector
+    }
+
+    /// Whether the float decision rests on a Perron vector that did not settle.
+    pub(crate) fn grounding_unproven(&self) -> bool {
+        matches!(self.vector, ScaleVector::PerronVector { .. }) && !self.settled
+    }
+
+    pub(crate) fn clamp(&self) -> Option<&Clamp> {
+        self.clamp.as_deref()
+    }
+
+    /// What a factor keeps of it: whether its grounding is unproven, and its clamp.
+    pub(crate) fn into_factor(self) -> (bool, Option<Box<Clamp>>) {
+        (self.grounding_unproven(), self.clamp)
     }
 }
 
 /// `Err` at the first row whose scale is not a positive `T`.
-fn positive<T: Real>(scales: Box<[T]>, vector: ScaleSource) -> Result<Relaxation<T>, usize> {
+fn positive<T: Real>(scales: Box<[T]>, vector: Scaling) -> Result<Relaxation<T>, usize> {
     (scales.iter())
         .position(|&f| !(f.is_finite() && f > T::zero()))
         .map_or(Ok((scales, vector)), Err)
@@ -220,7 +256,7 @@ pub(super) fn null_scaling<T: Real>(
     // Centred by a power of two, not peaked at 1: `μ²` spans `(high/low)²`, past `f32`'s range from `2^52` on.
     let peak = high * 2f64.powi(-((high / low).log2() / 2.0).floor() as i32);
     let scales: Box<[T]> = u.map(|x| narrow::<T>(x.abs() / peak)).collect();
-    positive(scales, ScaleSource::NullVector).ok()
+    positive(scales, Scaling::NullVector).ok()
 }
 
 /// How far, in `ε`, a row ratio `Σ_j|a_ij|f_j / (a_ii f_i)` may sit from `1`: a settled residual and the dominance slack's floor.

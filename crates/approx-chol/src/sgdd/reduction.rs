@@ -14,7 +14,7 @@ use super::decomposition::{
     SymmetricBlock,
 };
 use super::forest::{Forest, Potential};
-use super::scaling::{self, ScaleSource, ScalingPolicy};
+use super::scaling::{self, Scaling, ScalingPolicy};
 use super::{Reduced, ReducedComplement};
 use crate::diagonal_in_range;
 use crate::input::{BipartiteFactorWidth2, Canonical, FactorWidth2, Input, Lowered, Side};
@@ -134,7 +134,7 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
             // Signs keep every magnitude, so `A_c`'s rows are `M`'s.
             None => {
                 let m = Congruent::signed(self.vertices, self.entries.off_diagonal, signs);
-                (m, self.entries.rows, ScaleSource::Identity)
+                (m, self.entries.rows, Scaling::Identity)
             }
             Some((scales, vector)) => {
                 let (m, abs) =
@@ -172,7 +172,7 @@ enum Settling<'p, T, I> {
 struct Folded<'p, T, I> {
     m: Congruent<'p, T, I>,
     rows: RowSums<T>,
-    vector: ScaleSource,
+    vector: Scaling,
     /// The worst `(Σ_j|m_ij| − m_ii)/m_ii` clamped past its row's band.
     clamped: f64,
     /// Each row's entry count, counted once a band first needs it.
@@ -238,7 +238,7 @@ impl<T: Real, I: Index> Surplus<T, I> for RowSurplus {
 }
 
 impl<T: Real, I: Index> Folded<'_, T, I> {
-    /// Each row's `excess_i / m_ii` past its band, as [`ScaleSource::past_band`] reads `M`'s rows.
+    /// Each row's `excess_i / m_ii` past its band, as [`Scaling::past_band`] reads `M`'s rows.
     fn past_band<'a>(
         &'a self,
         excess: impl Iterator<Item = f64> + Clone + 'a,
@@ -273,7 +273,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         })
     }
 
-    /// The one float-or-ground rule. A row's surplus is rounding within its band, [`ScaleSource::past_band`]: a residue `(M1)_i` at its `k_i` entries, less the block's reported clamp, whose twin it may be, and its own tracked rounding; a stated ground at none, and only where its residue is positive. `M` floats in the singular band with no stated ground and no residue past its band, or on a certificate; grounded, it keeps the rows past their band, or every residue when none is, as a balanced block needs a ground.
+    /// The one float-or-ground rule. A row's surplus is rounding within its band, [`Scaling::past_band`]: a residue `(M1)_i` at its `k_i` entries, less the block's reported clamp, whose twin it may be, and its own tracked rounding; a stated ground at none, and only where its residue is positive. `M` floats in the singular band with no stated ground and no residue past its band, or on a certificate; grounded, it keeps the rows past their band, or every residue when none is, as a balanced block needs a ground.
     fn settle<S: Surplus<T, I>>(
         mut self,
         (ones, trace): (f64, f64),
@@ -282,7 +282,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         let stated = surplus.stated(&self);
         let in_band = stated.is_none() && within_band::<T>(ones, trace);
         let certifier = surplus.certifier();
-        let residues_float = matches!(self.vector, ScaleSource::Identity) || certifier.is_none();
+        let residues_float = matches!(self.vector, Scaling::Identity) || certifier.is_none();
         let certified = || certifier.as_ref().is_some_and(|c| c(self.m.vertices()));
         // A scaled Gram floats on its certificate alone, before any residue is read.
         let certificate = in_band && !residues_float && certified();
@@ -296,7 +296,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             (g.iter().zip(self.held(surplus.residues(&self), stated))).any(|(&g, held)| g && !held)
         };
         // One replay owns the tracked rounding: the report and the grounds read it. Only a null-scaled `f64` block's, as `u`'s rounding, ~1e-14 on a 10⁵ ring, moves no row past a wider `ε`'s band; and only where it lowers an excess: a clamp, or a flat ground neither its coupling nor a statement holds.
-        let replays = matches!(self.vector, ScaleSource::NullVector)
+        let replays = matches!(self.vector, Scaling::NullVector)
             && widen(T::epsilon()) == f64::EPSILON
             && (self.clamped > 0.0
                 || !certificate
@@ -534,7 +534,7 @@ mod tests {
             .reduce(&policy, unscaled)?
             {
                 Settling::Pending(Folded {
-                    vector: ScaleSource::Identity,
+                    vector: Scaling::Identity,
                     clamped,
                     ..
                 }) => Ok(clamped),

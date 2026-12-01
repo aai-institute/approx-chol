@@ -210,8 +210,8 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
         threads: Threads,
         reused: &mut Workspace<T, I>,
     ) -> Block<T, I> {
-        let (congruence, off_diagonal, balance, grounding, _, grounding_unproven, clamp) =
-            self.into_parts();
+        let (congruence, off_diagonal, balance, grounding, report) = self.into_parts();
+        let (grounding_unproven, clamp) = report.into_factor();
         let streams = Streams::of(slots.vertex(0), config);
         let tail = |from: usize| congruence.factor_tail(from);
         let draws = streams.cholesky();
@@ -273,8 +273,8 @@ impl<T: Real, I: Index> BlockComplement<T, I> {
     /// `S` formed under `config.complement`, keyed as a whole block keys its draws.
     pub(crate) fn form(self, config: &Config, threads: Threads) -> FormedBlock<T, I> {
         let kept = self.kept();
-        let (first, congruence, cross, balance, grounding, _, grounding_unproven, clamp) =
-            self.into_parts();
+        let (first, congruence, cross, balance, grounding, report) = self.into_parts();
+        let (grounding_unproven, clamp) = report.into_factor();
         let streams = Streams::of(first, config);
         let s = BipartiteBlock::of(cross, balance, grounding).complement(config, streams, threads);
         FormedBlock {

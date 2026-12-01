@@ -7,7 +7,8 @@ use super::{ApproxInverse, FormedBlock, Indexed, Summand};
 use crate::input::{BipartiteFactorWidth2, Input, Side};
 use crate::order::Slots;
 use crate::sgdd::{
-    BlockComplement, IrreducibleBlock, Packed, Reduced, ReducedBlock, ReducedComplement, Summands,
+    BlockComplement, IrreducibleBlock, Packed, Reduced, ReducedBlock, ReducedComplement, Report,
+    Summands,
 };
 use crate::{BuildError, Clamp, Config, Real, ScaleVector, ScalingPolicy, Threads};
 
@@ -184,9 +185,7 @@ impl<T> core::fmt::Debug for FormedComplement<T> {
 #[derive(Clone, Copy, Debug)]
 pub struct ReducedComponent<'s> {
     slots: Slots<'s>,
-    clamp: Option<&'s Clamp>,
-    vector: ScaleVector,
-    grounding_unproven: bool,
+    report: &'s Report,
 }
 
 impl<'s> ReducedComponent<'s> {
@@ -194,9 +193,7 @@ impl<'s> ReducedComponent<'s> {
     fn of<B: ReducedBlock, T>(packed: &'s Packed<B, T>) -> impl ExactSizeIterator<Item = Self> {
         (packed.coupled.iter().enumerate()).map(|(k, block)| Self {
             slots: packed.order.slots(k),
-            clamp: block.clamp(),
-            vector: block.vector(),
-            grounding_unproven: block.grounding_unproven(),
+            report: block.report(),
         })
     }
 
@@ -207,17 +204,17 @@ impl<'s> ReducedComponent<'s> {
 
     /// How the reduction clamped its rows to make it dominant, if it did; a complement's is its whole block's.
     pub fn clamp(self) -> Option<&'s Clamp> {
-        self.clamp
+        self.report.clamp()
     }
 
     /// Whether it will be grounded or floated on a scaling that did not settle, as [`Component::grounding_unproven`](crate::Component::grounding_unproven) reads it.
     pub fn grounding_unproven(self) -> bool {
-        self.grounding_unproven
+        self.report.grounding_unproven()
     }
 
     /// The vector its scales were taken from; a complement's is its whole block's.
     pub fn scale_vector(self) -> ScaleVector {
-        self.vector
+        self.report.vector()
     }
 }
 

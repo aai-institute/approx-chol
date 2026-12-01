@@ -12,6 +12,7 @@ pub(crate) use block::{BlockComplement, CoupledBlock, IrreducibleBlock, ReducedB
 pub(crate) use congruence::{Congruence, FactorTail};
 pub(crate) use decomposition::{Components, Packed, Summands};
 pub(crate) use reduction::within_band;
+pub(crate) use scaling::Report;
 pub use scaling::{Clamp, ScaleVector, ScalingOutcome, ScalingPolicy};
 
 /// `A`'s reduced summands, covering `A` once: each vertex is in one component of its partition.
