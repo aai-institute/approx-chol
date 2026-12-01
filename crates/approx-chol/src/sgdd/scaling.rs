@@ -88,6 +88,22 @@ pub enum ScalingOutcome {
     Unsettled,
 }
 
+/// The vector a component's scales were taken from, and what its iteration took.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScaleVector {
+    /// `R = I`: the component is dominant by its rows, so no scaling runs.
+    Identity,
+    /// `|u|` of a certified null vector; no iteration runs.
+    NullVector,
+    /// An inverse-iteration Perron vector.
+    #[non_exhaustive]
+    PerronVector {
+        /// The CG steps the iteration took, each a product with the shifted `N`: what the policy's [`max_iterations`](ScalingPolicy::max_iterations) caps. The bracket probes between them are not counted.
+        iterations: usize,
+    },
+}
+
 impl ScalingPolicy {
     /// `Σ_j |a_ij| ≤ a_ii (1 + max(tolerance, RATIO_BAND ε))`: a rounded Laplacian stays bit for bit.
     pub(super) fn dominates<T: Real>(&self, d: T, abs_row_sum: T) -> bool {
@@ -101,11 +117,11 @@ impl ScalingPolicy {
 }
 
 /// Scales `R = μ/√a_ii`, positive once [`positive`] admits them, making `R|A|R` weakly dominant (Daitch, Spielman, arXiv:0803.0988 §4), and what `μ` is.
-pub(super) type Relaxation<T> = (Box<[T]>, ScaleVector);
+pub(super) type Relaxation<T> = (Box<[T]>, Scaling);
 
 /// The vector the scales are taken from, and so how far past rounding each row of `M` may sit.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum ScaleVector {
+pub(super) enum Scaling {
     /// `R = I`: a row rounds by its `k_i` entries, never tighter than a settled residual.
     Identity,
     /// `|u|` of a certified null vector, accurate relative to each entry.
@@ -116,13 +132,14 @@ pub(super) enum ScaleVector {
         band: f64,
         /// How far the best `y` leaves `M` short of dominance.
         violation: f64,
-        scaling: ScalingOutcome,
+        outcome: ScalingOutcome,
+        iterations: usize,
         /// Settled `y` proves the float decision; else a singular block may have been grounded.
         settled: bool,
     },
 }
 
-impl ScaleVector {
+impl Scaling {
     /// Each row's `excess_i / m_ii` past its band, `0` within it; `None` while every row is within the `RATIO_BAND ε` floor, which costs one pass; `degree(i) = k_i ≤ max_k` is read only for a row the bands at `0` and `max_k` leave open.
     pub(super) fn past_band(
         self,
@@ -156,27 +173,80 @@ impl ScaleVector {
     }
 
     /// The clamp of a component whose worst `deficit` is past its band, `None` at `0`.
-    pub(super) fn clamp(self, deficit: f64) -> Option<Clamp> {
-        let (violation, scaling) = match self {
+    fn clamp(self, deficit: f64) -> Option<Clamp> {
+        let (violation, outcome) = match self {
             Self::Identity | Self::NullVector => (0.0, ScalingOutcome::Certified),
             Self::PerronVector {
-                violation, scaling, ..
-            } => (violation, scaling),
+                violation, outcome, ..
+            } => (violation, outcome),
         };
         (deficit > 0.0).then(|| Clamp {
             violation: violation.max(deficit),
-            scaling,
+            scaling: outcome,
         })
     }
+}
 
-    /// Whether the float decision rests on an unsettled Perron vector.
-    pub(super) fn grounding_unproven(self) -> bool {
-        matches!(self, Self::PerronVector { settled, .. } if !settled)
+/// What the reduction reports of a component: the vector its scales came from, whether a Perron vector settled, and its clamp. Its block keeps it until factoring; the factor keeps the grounding's proof and the clamp, the fields its persisted format has.
+#[derive(Clone, Debug)]
+pub(crate) struct Report {
+    vector: Stored,
+    /// Boxed, as most components have none.
+    clamp: Option<Box<Clamp>>,
+}
+
+/// A [`ScaleVector`] as a block keeps it, a Perron vector's `settled` beside its iterations, in the tag's padding.
+#[derive(Clone, Copy, Debug)]
+enum Stored {
+    Identity,
+    NullVector,
+    PerronVector { iterations: usize, settled: bool },
+}
+
+impl Report {
+    /// `scaling`'s report, clamped where its worst `deficit` is past its band.
+    pub(super) fn new(scaling: Scaling, deficit: f64) -> Self {
+        let vector = match scaling {
+            Scaling::Identity => Stored::Identity,
+            Scaling::NullVector => Stored::NullVector,
+            Scaling::PerronVector {
+                iterations,
+                settled,
+                ..
+            } => Stored::PerronVector {
+                iterations,
+                settled,
+            },
+        };
+        let clamp = scaling.clamp(deficit).map(Box::new);
+        Self { vector, clamp }
+    }
+
+    pub(crate) fn vector(&self) -> ScaleVector {
+        match self.vector {
+            Stored::Identity => ScaleVector::Identity,
+            Stored::NullVector => ScaleVector::NullVector,
+            Stored::PerronVector { iterations, .. } => ScaleVector::PerronVector { iterations },
+        }
+    }
+
+    /// Whether the float decision rests on a Perron vector that did not settle.
+    pub(crate) fn grounding_unproven(&self) -> bool {
+        matches!(self.vector, Stored::PerronVector { settled, .. } if !settled)
+    }
+
+    pub(crate) fn clamp(&self) -> Option<&Clamp> {
+        self.clamp.as_deref()
+    }
+
+    /// What a factor keeps of it: whether its grounding is unproven, and its clamp.
+    pub(crate) fn into_factor(self) -> (bool, Option<Box<Clamp>>) {
+        (self.grounding_unproven(), self.clamp)
     }
 }
 
 /// `Err` at the first row whose scale is not a positive `T`.
-fn positive<T: Real>(scales: Box<[T]>, vector: ScaleVector) -> Result<Relaxation<T>, usize> {
+fn positive<T: Real>(scales: Box<[T]>, vector: Scaling) -> Result<Relaxation<T>, usize> {
     (scales.iter())
         .position(|&f| !(f.is_finite() && f > T::zero()))
         .map_or(Ok((scales, vector)), Err)
@@ -195,7 +265,7 @@ pub(super) fn null_scaling<T: Real>(
     // Centred by a power of two, not peaked at 1: `μ²` spans `(high/low)²`, past `f32`'s range from `2^52` on.
     let peak = high * 2f64.powi(-((high / low).log2() / 2.0).floor() as i32);
     let scales: Box<[T]> = u.map(|x| narrow::<T>(x.abs() / peak)).collect();
-    positive(scales, ScaleVector::NullVector).ok()
+    positive(scales, Scaling::NullVector).ok()
 }
 
 /// How far, in `ε`, a row ratio `Σ_j|a_ij|f_j / (a_ii f_i)` may sit from `1`: a settled residual and the dominance slack's floor.

@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::congruence::{Congruence, ScaledFactors};
-use super::scaling::{Clamp, ScaleVector};
+use super::scaling::{Report, Scaling};
 use crate::storage::{OffDiagonal, Rows};
 use crate::{Index, Real};
 
@@ -86,9 +86,7 @@ pub(crate) struct IrreducibleBlock<T = f64, I = u32> {
     off_diagonal: OffDiagonal<T, I>,
     balance: Balance,
     grounding: Grounding<T>,
-    grounding_unproven: bool,
-    /// Boxed, as most components have none.
-    clamp: Option<Box<Clamp>>,
+    report: Report,
 }
 
 /// A bipartite block's Schur complement onto its kept side, unformed: `C`, and `F` on the kept side.
@@ -100,25 +98,26 @@ pub(crate) struct BlockComplement<T, I> {
     cross: Rows<T, I>,
     balance: Balance,
     grounding: Grounding<T>,
-    grounding_unproven: bool,
     /// The whole block's.
-    clamp: Option<Box<Clamp>>,
+    report: Report,
 }
 
-/// A coupled component's block, which knows the vertices of its component it keeps and its component's clamp.
+/// A coupled component's block, which knows the vertices of its component it keeps.
 pub(crate) trait CoupledBlock {
     /// Its kept vertices in its component's local order: a tail, so the component ends where they do.
     fn kept(&self) -> Range<usize>;
+}
 
-    /// How the reduction clamped the component's rows past rounding, if it did.
-    fn clamp(&self) -> Option<&Clamp>;
+/// A coupled block as the reduction left it, before any complement is formed.
+pub(crate) trait ReducedBlock {
+    /// What the reduction reports of its component.
+    fn report(&self) -> &Report;
 }
 
 impl<T: Real, I: Index> BlockComplement<T, I> {
     /// `block` onto its kept side; `first` is the whole block's first vertex in `A`.
     pub(super) fn new(block: IrreducibleBlock<T, I>, first: usize) -> Self {
-        let (congruence, off_diagonal, balance, grounding, grounding_unproven, clamp) =
-            block.into_parts();
+        let (congruence, off_diagonal, balance, grounding, report) = block.into_parts();
         let OffDiagonal::Bipartite(cross) = off_diagonal else {
             unreachable!("a complement's layout leaves each block both sides")
         };
@@ -130,8 +129,7 @@ impl<T: Real, I: Index> BlockComplement<T, I> {
             cross,
             balance,
             grounding,
-            grounding_unproven,
-            clamp,
+            report,
         }
     }
 
@@ -143,8 +141,7 @@ impl<T: Real, I: Index> BlockComplement<T, I> {
             self.cross,
             self.balance,
             self.grounding,
-            self.grounding_unproven,
-            self.clamp,
+            self.report,
         )
     }
 }
@@ -154,9 +151,11 @@ impl<T: Real, I: Index> CoupledBlock for BlockComplement<T, I> {
         let eliminated = self.cross.n_rows();
         eliminated..eliminated + self.cross.n_cols()
     }
+}
 
-    fn clamp(&self) -> Option<&Clamp> {
-        self.clamp.as_deref()
+impl<T: Real, I: Index> ReducedBlock for BlockComplement<T, I> {
+    fn report(&self) -> &Report {
+        &self.report
     }
 }
 
@@ -166,8 +165,7 @@ type ComplementParts<T, I> = (
     Rows<T, I>,
     Balance,
     Grounding<T>,
-    bool,
-    Option<Box<Clamp>>,
+    Report,
 );
 
 /// `M = F · A_c · F` over its vertices, its surplus still to be decided.
@@ -246,7 +244,7 @@ impl<'p, T: Real, I: Index> Congruent<'p, T, I> {
         self,
         balance: Balance,
         grounding: Grounding<T>,
-        vector: ScaleVector,
+        scaling: Scaling,
         clamped: f64,
     ) -> IrreducibleBlock<T, I> {
         let Self {
@@ -267,8 +265,7 @@ impl<'p, T: Real, I: Index> Congruent<'p, T, I> {
             off_diagonal,
             balance,
             grounding,
-            grounding_unproven: vector.grounding_unproven(),
-            clamp: vector.clamp(clamped).map(Box::new),
+            report: Report::new(scaling, clamped),
         }
     }
 }
@@ -281,8 +278,7 @@ impl<T: Real, I: Index> IrreducibleBlock<T, I> {
             self.off_diagonal,
             self.balance,
             self.grounding,
-            self.grounding_unproven,
-            self.clamp,
+            self.report,
         )
     }
 }
@@ -291,9 +287,11 @@ impl<T: Real, I: Index> CoupledBlock for IrreducibleBlock<T, I> {
     fn kept(&self) -> Range<usize> {
         0..self.off_diagonal.n()
     }
+}
 
-    fn clamp(&self) -> Option<&Clamp> {
-        self.clamp.as_deref()
+impl<T: Real, I: Index> ReducedBlock for IrreducibleBlock<T, I> {
+    fn report(&self) -> &Report {
+        &self.report
     }
 }
 
@@ -302,6 +300,5 @@ type BlockParts<T, I> = (
     OffDiagonal<T, I>,
     Balance,
     Grounding<T>,
-    bool,
-    Option<Box<Clamp>>,
+    Report,
 );

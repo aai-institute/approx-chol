@@ -1,5 +1,13 @@
 # Migrating
 
+## Unreleased, from 0.9
+
+Each 0.9 item that changed and what takes its place; [CHANGELOG.md](CHANGELOG.md) states the behavior.
+
+### Reading a reduction
+
+- `Sgdd::clamps()` and `Complement::clamps()` are `components()`: one `ReducedComponent` per coupled component, unclamped ones included, in the order `ApproxInverse::components()` will list them. `Clamped::vertices()` is `ReducedComponent::vertices()`, and `Clamped::clamp()` is `ReducedComponent::clamp()`, an `Option<&Clamp>`.
+
 ## From 0.8 to 0.9
 
 Each 0.8 item that changed and what takes its place; [CHANGELOG.md](CHANGELOG.md) states the behavior.
