@@ -414,9 +414,9 @@ mod tests {
         assert!((sum - exact).abs() <= bound, "{sum} vs {exact}");
     }
 
-    /// Lane 0 holds `1.0` in one chunk, `1e16` in the next and `−1e16` in the one after, across the merge of their pairs: the first merge rounds the `1.0` off, so only its TwoSum error keeps it; every budget sums alike; at one chunk it is the plain compensated sum.
+    /// Lane 0 holds `1.0` in one chunk, `1e16` in the next and `−1e16` in the one after, across the merge of their pairs: the first merge rounds the `1.0` off, so only its TwoSum error keeps it; at one chunk it is the plain compensated sum. It checks the sum, not its bits under the budgets: a tree cut by the budget's tasks sums these terms exactly too. `each_batch_column_sums_as_that_column_alone` checks the budgets, on terms another tree sums otherwise.
     #[test]
-    fn chunked_sum_keeps_its_terms_and_bits_under_any_threads() {
+    fn chunked_sum_keeps_its_terms() {
         let n = 2 * SPLIT_VALUES + 13;
         let mut values: Vec<f64> = (0..n).map(|i| (i % SUM2_LANES != 0) as u8 as f64).collect();
         for quad in (0..n / SUM_CHUNK / 2).step_by(4) {
@@ -425,19 +425,7 @@ mod tests {
             }
         }
         let exact = (n - n.div_ceil(SUM2_LANES)) as f64 + (n / SUM_CHUNK / 2).div_ceil(4) as f64;
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
-            .build()
-            .unwrap();
-        let three = Threads::Count(std::num::NonZeroUsize::new(3).unwrap());
-        let sums: Vec<f64> = [Threads::ONE, three, Threads::All]
-            .map(|threads| pool.install(|| chunked_sum(&values, |_, x| x, threads)))
-            .into();
-        assert!(
-            sums.iter().all(|sum| sum.to_bits() == sums[0].to_bits()),
-            "{sums:?}"
-        );
-        assert_eq!(sums[0], exact);
+        assert_eq!(chunked_sum(&values, |_, x| x, Threads::ONE), exact);
         let short = &values[..SUM_CHUNK];
         assert_eq!(
             chunked_sum(short, |_, x| x, Threads::All).to_bits(),
