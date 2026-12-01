@@ -2,7 +2,7 @@ use approx_chol::input::{BipartiteFactorWidth2, FactorWidth1};
 use rand::rngs::SmallRng;
 use rand::RngExt;
 
-const OBSERVATIONS_PER_WORKER: usize = 5;
+pub const OBSERVATIONS_PER_WORKER: usize = 5;
 
 /// A worker-firm panel as `within` passes it: each worker observed at firms drawn uniformly.
 pub struct Panel {
@@ -32,7 +32,10 @@ impl Panel {
     }
 
     /// The firm column scaled by a covariate of magnitude in `[0.25, 2)` and either sign: a frustrated Gram.
-    #[allow(dead_code, reason = "only the frustrated benches draw slopes")]
+    #[allow(
+        dead_code,
+        reason = "only the frustrated and complement benches draw slopes"
+    )]
     pub fn with_slope(workers: usize, firms: usize, rng: &mut SmallRng) -> Self {
         let mut panel = Self::new(workers, firms, rng);
         let slope = |_| match rng.random_range(0.25..2.0) {

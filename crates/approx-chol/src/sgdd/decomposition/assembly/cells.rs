@@ -1,10 +1,11 @@
 //! `A`'s cells summed from `V`'s columns, row by row in column order.
 
+use inflight::parallel::Pieces;
 use num_traits::PrimInt;
 
 use crate::input::{Column, FactorWidth2};
 use crate::storage::Rows;
-use crate::{in_range, narrow, widen, BuildError, Index, Real};
+use crate::{in_range, narrow, widen, BuildError, Index, Real, Threads};
 
 /// `A`'s strict upper triangle; `pair` sees each nonzero cell's ends.
 pub(super) fn upper<T: Real, J: PrimInt, I: Index>(
@@ -16,12 +17,19 @@ pub(super) fn upper<T: Real, J: PrimInt, I: Index>(
 }
 
 /// The biadjacency `C` from the left part's rows, summed as [`Accumulator::of`] picks.
-pub(super) fn cross<T: Real, J: PrimInt, I: Index>(
+pub(super) fn cross<T: Real, J: PrimInt + Sync, I: Index>(
     v: FactorWidth2<'_, T, J>,
     n_left: usize,
+    threads: Threads,
 ) -> Result<Rows<T, I>, BuildError> {
-    Accumulator::of::<T, I>(n_left, v.n() - n_left, v.n_columns()).cross(v, n_left)
+    Accumulator::of::<T, I>(n_left, v.n() - n_left, v.n_columns()).cross(v, n_left, threads)
 }
+
+/// The fewest columns of `V` a piece of rows takes: below it the rows stay on the calling thread. `benches/complement.rs` on four threads, 4M–40M round-robin, uniform and slope panels: 2¹⁴ and 2¹⁸ were not told apart from it, one round each under load 4–18 (cells within ±30%, none ahead across shapes); not swept on more threads.
+const PIECE_MIN_COLUMNS: usize = 1 << 16;
+
+/// Pieces per task, so a long row in one piece doesn't hold up the rest. In the same sweep, with the merge's runs per task alike, 1, 2 and 8 were not told apart from it either.
+const PIECES_PER_TASK: usize = 4;
 
 /// within's cap on the dense table, about 40 MB.
 const DENSE_TABLE_MAX_CELLS: usize = 5_000_000;
@@ -68,16 +76,17 @@ impl Accumulator {
             .saturating_add(n_right.saturating_mul(per_right))
     }
 
-    fn cross<T: Real, J: PrimInt, I: Index>(
+    fn cross<T: Real, J: PrimInt + Sync, I: Index>(
         self,
         v: FactorWidth2<'_, T, J>,
         n_left: usize,
+        threads: Threads,
     ) -> Result<Rows<T, I>, BuildError> {
         // `?` per arm: returning the arms' results directly reshuffled the whole build's inlining.
         let a = match self {
             Self::Table => dense_cross(v, n_left)?,
             // Panels come sorted by their left side; reading them in place skips the buckets (−11–33% on within's 1M AKMs).
-            Self::Buckets if v.left_ends_ascend() => left_ascending(v, n_left)?,
+            Self::Buckets if v.left_ends_ascend() => left_ascending(v, n_left, threads)?,
             Self::Buckets => {
                 let counts = counts::<T, J, I>(v, n_left);
                 sum_cells::<T, J, I>(v, &counts, n_left, |_, _| {})?
@@ -204,47 +213,132 @@ fn sum_cells<T: Real, J: PrimInt, I: Index>(
     Ok(Rows::new(ptrs, columns, values, n_cols))
 }
 
-/// `C`'s rows read in place, `V`'s left ends ascending: each row's columns are a run, summed in column order as the buckets would hold them.
-fn left_ascending<T: Real, J: PrimInt, I: Index>(
+/// `C`'s rows read in place, `V`'s left ends ascending: each row's columns are a run, summed in column order as the buckets would hold them. Whole rows go a piece a task, each piece written from its first column's slot, then closed up in order, so the rows match one pass's under any budget.
+fn left_ascending<T: Real, J: PrimInt + Sync, I: Index>(
     v: FactorWidth2<'_, T, J>,
     n_left: usize,
+    threads: Threads,
 ) -> Result<Rows<T, I>, BuildError> {
-    let n_cols = v.n() - n_left;
-    let mut row = OpenRow::new(n_cols);
-    let mut ptrs = Vec::with_capacity(n_left + 1);
-    ptrs.push(0);
-    let mut columns = Vec::with_capacity(v.n_columns());
-    let mut values = Vec::with_capacity(v.n_columns());
+    in_pieces(
+        v,
+        n_left,
+        &row_pieces(&v, n_left, PIECE_MIN_COLUMNS, threads),
+        threads,
+    )
+}
+
+/// [`left_ascending`]'s rows, piece `p` reading columns `starts[p]..starts[p + 1]` and closing rows `firsts[p]..firsts[p + 1]`.
+fn in_pieces<T: Real, J: PrimInt + Sync, I: Index>(
+    v: FactorWidth2<'_, T, J>,
+    n_left: usize,
+    (starts, firsts): &(Vec<usize>, Vec<usize>),
+    threads: Threads,
+) -> Result<Rows<T, I>, BuildError> {
+    // A row never sums more cells than it has columns, so each piece fits its own columns' slots.
+    let mut columns = vec![I::zero(); v.n_columns()];
+    let mut values = vec![T::zero(); v.n_columns()];
+    // Each row's count first, then its end.
+    let mut ptrs = vec![0; n_left + 1];
+    let mut done = vec![Ok(()); starts.len() - 1];
+    let input = (
+        Pieces::new(&mut columns[..], starts),
+        Pieces::new(&mut values[..], starts),
+        Pieces::new(&mut ptrs[1..], firsts),
+        &mut done[..],
+    );
+    threads.for_each_item(input, |p, (columns, values, counts, done)| {
+        let v = v.part(starts[p]..starts[p + 1]);
+        *done = sum_rows(v, firsts[p], n_left, columns, values, counts);
+    });
+    // The first row out of range in row order stands, as one pass meets it.
+    done.into_iter().collect::<Result<(), _>>()?;
+    let mut end = 0;
+    for (p, &from) in starts[..starts.len() - 1].iter().enumerate() {
+        let len: usize = ptrs[firsts[p] + 1..=firsts[p + 1]].iter().sum();
+        // The first piece already sits where it starts.
+        if from != end {
+            columns.copy_within(from..from + len, end);
+            values.copy_within(from..from + len, end);
+        }
+        end += len;
+    }
+    for i in 0..n_left {
+        ptrs[i + 1] += ptrs[i];
+    }
+    columns.truncate(end);
+    columns.shrink_to_fit();
+    values.truncate(end);
+    values.shrink_to_fit();
+    Ok(Rows::new(ptrs, columns, values, v.n() - n_left))
+}
+
+/// `V`'s columns cut into pieces of whole rows, [`PIECES_PER_TASK`] a task but at least `min_columns` each: each piece's first column, then the first row it closes, each list ending past the last. One piece where one task takes them all.
+fn row_pieces<T: Real, J: PrimInt>(
+    v: &FactorWidth2<'_, T, J>,
+    n_left: usize,
+    min_columns: usize,
+    threads: Threads,
+) -> (Vec<usize>, Vec<usize>) {
+    let n = v.n_columns();
+    let per = min_columns.max(n / (PIECES_PER_TASK * threads.tasks()));
+    let (mut starts, mut firsts) = (vec![0], vec![0]);
+    if threads.per_task(n, per).is_some() {
+        let mut k = per;
+        while k < n {
+            // A row's columns never part: the cut moves on to the next row's first.
+            while k < n && v.left_end(k) == v.left_end(k - 1) {
+                k += 1;
+            }
+            if k < n {
+                starts.push(k);
+                firsts.push(v.left_end(k));
+            }
+            k += per;
+        }
+    }
+    starts.push(n);
+    firsts.push(n_left);
+    (starts, firsts)
+}
+
+/// Rows from `first_row` on, one per count, summed from `v`'s columns in column order: their cells to `columns` and `values` from the front, each row's count to `counts`; the first row out of range.
+fn sum_rows<T: Real, J: PrimInt, I: Index>(
+    v: FactorWidth2<'_, T, J>,
+    first_row: usize,
+    n_left: usize,
+    columns: &mut [I],
+    values: &mut [T],
+    counts: &mut [usize],
+) -> Result<(), BuildError> {
+    let mut row = OpenRow::new(v.n() - n_left);
+    let (n_rows, mut open, mut out) = (counts.len(), 0, 0);
     let mut done = Ok(());
-    let mut close = |row: &mut OpenRow<I>, ptrs: &mut Vec<usize>| {
+    let mut close = |row: &mut OpenRow<I>, open: &mut usize| {
         // The first failed drain stands: a later row would overwrite it.
         if done.is_ok() {
-            let i = ptrs.len() - 1;
+            let (i, before) = (first_row + *open, out);
             done = row.drain(|j, cell| {
-                columns.push(j);
-                values.push(admit::<T>(i, cell)?);
+                (columns[out], values[out]) = (j, admit::<T>(i, cell)?);
+                out += 1;
                 Ok(())
             });
+            counts[*open] = out - before;
         }
-        ptrs.push(columns.len());
+        *open += 1;
     };
     v.for_each_column::<I>(
         #[inline(always)]
         |column: Column<T, I>| {
-            while ptrs.len() <= column.a.index() {
-                close(&mut row, &mut ptrs);
+            while first_row + open < column.a.index() {
+                close(&mut row, &mut open);
             }
             row.add(column.b - I::from_index(n_left), column.cell());
         },
     );
-    while ptrs.len() <= n_left {
-        close(&mut row, &mut ptrs);
+    while open < n_rows {
+        close(&mut row, &mut open);
     }
-    done?;
-    drop(row);
-    columns.shrink_to_fit();
-    values.shrink_to_fit();
-    Ok(Rows::new(ptrs, columns, values, n_cols))
+    done
 }
 
 /// One row's cells summed in column order, each column's first cell marking it touched.
@@ -311,7 +405,7 @@ mod tests {
     /// Rows (or error) from the table and the buckets.
     fn table_and_buckets<T: Real>(v: FactorWidth2<'_, T, u32>, n_left: usize) -> [Summed; 2] {
         [Accumulator::Table, Accumulator::Buckets].map(|accumulator| {
-            let rows = accumulator.cross::<T, u32, u32>(v, n_left);
+            let rows = accumulator.cross::<T, u32, u32>(v, n_left, Threads::ONE);
             rows.map(|rows| format!("{rows:?}"))
         })
     }
@@ -440,8 +534,68 @@ mod tests {
         )
         .unwrap();
         let rows = Accumulator::Table
-            .cross::<f64, u32, u32>(gram.lower(), 4)
+            .cross::<f64, u32, u32>(gram.lower(), 4, Threads::ONE)
             .unwrap();
         assert!(rows.holds_no_slack());
+    }
+
+    /// `C`'s rows read in place in pieces of `per` columns, or in one pass.
+    fn in_place<T: Real>(v: FactorWidth2<'_, T, u32>, n_left: usize, per: Option<usize>) -> Summed {
+        let rows = match per {
+            Some(per) => in_pieces(
+                v,
+                n_left,
+                &row_pieces(&v, n_left, per, Threads::All),
+                Threads::All,
+            ),
+            None => left_ascending::<T, u32, u32>(v, n_left, Threads::ONE),
+        };
+        rows.map(|rows| format!("{rows:?}"))
+    }
+
+    /// Cut inside long rows and beside rows with no column, valid or overflowing `f32` in a later piece: the rows, or the first row out of range, match one pass's.
+    #[test]
+    fn rows_read_in_pieces_sum_as_one_pass() {
+        let left = [0, 0, 0, 1, 1, 3, 3, 3, 3, 4, 7, 7, 8, 8, 8];
+        let right = [2, 0, 2, 1, 1, 0, 3, 3, 0, 4, 1, 2, 4, 0, 4];
+        let x = [
+            1.0, 2.0, -1.0, 1.0, 0.5, 1.25, 2.0, 2.0, 1.0, 3.0, 1.0, 0.75, 1.0, 2.5, 1.0,
+        ];
+        let mut y = [
+            1.0, 0.25, 1.0, 1.5, -1.5, 1.0, 0.75, -0.75, -1.0, 1.0, -0.5, 2.0, 1.0, -1.0, 0.25,
+        ];
+        let n_left = 10;
+        inflight::parallel::testing::in_pool(4, || {
+            let gram = BipartiteFactorWidth2::new(
+                FactorWidth1::valued(n_left, &left, &x).unwrap(),
+                FactorWidth1::valued(5, &right, &y).unwrap(),
+            )
+            .unwrap()
+            .lower();
+            for per in 1..=4 {
+                assert!(row_pieces(&gram, n_left, per, Threads::All).0.len() > 2);
+                assert_eq!(
+                    in_place(gram, n_left, Some(per)),
+                    in_place(gram, n_left, None)
+                );
+            }
+        });
+        // Row 7's first cell overflows `f32`, past rows 0–4's pieces, and row 8's after it.
+        let mut x32 = x.map(|x| x as f32);
+        (x32[10], y[10], x32[12], y[12]) = (1e30, 1e10, 1e30, 1e10);
+        let y32 = y.map(|y| y as f32);
+        inflight::parallel::testing::in_pool(4, || {
+            let gram = BipartiteFactorWidth2::new(
+                FactorWidth1::valued(n_left, &left, &x32).unwrap(),
+                FactorWidth1::valued(5, &right, &y32).unwrap(),
+            )
+            .unwrap()
+            .lower();
+            for per in 1..=4 {
+                let pieces = in_place(gram, n_left, Some(per));
+                assert_eq!(pieces, Err(BuildError::OutOfRange { vertex: 7 }));
+                assert_eq!(pieces, in_place(gram, n_left, None));
+            }
+        });
     }
 }

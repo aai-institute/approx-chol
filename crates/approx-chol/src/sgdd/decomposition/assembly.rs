@@ -15,16 +15,17 @@ use crate::sgdd::forest::Forest;
 use crate::sgdd::scaling::ScaleVector;
 use crate::sgdd::within_band;
 use crate::storage::{OffDiagonal, Rows, UpperAdjacency};
-use crate::{narrow, widen, BuildError, Index, Real};
+use crate::{narrow, widen, BuildError, Index, Real, Threads};
 
 /// How a shape's summed cells are stored, and its components found from them.
 pub(in crate::sgdd) trait AdjacencyLayout {
     type Adjacency<T: Real, I: Index>: PrincipalBlocks<T, I, Block = OffDiagonal<T, I>> + Sync;
 
-    /// The summed cells and their components.
-    fn sum<T: Real, J: PrimInt, I: Index>(
+    /// The summed cells and their components, the same under any `threads`.
+    fn sum<T: Real, J: PrimInt + Sync, I: Index>(
         self,
         v: FactorWidth2<'_, T, J>,
+        threads: Threads,
     ) -> Result<Partitioned<Self::Adjacency<T, I>, I>, BuildError>;
 
     /// Each vertex's `Σ_j |a_ij|`, read from the summed cells as every `Σ_j |a_ij|` is.
@@ -80,9 +81,10 @@ impl AdjacencyLayout for StrictUpperTriangle {
 
     // Out of line, the Laplacian entry measured 3–4% slower: the same work, laid out worse.
     #[inline(always)]
-    fn sum<T: Real, J: PrimInt, I: Index>(
+    fn sum<T: Real, J: PrimInt + Sync, I: Index>(
         self,
         v: FactorWidth2<'_, T, J>,
+        _: Threads,
     ) -> Result<Partitioned<UpperAdjacency<T, I>, I>, BuildError> {
         let mut sets = Forest::<I, ()>::new(v.n());
         let rows = cells::upper::<T, J, I>(v, |i, j| sets.union(i, j))?;
@@ -100,11 +102,12 @@ impl AdjacencyLayout for StrictUpperTriangle {
 impl AdjacencyLayout for Biadjacency {
     type Adjacency<T: Real, I: Index> = Oriented<T, I>;
 
-    fn sum<T: Real, J: PrimInt, I: Index>(
+    fn sum<T: Real, J: PrimInt + Sync, I: Index>(
         self,
         v: FactorWidth2<'_, T, J>,
+        threads: Threads,
     ) -> Result<Partitioned<Oriented<T, I>, I>, BuildError> {
-        let c = cells::cross(v, self.n_left)?;
+        let c = cells::cross(v, self.n_left, threads)?;
         let partition = Partition::of_bipartite(&c);
         let onto = self.onto;
         let a = Oriented { c, onto };
@@ -136,11 +139,18 @@ type IncidenceCells<'a, T, I, S> =
 type ValueCells<T, I, S> = Partitioned<Assembled<T, <S as AdjacencyLayout>::Adjacency<T, I>>, I>;
 
 /// Each pivot `Σ_j |c_ij| + σ_i`, screened in the assembly's own sums; `A`'s diagonal never stored.
-pub(in crate::sgdd) fn assemble_incidence<'a, T: Real, J: PrimInt, I: Index, S: AdjacencyLayout>(
+pub(in crate::sgdd) fn assemble_incidence<
+    'a,
+    T: Real,
+    J: PrimInt + Sync,
+    I: Index,
+    S: AdjacencyLayout,
+>(
     cells: S,
     v: FactorWidth2<'a, T, J>,
+    threads: Threads,
 ) -> Result<IncidenceCells<'a, T, I, S>, BuildError> {
-    let Partitioned { a, partition } = cells.sum(v)?;
+    let Partitioned { a, partition } = cells.sum(v, threads)?;
     let abs = S::abs_sums(&a);
     let surplus = v.surplus();
     let s = |i: usize| surplus.map_or(0.0, |s| widen(s[i]));
@@ -188,12 +198,13 @@ fn rounded<'a, T: Real, I: Index>(
 }
 
 /// `A`'s diagonal from `V`, then its cells and their components.
-pub(in crate::sgdd) fn assemble_values<T: Real, J: PrimInt, I: Index, S: AdjacencyLayout>(
+pub(in crate::sgdd) fn assemble_values<T: Real, J: PrimInt + Sync, I: Index, S: AdjacencyLayout>(
     cells: S,
     v: FactorWidth2<'_, T, J>,
+    threads: Threads,
 ) -> Result<ValueCells<T, I, S>, BuildError> {
     let diagonal = v.diagonal::<I>();
-    assembled(cells.sum::<T, J, I>(v)?, diagonal)
+    assembled(cells.sum::<T, J, I>(v, threads)?, diagonal)
 }
 
 /// The diagonal is each sum as `T` stores it; a nonzero one cast to zero underflowed, so it is out of range.

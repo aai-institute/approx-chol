@@ -1,0 +1,66 @@
+//! A worker–firm complement's setup by stage: `reduce` assembles `C` from the panel's sorted rows, `factor` forms the complement onto the firms, merging its sampled fill, and factors it. On a pool of four, and the round-robin panel on the calling thread too; the sweep that set the assembly's pieces and the merge's grain (2¹⁴–2¹⁸ columns and fill, 1–8 per task) ran these.
+#[path = "../tests/integration/common/bipartite.rs"]
+#[allow(dead_code, reason = "the bench builds only the round-robin panel")]
+mod bipartite;
+#[path = "common/panel.rs"]
+mod panel;
+
+use std::time::Duration;
+
+use approx_chol::input::{BipartiteFactorWidth2, Side};
+use approx_chol::{Complement, Config, ScalingPolicy, Threads};
+use bipartite::Bipartite;
+use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, SamplingMode};
+use panel::{Panel, OBSERVATIONS_PER_WORKER};
+use rand::rngs::SmallRng;
+use rand::SeedableRng;
+
+/// Observations per person in the round-robin panel, as within's difficult panels draw them.
+const PER_PERSON: usize = 3;
+
+/// Workers per firm, each shape's ratio.
+const WORKERS_PER_FIRM: usize = 10;
+
+fn bench_complement(c: &mut Criterion) {
+    let mut group = c.benchmark_group("complement");
+    group.sample_size(10);
+    group.sampling_mode(SamplingMode::Flat);
+    group.warm_up_time(Duration::from_secs(1));
+    let pool = (rayon::ThreadPoolBuilder::new().num_threads(4).build()).expect("a pool");
+    let (policy, config) = (ScalingPolicy::default(), Config::default());
+    let one = Threads::ONE;
+    let mut stages = |shape: &str, size: &str, gram: BipartiteFactorWidth2<'_, f64>, threads| {
+        let reduce =
+            || Complement::reduce_onto(gram, Side::Right, policy, threads).expect("reduces");
+        let budget = if threads == one { "t1" } else { "t4" };
+        let id = |stage| BenchmarkId::new(format!("{shape}/{budget}/{stage}"), size);
+        group.bench_function(id("reduce"), |b| b.iter(|| pool.install(reduce)));
+        group.bench_function(id("factor"), |b| {
+            let factor =
+                |complement: Complement| pool.install(|| complement.factor(config, threads));
+            b.iter_batched(|| pool.install(reduce), factor, BatchSize::PerIteration);
+        });
+    };
+    for (observations, size) in [
+        (1 << 20, "1M"),
+        (1 << 22, "4M"),
+        (1 << 24, "16M"),
+        (40 << 20, "40M"),
+    ] {
+        let people = observations / PER_PERSON;
+        let round_robin = Bipartite::round_robin(people, people / WORKERS_PER_FIRM, PER_PERSON);
+        for threads in [Threads::All, one] {
+            stages("round_robin", size, round_robin.view(), threads);
+        }
+        let workers = observations / OBSERVATIONS_PER_WORKER;
+        let mut rng = SmallRng::seed_from_u64(0x539);
+        let uniform = Panel::new(workers, workers / WORKERS_PER_FIRM, &mut rng);
+        stages("uniform", size, uniform.gram(), Threads::All);
+        let slope = Panel::with_slope(workers, workers / WORKERS_PER_FIRM, &mut rng);
+        stages("slope", size, slope.gram(), Threads::All);
+    }
+    group.finish();
+}
+
+criterion_group!(benches, bench_complement);
+criterion_main!(benches);
