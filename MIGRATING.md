@@ -1,5 +1,32 @@
 # Migrating
 
+## From 0.8 to 0.9
+
+Each 0.8 item that changed and what takes its place; [CHANGELOG.md](CHANGELOG.md) states the behavior.
+
+### Threads
+
+- `approx_chol::Threads` is inflight 0.5's `parallel::Threads`, re-exported at the same path. `Threads::All` and `Threads::Count(n)` are spelled as before, and `Threads::ONE` is `Count(1)`. A crate that also depends on inflight passes its `Threads` straight through when it takes inflight 0.5; with another inflight version the two types differ.
+- `Threads::from(par)` and `par.into()` for a faer `Par`: none. Write the budget out: `Threads::Count(NonZeroUsize::new(par.degree()).unwrap_or(NonZeroUsize::MIN))`, as 0.8 converted it. faer's `LinOp` and `Precond` methods still take a `Par`.
+
+```rust
+// 0.8
+let factor = sgdd.factor(config, par.into());
+```
+
+```rust
+// 0.9
+use std::num::NonZeroUsize;
+
+let threads = Threads::Count(NonZeroUsize::new(par.degree()).unwrap_or(NonZeroUsize::MIN));
+let factor = sgdd.factor(config, threads);
+```
+
+### Persistence
+
+- A persisted factor is format `0x4143_0010`. A factor saved by 0.8 (`0x4143_000F`) does not load: postcard rejects it at its version, and `Header::expect::<T>()` names both versions in its `HeaderMismatch`. Build the factor again from its input.
+- In Python, unpickling a 0.8 `ApproxInverse` raises `ValueError` naming both versions; pickle it again from a factor built by 0.9.
+
 ## From 0.7 to 0.8
 
 Each 0.7.0 item removed or renamed and what takes its place; [CHANGELOG.md](CHANGELOG.md) states the behavior. No 0.7.0 factor loads, and factors change bits where a row's residue is rounding, so a stored factor or a recorded solution is built again from its input.

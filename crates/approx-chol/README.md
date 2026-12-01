@@ -19,7 +19,7 @@ Or with Cargo:
 cargo add approx-chol
 ```
 
-Upgrading from 0.7: [MIGRATING.md](https://github.com/aai-institute/approx-chol/blob/main/MIGRATING.md).
+Upgrading from 0.8 or 0.7: [MIGRATING.md](https://github.com/aai-institute/approx-chol/blob/main/MIGRATING.md).
 
 ## Example
 

@@ -7,21 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-01
+
+Breaking: `Threads` is inflight's, and factors saved by 0.8 no longer load. Upgrading: [MIGRATING.md](MIGRATING.md).
+
 ### Added
 
-- `Complement::form` forms each block's complement and frees the block's coupling to its eliminated side and the sampled fill; `FormedComplement::factor` factors them, bit for bit as `Complement::factor` does in one call. A caller can form one complement while it factors another, without holding both inputs.
+- `Complement::form` and `FormedComplement::factor` split `Complement::factor` in two, so a caller can form one complement while factoring another. ([#540])
 
 ### Changed
 
-- **BREAKING:** `Threads` is inflight 0.4's `parallel::Threads`, re-exported: the same budget type schwarz-precond and within take, so a breaking inflight release is a breaking approx-chol release. A budget's splits, the fixed-tree sums and the stack regions of a spread solve come from inflight's `parallel`, with bit-identical results.
-- **BREAKING:** `Threads` no longer converts from faer's `Par`; faer's operator methods still take a `Par`.
-- A complement's setup runs on the budget's threads where it ran serially: a bipartite reduction is assembled in pieces of whole rows, and the sampled fill merges on a counting sort and runs of rows, with bit-identical results. within's setup at 160M observations takes 0.80× the time (approx, 4 threads).
-- The crate's code holds no `unsafe`: a factor's blocks keep their vertices in inflight's `Partition`, checked disjoint once when built or loaded, and a spread solve writes each block through the claim inflight hands out once.
-- **BREAKING:** a persisted factor is format `0x4143_0010`: the coupled blocks' sets follow the listed vertices as one list, ahead of the blocks, where each block led with its own. A factor saved by 0.8 is rejected by its version.
+- **BREAKING:** `Threads` is inflight 0.5's `parallel::Threads`, re-exported, and no longer converts from faer's `Par`. ([#535])
+- **BREAKING:** persisted factors are format `0x4143_0010`. ([#535])
+- A complement's setup runs in parallel where it ran serially, with bit-identical results: within's setup at 160M observations takes 0.80× the time (4 threads). ([#538], [#539])
+- The crate holds no `unsafe`. ([#535])
 
 ### Fixed
 
-- A loop's task size is computed in `u128`: past `2^(64 − bits)` rows of work its `u64` shift lost high bits and the tasks came out too small. Only scheduling changes, never a result.
+- A loop's task size no longer overflows past `2^(64 − bits)` rows; only scheduling changed. ([#535])
 
 ## [0.8.3] - 2026-11-30
 
@@ -340,7 +343,8 @@ for graph Laplacians in Rust with Python bindings.
 - Multi-platform CI with coverage reporting
 - Dual MIT license for Rust crate and Python package
 
-[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/aai-institute/approx-chol/releases/tag/v0.9.0
 [0.8.3]: https://github.com/aai-institute/approx-chol/releases/tag/v0.8.3
 [0.8.2]: https://github.com/aai-institute/approx-chol/releases/tag/v0.8.2
 [0.8.1]: https://github.com/aai-institute/approx-chol/releases/tag/v0.8.1
@@ -444,3 +448,7 @@ for graph Laplacians in Rust with Python bindings.
 [#529]: https://github.com/aai-institute/approx-chol/issues/529
 [#530]: https://github.com/aai-institute/approx-chol/issues/530
 [#532]: https://github.com/aai-institute/approx-chol/issues/532
+[#535]: https://github.com/aai-institute/approx-chol/issues/535
+[#538]: https://github.com/aai-institute/approx-chol/issues/538
+[#539]: https://github.com/aai-institute/approx-chol/issues/539
+[#540]: https://github.com/aai-institute/approx-chol/issues/540
