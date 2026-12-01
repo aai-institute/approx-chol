@@ -195,21 +195,21 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             self.patience = self.patience.saturating_mul(2);
         }
         let (y, bracket) = self.best;
-        let scaling = if bracket.certifies(tolerance) {
+        let outcome = if bracket.certifies(tolerance) {
             ScalingOutcome::Certified
         } else if self.refuted || bracket.refutes(ceiling) {
             ScalingOutcome::Refuted
         } else {
             ScalingOutcome::Unsettled
         };
-        let vector = Scaling::PerronVector {
+        let scaling = Scaling::PerronVector {
             band,
             violation: bracket.violation(),
-            scaling,
+            outcome,
             iterations: self.iterations,
             settled: bracket.settled(tolerance, band),
         };
-        (y, vector)
+        (y, scaling)
     }
 
     /// CG on `(αI − N) y = b`; each probed iterate, and a vanishing curvature's or refuting Rayleigh quotient's direction, replaces `best` when it ranks above it. Whether one did.

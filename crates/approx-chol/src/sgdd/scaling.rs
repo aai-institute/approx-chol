@@ -132,7 +132,7 @@ pub(super) enum Scaling {
         band: f64,
         /// How far the best `y` leaves `M` short of dominance.
         violation: f64,
-        scaling: ScalingOutcome,
+        outcome: ScalingOutcome,
         iterations: usize,
         /// Settled `y` proves the float decision; else a singular block may have been grounded.
         settled: bool,
@@ -174,56 +174,65 @@ impl Scaling {
 
     /// The clamp of a component whose worst `deficit` is past its band, `None` at `0`.
     fn clamp(self, deficit: f64) -> Option<Clamp> {
-        let (violation, scaling) = match self {
+        let (violation, outcome) = match self {
             Self::Identity | Self::NullVector => (0.0, ScalingOutcome::Certified),
             Self::PerronVector {
-                violation, scaling, ..
-            } => (violation, scaling),
+                violation, outcome, ..
+            } => (violation, outcome),
         };
         (deficit > 0.0).then(|| Clamp {
             violation: violation.max(deficit),
-            scaling,
+            scaling: outcome,
         })
     }
 }
 
-/// What the reduction reports of a component: the vector its scales came from, whether a Perron vector settled, and its clamp. Its block keeps it until factoring, which keeps the grounding's proof and the clamp.
+/// What the reduction reports of a component: the vector its scales came from, whether a Perron vector settled, and its clamp. Its block keeps it until factoring; the factor keeps the grounding's proof and the clamp, the fields its persisted format has.
 #[derive(Clone, Debug)]
 pub(crate) struct Report {
-    vector: ScaleVector,
-    /// Read only for a Perron vector.
-    settled: bool,
+    vector: Stored,
     /// Boxed, as most components have none.
     clamp: Option<Box<Clamp>>,
+}
+
+/// A [`ScaleVector`] as a block keeps it, a Perron vector's `settled` beside its iterations, in the tag's padding.
+#[derive(Clone, Copy, Debug)]
+enum Stored {
+    Identity,
+    NullVector,
+    PerronVector { iterations: usize, settled: bool },
 }
 
 impl Report {
     /// `scaling`'s report, clamped where its worst `deficit` is past its band.
     pub(super) fn new(scaling: Scaling, deficit: f64) -> Self {
-        let (vector, settled) = match scaling {
-            Scaling::Identity => (ScaleVector::Identity, true),
-            Scaling::NullVector => (ScaleVector::NullVector, true),
+        let vector = match scaling {
+            Scaling::Identity => Stored::Identity,
+            Scaling::NullVector => Stored::NullVector,
             Scaling::PerronVector {
                 iterations,
                 settled,
                 ..
-            } => (ScaleVector::PerronVector { iterations }, settled),
+            } => Stored::PerronVector {
+                iterations,
+                settled,
+            },
         };
         let clamp = scaling.clamp(deficit).map(Box::new);
-        Self {
-            vector,
-            settled,
-            clamp,
-        }
+        Self { vector, clamp }
     }
 
     pub(crate) fn vector(&self) -> ScaleVector {
-        self.vector
+        match self.vector {
+            Stored::Identity => ScaleVector::Identity,
+            Stored::NullVector => ScaleVector::NullVector,
+            Stored::PerronVector { iterations, .. } => ScaleVector::PerronVector { iterations },
+        }
     }
 
     /// Whether the float decision rests on a Perron vector that did not settle.
     pub(crate) fn grounding_unproven(&self) -> bool {
-        matches!(self.vector, ScaleVector::PerronVector { .. }) && !self.settled
+        matches!(self.vector, Stored::PerronVector { settled, .. } if !settled)
     }
 
     pub(crate) fn clamp(&self) -> Option<&Clamp> {

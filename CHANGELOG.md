@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `ReducedComponent::scale_vector` names the vector a component's scales came from, a `ScaleVector`: none, a certified null vector, or a Perron vector with the iterations it took; `ReducedComponent::grounding_unproven` reads, before factoring, what `Component::grounding_unproven` will.
+- `ReducedComponent::scale_vector` names the vector a component's scales came from, a `ScaleVector`: none, a certified null vector, or a Perron vector with the iterations it took, the count 0.7's `ScalingReport::iterations` gave and 0.8 dropped; `ReducedComponent::grounding_unproven` reads, before factoring, what `Component::grounding_unproven` will.
 
 ### Changed
 

@@ -305,7 +305,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
                         .as_deref()
                         .is_some_and(unheld));
         let replay = replays.then(|| surplus.rounding(&self)).flatten();
-        let report = replay.as_ref().map_or(self.clamped, |r| r.clamp);
+        let clamped = replay.as_ref().map_or(self.clamped, |r| r.clamp);
         let grounds = match (certificate, &replay) {
             (true, _) => None,
             (false, Some(replay)) => {
@@ -317,7 +317,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         self.degrees.take();
         let vector = self.vector;
         if certificate || (in_band && residues_float && (grounds.is_none() || certified())) {
-            return Ok((self.m).block(Balance::Balanced, Grounding::ungrounded(), vector, report));
+            return Ok((self.m).block(Balance::Balanced, Grounding::ungrounded(), vector, clamped));
         }
         let grounding = surplus.grounds(&self);
         if !grounding.is_grounded() {
@@ -331,7 +331,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         let grounding = grounding
             .kept(grounds.as_deref())
             .map_err(|i| out_of_range(self.m.vertices(), i))?;
-        Ok((self.m).block(Balance::Balanced, grounding, vector, report))
+        Ok((self.m).block(Balance::Balanced, grounding, vector, clamped))
     }
 
     /// Each row whose residue grounds it past any band: outweighing its coupling, or stated and positive.
