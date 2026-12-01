@@ -12,7 +12,7 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use approx_chol::input::Input;
-use approx_chol::{Config, ScalingPolicy, Sgdd, Threads};
+use approx_chol::{Config, ScaleVector, ScalingPolicy, Sgdd, Threads};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, SamplingMode};
 use csr::OwnedCsr;
 use rand::rngs::SmallRng;
@@ -40,6 +40,24 @@ fn scaled_ring(n: usize, chords: usize, decades: f64, seed: u64) -> OwnedCsr {
     OwnedCsr::congruent_laplacian(&d, edges)
 }
 
+/// Once a case, untimed: how many blocks took each vector, the Perron vectors' iterations, and how many left their grounding unproven.
+fn report(case: &str, sgdd: &Sgdd) {
+    let (mut identity, mut null, mut perron, mut iterations, mut most, mut unproven) =
+        (0, 0, 0, 0, 0, 0);
+    for component in sgdd.components() {
+        unproven += usize::from(component.grounding_unproven());
+        match component.scale_vector() {
+            ScaleVector::Identity => identity += 1,
+            ScaleVector::NullVector => null += 1,
+            ScaleVector::PerronVector { iterations: k, .. } => {
+                (perron, iterations, most) = (perron + 1, iterations + k, most.max(k));
+            }
+            _ => unreachable!("a vector this bench does not count"),
+        }
+    }
+    eprintln!("{case}: identity {identity}, null vector {null}, perron {perron}: iterations {iterations} (most {most}), grounding unproven {unproven}");
+}
+
 /// #362's case: about five edges a vertex, weights over six decades; an iteration takes seconds.
 fn bench_reduce_scaled_ring(c: &mut Criterion) {
     let mut group = c.benchmark_group("sgdd_reduce");
@@ -49,9 +67,9 @@ fn bench_reduce_scaled_ring(c: &mut Criterion) {
     for (n, label) in [(100_000, "100k"), (400_000, "400k")] {
         let a = scaled_ring(n, 4, 6.0, 0x362);
         let csr = a.csr();
-        group.bench_with_input(BenchmarkId::new("w6", label), &csr, |b, &csr| {
-            b.iter(|| Sgdd::reduce(csr, ScalingPolicy::default(), Threads::All).expect("reduces"));
-        });
+        let reduce = || Sgdd::reduce(csr, ScalingPolicy::default(), Threads::All).expect("reduces");
+        report(&format!("sgdd_reduce/w6/{label}"), &reduce());
+        group.bench_function(BenchmarkId::new("w6", label), |b| b.iter(reduce));
     }
     group.finish();
 }
@@ -70,6 +88,10 @@ fn bench_reduce_gram_blocks(c: &mut Criterion) {
             let mut stages = |input: &str, view: Input<'_, f64, u32>| {
                 let id = |stage| BenchmarkId::new(format!("gram/{name}/{input}/{stage}"), t);
                 let reduce = || Sgdd::reduce(view, ScalingPolicy::default(), threads);
+                if t == "t1" {
+                    let case = format!("sgdd_reduce/gram/{name}/{input}");
+                    report(&case, &reduce().expect("reduces"));
+                }
                 let build = || {
                     reduce()
                         .expect("reduces")
