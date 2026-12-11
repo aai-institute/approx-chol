@@ -1,0 +1,41 @@
+factor=approx-chol obs=1048576 n=20971 m=2086606 build_s=0.651 pcg_iters=11
+factor=block pick=sz alpha=5 sweeps=3 split=1 levels=107 build_s=4.459 pcg_iters=7 stored_edges=21212227 L0:n=20971,m=2086606,F=0.050,walk=0.11 L1:n=19923,m=2085571,F=0.050,walk=0.10 L2:n=18927,m=2084556,F=0.050,walk=0.11 L3:n=17981,m=2083646,F=0.050,walk=0.11 L4:n=17082,m=2082775,F=0.050,walk=0.11 L5:n=16228,m=2081913,F=0.050,walk=0.10 L6:n=15417,m=2081107,F=0.050,walk=0.10 L7:n=14647,m=2080340,F=0.050,walk=0.11 L8:n=13915,m=2079600,F=0.050,walk=0.10 L9:n=13220,m=2078942,F=0.050,walk=0.11 L10:n=12559,m=2078278,F=0.050,walk=0.10 L11:n=11932,m=2077651,F=0.050,walk=0.10 L12:n=11336,m=2077082,F=0.050,walk=0.10 L13:n=10770,m=2076539,F=0.050,walk=0.11 L14:n=10232,m=2075989,F=0.050,walk=0.10 L15:n=9721,m=2075494,F=0.050,walk=0.10 L16:n=9235,m=2074999,F=0.050,walk=0.10 L17:n=8774,m=2074549,F=0.050,walk=0.10 L18:n=8336,m=2074144,F=0.050,walk=0.11 L19:n=7920,m=2073744,F=0.050,walk=0.11 L20:n=7524,m=2073347,F=0.050,walk=0.11 L21:n=7148,m=2072971,F=0.050,walk=0.11 L22:n=6791,m=2072607,F=0.050,walk=0.10 L23:n=6452,m=2072238,F=0.050,walk=0.10 L24:n=6130,m=2071907,F=0.050,walk=0.10 L25:n=5824,m=2071583,F=0.050,walk=0.11 L26:n=5533,m=2071289,F=0.050,walk=0.10 L27:n=5257,m=2070986,F=0.050,walk=0.10 L28:n=4995,m=2070708,F=0.050,walk=0.11 L29:n=4746,m=2070403,F=0.050,walk=0.11 L30:n=4509,m=2070118,F=0.050,walk=0.11 L31:n=4284,m=2069835,F=0.050,walk=0.11 L32:n=4070,m=2069595,F=0.050,walk=0.11 L33:n=3867,m=2069366,F=0.050,walk=0.10 L34:n=3674,m=2069101,F=0.050,walk=0.10 L35:n=3491,m=2068876,F=0.050,walk=0.11 L36:n=3317,m=2068694,F=0.050,walk=0.10 L37:n=3152,m=2068501,F=0.050,walk=0.10 L38:n=2995,m=2068282,F=0.050,walk=0.10 L39:n=2846,m=2068080,F=0.050,walk=0.10 L40:n=2704,m=2067874,F=0.050,walk=0.10 L41:n=2569,m=2067662,F=0.050,walk=0.11 L42:n=2441,m=2067435,F=0.050,walk=0.11 L43:n=2319,m=2067243,F=0.050,walk=0.10 L44:n=2204,m=2067037,F=0.050,walk=0.11 L45:n=2094,m=2066827,F=0.050,walk=0.11 L46:n=1990,m=2066608,F=0.050,walk=0.11 L47:n=1891,m=2066413,F=0.050,walk=0.10 L48:n=1797,m=2066187,F=0.050,walk=0.10 L49:n=1708,m=2065985,F=0.050,walk=0.10 L50:n=1623,m=2065757,F=0.050,walk=0.10 L51:n=1542,m=2065562,F=0.050,walk=0.11 L52:n=1465,m=2065366,F=0.050,walk=0.10 L53:n=1392,m=2065122,F=0.050,walk=0.11 L54:n=1323,m=2064883,F=0.050,walk=0.11 L55:n=1257,m=2064620,F=0.049,walk=0.10 L56:n=1195,m=2064422,F=0.049,walk=0.10 L57:n=1136,m=2064184,F=0.049,walk=0.10 L58:n=1080,m=2063923,F=0.050,walk=0.11 L59:n=1026,m=2063650,F=0.050,walk=0.10 L60:n=975,m=2063385,F=0.049,walk=0.11 L61:n=927,m=2063134,F=0.050,walk=0.10 L62:n=881,m=2062840,F=0.050,walk=0.11 L63:n=837,m=2062550,F=0.049,walk=0.10 L64:n=796,m=2062253,F=0.049,walk=0.10 L65:n=757,m=2061938,F=0.049,walk=0.10 L66:n=720,m=2061634,F=0.050,walk=0.10 L67:n=684,m=2061312,F=0.050,walk=0.11 L68:n=650,m=2060948,F=0.049,walk=0.10 L69:n=618,m=2060584,F=0.049,walk=0.10 L70:n=588,m=2060207,F=0.049,walk=0.10 L71:n=559,m=2059821,F=0.048,walk=0.10 L72:n=532,m=2059378,F=0.049,walk=0.10 L73:n=506,m=2058945,F=0.049,walk=0.10 L74:n=481,m=2058482,F=0.050,walk=0.10 L75:n=457,m=2058034,F=0.048,walk=0.10 L76:n=435,m=2057602,F=0.048,walk=0.10 L77:n=414,m=2057149,F=0.048,walk=0.10 L78:n=394,m=2056684,F=0.048,walk=0.10 L79:n=375,m=2056112,F=0.048,walk=0.10 L80:n=357,m=2055554,F=0.048,walk=0.10 L81:n=340,m=2054951,F=0.050,walk=0.10 L82:n=323,m=2054316,F=0.050,walk=0.11 L83:n=307,m=2053584,F=0.049,walk=0.10 L84:n=292,m=2052919,F=0.048,walk=0.10 L85:n=278,m=2052183,F=0.047,walk=0.10 L86:n=265,m=2051424,F=0.049,walk=0.11 L87:n=252,m=2050611,F=0.048,walk=0.10 L88:n=240,m=2049747,F=0.050,walk=0.10 L89:n=228,m=2048805,F=0.048,walk=0.10 L90:n=217,m=2047962,F=0.046,walk=0.10 L91:n=207,m=2046982,F=0.048,walk=0.10 L92:n=197,m=2046014,F=0.046,walk=0.10 L93:n=188,m=2045020,F=0.048,walk=0.10 L94:n=179,m=2043911,F=0.045,walk=0.09 L95:n=171,m=2042887,F=0.047,walk=0.10 L96:n=163,m=2041676,F=0.049,walk=0.11 L97:n=155,m=2040265,F=0.045,walk=0.09 L98:n=148,m=2039061,F=0.047,walk=0.11 L99:n=141,m=2037608,F=0.050,walk=0.11 L100:n=134,m=2035896,F=0.045,walk=0.09 L101:n=128,m=2034464,F=0.047,walk=0.11 L102:n=122,m=2032776,F=0.049,walk=0.09 L103:n=116,m=2031171,F=0.043,walk=0.09 L104:n=111,m=2029486,F=0.045,walk=0.10 L105:n=106,m=2027640,F=0.047,walk=0.11 L106:n=101,m=2025569,F=0.050,walk=0.10 last=96,2023446
+factor=block pick=sz alpha=5 sweeps=3 split=1 merge=true levels=107 build_s=3.730 pcg_iters=8 stored_edges=9312860
+     L0:n=20971,m=2086606,F=0.050,walk=0.11
+     L1:n=19923,m=2080172,F=0.050,walk=0.11
+     L5:n=16228,m=2056903,F=0.050,walk=0.11
+     L10:n=12559,m=2026022,F=0.050,walk=0.11
+     L15:n=9721,m=1986057,F=0.050,walk=0.11
+     L20:n=7524,m=1928327,F=0.050,walk=0.10
+     L106:n=101,m=5034,F=0.050,walk=0.11 last=96,4545
+factor=block pick=greedy alpha=5 sweeps=3 split=1 merge=true levels=26 build_s=1.501 pcg_iters=8 stored_edges=7919308
+     L0:n=20971,m=2086606,F=0.205,walk=0.40
+     L1:n=16668,m=2064513,F=0.194,walk=0.41
+     L5:n=7212,m=1946569,F=0.184,walk=0.41
+     L10:n=2634,m=1381464,F=0.182,walk=0.42
+     L15:n=955,m=400114,F=0.184,walk=0.44
+     L20:n=346,m=59126,F=0.185,walk=0.45
+     L25:n=120,m=7137,F=0.183,walk=0.45 last=98,4752
+factor=block pick=greedy alpha=4 sweeps=3 split=1 merge=true levels=21 build_s=1.438 pcg_iters=8 stored_edges=7660928
+     L0:n=20971,m=2086606,F=0.254,walk=0.53
+     L1:n=15645,m=2059856,F=0.240,walk=0.54
+     L5:n=5394,m=1864087,F=0.229,walk=0.55
+     L10:n=1457,m=774474,F=0.231,walk=0.58
+     L15:n=383,m=72428,F=0.238,walk=0.61
+     L20:n=101,m=5049,F=0.238,walk=0.60 last=77,2925
+factor=block pick=greedy alpha=5 sweeps=1 split=1 merge=true levels=26 build_s=1.516 pcg_iters=9 stored_edges=7919308
+     L0:n=20971,m=2086606,F=0.205,walk=0.40
+     L1:n=16668,m=2064513,F=0.194,walk=0.41
+     L5:n=7212,m=1946569,F=0.184,walk=0.41
+     L10:n=2634,m=1381464,F=0.182,walk=0.42
+     L15:n=955,m=400114,F=0.184,walk=0.44
+     L20:n=346,m=59126,F=0.185,walk=0.45
+     L25:n=120,m=7137,F=0.183,walk=0.45 last=98,4752
+factor=approx-chol obs=1048576 n=20971 m=2086606 build_s=0.585 pcg_iters=11 apply_ms=8.749 total_s=0.682
+factor=block pick=greedy alpha=4 sweeps=1 split=1 merge=true levels=21 build_s=1.425 pcg_iters=10 apply_ms=37.498 total_s=1.800 stored_edges=7660928
+factor=approx-chol obs=1048576 n=20971 m=2086606 build_s=0.578 pcg_iters=11 apply_ms=8.708 total_s=0.674
+factor=block pick=greedy alpha=4 sweeps=3 split=1 merge=true levels=21 build_s=1.391 pcg_iters=8 apply_ms=52.266 total_s=1.809 stored_edges=7660928
+factor=approx-chol obs=4194304 n=83886 m=8378321 build_s=3.294 pcg_iters=11 apply_ms=73.003 total_s=4.097
+factor=block pick=greedy alpha=4 sweeps=1 split=1 merge=true levels=26 build_s=11.336 pcg_iters=10 apply_ms=208.092 total_s=13.417 stored_edges=39021176
+factor=approx-chol obs=4194304 n=83886 m=8378321 build_s=3.514 pcg_iters=11 apply_ms=73.969 total_s=4.327
+factor=block pick=greedy alpha=4 sweeps=3 split=1 merge=true levels=26 build_s=11.029 pcg_iters=8 apply_ms=259.389 total_s=13.104 stored_edges=39021176
