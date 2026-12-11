@@ -1,0 +1,10 @@
+probe547 dd left=83885 alive=83886 mean_deg=80.0 a4_p0.05=0.0504 a4_p0.1=0.1002 a4_p0.2=0.1674 a4_greedy=0.2577 a8_p0.05=0.0499 a8_p0.1=0.0750 a8_p0.2=0.0108 a8_greedy=0.1565
+probe547 dd left=41943 alive=41944 mean_deg=157.8 a4_p0.05=0.0502 a4_p0.1=0.0996 a4_p0.2=0.1823 a4_greedy=0.2445 a8_p0.05=0.0500 a8_p0.1=0.0812 a8_p0.2=0.0032 a8_greedy=0.1336
+probe547 dd left=8389 alive=8390 mean_deg=755.7 a4_p0.05=0.0483 a4_p0.1=0.1018 a4_p0.2=0.2013 a4_greedy=0.2298 a8_p0.05=0.0483 a8_p0.1=0.0930 a8_p0.2=0.0000 a8_greedy=0.1159
+probe547 dd left=1678 alive=1679 mean_deg=2160.4 a4_p0.05=0.0494 a4_p0.1=0.1030 a4_p0.2=0.2186 a4_greedy=0.2376 a8_p0.05=0.0494 a8_p0.1=0.1030 a8_p0.2=0.0000 a8_greedy=0.1149
+shape=uniform obs=4194304 threads=4 firms=83886 reduce_s=0.0377 form_s=0.0375 elim_s=1.4345 elim_us_per_vertex=17.101 pcg_iters=13 pcg_s=0.729
+probe547 dd left=335543 alive=335544 mean_deg=80.0 a4_p0.05=0.0500 a4_p0.1=0.0991 a4_p0.2=0.1692 a4_greedy=0.2576 a8_p0.05=0.0495 a8_p0.1=0.0759 a8_p0.2=0.0121 a8_greedy=0.1571
+probe547 dd left=167772 alive=167773 mean_deg=158.0 a4_p0.05=0.0500 a4_p0.1=0.0989 a4_p0.2=0.1824 a4_greedy=0.2455 a8_p0.05=0.0499 a8_p0.1=0.0821 a8_p0.2=0.0039 a8_greedy=0.1334
+probe547 dd left=33555 alive=33556 mean_deg=775.2 a4_p0.05=0.0500 a4_p0.1=0.0990 a4_p0.2=0.1965 a4_greedy=0.2313 a8_p0.05=0.0500 a8_p0.1=0.0934 a8_p0.2=0.0000 a8_greedy=0.1147
+probe547 dd left=6711 alive=6712 mean_deg=3171.5 a4_p0.05=0.0513 a4_p0.1=0.0968 a4_p0.2=0.1889 a4_greedy=0.2360 a8_p0.05=0.0513 a8_p0.1=0.0968 a8_p0.2=0.0000 a8_greedy=0.1162
+shape=uniform obs=16777216 threads=4 firms=335544 reduce_s=0.1119 form_s=0.1459 elim_s=7.8168 elim_us_per_vertex=23.296 pcg_iters=14 pcg_s=3.746

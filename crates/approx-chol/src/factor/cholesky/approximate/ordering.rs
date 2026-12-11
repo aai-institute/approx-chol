@@ -121,6 +121,11 @@ impl<I: Index> MinDegreeOrder<I> {
         }
     }
 
+    /// Probe #547: whether `v` still waits to pivot.
+    pub(super) fn queued(&self, v: usize) -> bool {
+        self.elems[v].key != REMOVED
+    }
+
     /// Probe #547: vertices it was loaded with.
     pub(super) fn n(&self) -> usize {
         self.elems.len()

@@ -201,7 +201,17 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             order,
         } = self;
         let mut landings = Landings::default();
+        let marks = [
+            pivots.saturating_sub(1),
+            pivots / 2,
+            pivots / 10,
+            pivots / 50,
+        ];
+        let dd = probe::dd_sets() && pivots > PHASED_FROM;
         for remaining in (0..pivots).rev() {
+            if dd && marks.contains(&remaining) {
+                probe::dd_stats(graph, order, sign, remaining + 1);
+            }
             let v = order.next_vertex();
             fill.clear();
             let row = graph.neighbors(v);
@@ -827,6 +837,12 @@ fn graph_n<T, I: Index, C>(_: &rounds::RoundGraph<T, I, C>, order: &MinDegreeOrd
 mod probe {
     use std::sync::OnceLock;
 
+    use super::graph::EliminationGraph;
+    use super::ordering::MinDegreeOrder;
+    use crate::factor::clique_tree::Copies;
+    use crate::factor::sign::Sign;
+    use crate::{widen, Index, Real};
+
     #[derive(Clone, Copy, Debug)]
     pub(super) struct Rounds {
         pub(super) window: usize,
@@ -871,6 +887,82 @@ mod probe {
 
     pub(super) fn fixed_parallel() -> bool {
         std::env::var("PROBE_ELIM").is_ok_and(|m| m.ends_with("-par"))
+    }
+
+    pub(super) fn dd_sets() -> bool {
+        std::env::var("PROBE_DD").is_ok()
+    }
+
+    /// Near-independent (α-DD) sets on the graph left: each member's weight into the set at most `1/α` of its weighted degree.
+    pub(super) fn dd_stats<T: Real, I: Index, C: Copies, S: Sign<T, I>>(
+        graph: &EliminationGraph<T, I, C>,
+        order: &MinDegreeOrder<I>,
+        sign: S,
+        left: usize,
+    ) {
+        let n = graph.n();
+        let alive: Vec<usize> = (0..n).filter(|&v| order.queued(v)).collect();
+        let weight = |w: T| widen(sign.magnitude(w));
+        let degree: Vec<f64> = (0..n)
+            .map(|v| graph.neighbors(v).map(|(_, _, w)| weight(w)).sum())
+            .collect();
+        let edges: usize = alive.iter().map(|&v| graph.neighbors(v).len()).sum();
+        let hash = |v: usize, salt: u64| {
+            let mut z = (v as u64 ^ salt).wrapping_add(0x9e37_79b9_7f4a_7c15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (z ^ (z >> 31)) as f64 / u64::MAX as f64
+        };
+        let mut line = format!(
+            "probe547 dd left={left} alive={} mean_deg={:.1}",
+            alive.len(),
+            edges as f64 / alive.len().max(1) as f64
+        );
+        let mut member = vec![false; n];
+        for alpha in [4.0, 8.0] {
+            // Random: sample at `p`, keep members within the bound against the sample.
+            for p in [0.05, 0.1, 0.2] {
+                for &v in &alive {
+                    member[v] = hash(v, 1) < p;
+                }
+                let kept = (alive.iter())
+                    .filter(|&&v| member[v])
+                    .filter(|&&v| {
+                        let inside: f64 = (graph.neighbors(v))
+                            .filter(|(u, _, _)| member[u.index()])
+                            .map(|(_, _, w)| weight(w))
+                            .sum();
+                        inside * alpha <= degree[v]
+                    })
+                    .count();
+                line += &format!(" a{alpha}_p{p}={:.4}", kept as f64 / alive.len() as f64);
+                member.iter_mut().for_each(|m| *m = false);
+            }
+            // Greedy, lowest degree first: admit `v` only if it and each member beside it stay within the bound.
+            let mut by: Vec<usize> = alive.clone();
+            by.sort_by(|&a, &b| degree[a].total_cmp(&degree[b]).then(a.cmp(&b)));
+            let mut into = vec![0.0f64; n];
+            let mut taken = 0usize;
+            for &v in &by {
+                if into[v] * alpha > degree[v] {
+                    continue;
+                }
+                let fits = (graph.neighbors(v))
+                    .filter(|(u, _, _)| member[u.index()])
+                    .all(|(u, _, w)| (into[u.index()] + weight(w)) * alpha <= degree[u.index()]);
+                if !fits {
+                    continue;
+                }
+                member[v] = true;
+                taken += 1;
+                for (u, _, w) in graph.neighbors(v) {
+                    into[u.index()] += weight(w);
+                }
+            }
+            line += &format!(" a{alpha}_greedy={:.4}", taken as f64 / alive.len() as f64);
+            member.iter_mut().for_each(|m| *m = false);
+        }
+        eprintln!("{line}");
     }
 
     pub(super) fn traced() -> bool {
