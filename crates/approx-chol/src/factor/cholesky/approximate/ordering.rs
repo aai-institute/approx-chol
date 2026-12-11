@@ -103,6 +103,61 @@ impl<I: Index> MinDegreeOrder<I> {
         }
     }
 
+    /// Probe #547: up to `k` queued vertices from the lowest buckets, in the order `next_vertex` would pop the first of each bucket, none past `cap`'s bucket.
+    pub(super) fn window(&mut self, k: usize, cap: u32, out: &mut Vec<usize>) {
+        out.clear();
+        while self.min_list < self.lists.len() && self.lists[self.min_list] == sentinel() {
+            self.min_list += 1;
+        }
+        let last = self.scale.bucket(cap).min(self.lists.len() - 1);
+        let mut list = self.min_list;
+        while list <= last && out.len() < k {
+            let mut v = self.lists[list];
+            while v != sentinel() && out.len() < k {
+                out.push(v.index());
+                v = self.elems[v.index()].next;
+            }
+            list += 1;
+        }
+    }
+
+    /// Probe #547: vertices it was loaded with.
+    pub(super) fn n(&self) -> usize {
+        self.elems.len()
+    }
+
+    /// Probe #547: the least key queued, or `None` when empty.
+    pub(super) fn min_key(&mut self) -> Option<u32> {
+        while self.min_list < self.lists.len() && self.lists[self.min_list] == sentinel() {
+            self.min_list += 1;
+        }
+        (self.min_list < self.lists.len())
+            .then(|| self.elems[self.lists[self.min_list].index()].key)
+    }
+
+    /// Probe #547: takes queued `v` out, as `next_vertex` takes its pop.
+    pub(super) fn remove(&mut self, v: usize) {
+        let key = self.elems[v].key;
+        debug_assert!(key != REMOVED);
+        let old = self.scale.bucket(key);
+        let QueueElem { prev, next, .. } = self.elems[v];
+        match prev == sentinel() {
+            true => self.lists[old] = next,
+            false => self.elems[prev.index()].next = next,
+        }
+        if next != sentinel() {
+            self.elems[next.index()].prev = prev;
+        }
+        self.elems[v].key = REMOVED;
+    }
+
+    /// Probe #547: re-keys queued `v` to `degree`.
+    pub(super) fn set_degree(&mut self, v: usize, degree: u64) {
+        if self.elems[v].key != REMOVED {
+            self.rekey(v, key(degree));
+        }
+    }
+
     fn rekey(&mut self, v: usize, moved: u32) {
         let key = self.elems[v].key;
         let (old, new) = (self.scale.bucket(key), self.scale.bucket(moved));

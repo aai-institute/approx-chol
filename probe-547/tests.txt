@@ -1,0 +1,28 @@
+== main
+   1 test result: ok. 74 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.27s
+   1 test result: ok. 2352 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 16.84s
+   1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.12s
+   1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+   1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+== fixed-degree-par
+   1 thread 'factor::cholesky::approximate::tests::a_switched_z_matrix_eliminates_signed_as_its_seed_does_unsigned' (41357332) panicked at crates/approx-chol/src/factor/cholesky/approximate.rs:1860:9:
+   1 thread 'factor::cholesky::approximate::tests::a_switched_bipartite_z_block_forms_and_eliminates_its_complement_signed' (41357331) panicked at crates/approx-chol/src/factor/cholesky/approximate.rs:1885:9:
+   1 thread 'factor::cholesky::approximate::tests::a_phased_block_factors_as_it_did' (41357321) panicked at crates/approx-chol/src/factor/cholesky/approximate.rs:1379:9:
+   1 test result: FAILED. 71 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.86s
+   1 test factor::cholesky::approximate::tests::a_switched_z_matrix_eliminates_signed_as_its_seed_does_unsigned ... FAILED
+   1 test factor::cholesky::approximate::tests::a_switched_bipartite_z_block_forms_and_eliminates_its_complement_signed ... FAILED
+   1 test factor::cholesky::approximate::tests::a_phased_block_factors_as_it_did ... FAILED
+== fixed-random-par
+   1 thread 'factor::cholesky::approximate::tests::a_switched_z_matrix_eliminates_signed_as_its_seed_does_unsigned' (41358190) panicked at crates/approx-chol/src/factor/cholesky/approximate.rs:1860:9:
+   1 thread 'factor::cholesky::approximate::tests::a_switched_bipartite_z_block_forms_and_eliminates_its_complement_signed' (41358188) panicked at crates/approx-chol/src/factor/cholesky/approximate.rs:1885:9:
+   1 thread 'factor::cholesky::approximate::tests::a_phased_block_factors_as_it_did' (41358187) panicked at crates/approx-chol/src/factor/cholesky/approximate.rs:1379:9:
+   1 test result: FAILED. 71 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.91s
+   1 test factor::cholesky::approximate::tests::a_switched_z_matrix_eliminates_signed_as_its_seed_does_unsigned ... FAILED
+   1 test factor::cholesky::approximate::tests::a_switched_bipartite_z_block_forms_and_eliminates_its_complement_signed ... FAILED
+   1 test factor::cholesky::approximate::tests::a_phased_block_factors_as_it_did ... FAILED
+== par
+   1 thread 'factor::cholesky::approximate::tests::a_switched_z_matrix_eliminates_signed_as_its_seed_does_unsigned' (41358904) panicked at crates/approx-chol/src/factor/cholesky/approximate.rs:1860:9:
+   1 thread 'factor::cholesky::approximate::tests::a_phased_block_factors_as_it_did' (41358902) panicked at crates/approx-chol/src/factor/cholesky/approximate.rs:1379:9:
+   1 test result: FAILED. 72 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.58s
+   1 test factor::cholesky::approximate::tests::a_switched_z_matrix_eliminates_signed_as_its_seed_does_unsigned ... FAILED
+   1 test factor::cholesky::approximate::tests::a_phased_block_factors_as_it_did ... FAILED

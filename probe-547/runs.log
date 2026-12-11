@@ -1,0 +1,9 @@
+2026-12-11T14:50:30 load=2.1 elapsed=2.075s exit=0 cmd=target/release/examples/elim_probe uniform 4194304 4
+2026-12-11T14:50:32 load=2.1 elapsed=1.984s exit=0 cmd=target/release/examples/elim_probe slope 4194304 4
+2026-12-11T14:50:34 load=2.1 elapsed=0.456s exit=0 cmd=target/release/examples/elim_probe round_robin 4194304 4
+2026-12-11T14:50:34 load=2.1 elapsed=11.174s exit=0 cmd=target/release/examples/elim_probe uniform 16777216 4
+2026-12-11T14:50:45 load=2.4 elapsed=10.218s exit=0 cmd=target/release/examples/elim_probe slope 16777216 4
+2026-12-11T14:50:56 load=2.6 elapsed=1.978s exit=0 cmd=target/release/examples/elim_probe round_robin 16777216 4
+2026-12-11T15:07:04 load=6.5 elapsed=11.338s exit=0 cmd=target/release/examples/elim_probe uniform 16777216 4
+2026-12-11T15:07:15 load=7.5 elapsed=11.025s exit=0 cmd=target/release/examples/elim_probe uniform 16777216 4
+2026-12-11T15:07:27 load=6.9 elapsed=12.902s exit=0 cmd=target/release/examples/elim_probe uniform 16777216 4

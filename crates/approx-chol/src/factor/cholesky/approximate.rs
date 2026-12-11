@@ -1,7 +1,10 @@
 //! Approximate Cholesky of a whole SDDM: clique-tree elimination in minimum-degree order (GKS 2023, Algorithm 8, stars by Algorithm 6); a block above [`PHASED_FROM`] vertices may first pivot its local minima, by row length.
 
+#![allow(clippy::type_complexity, reason = "probe #547's scratch tuples")]
+
 mod graph;
 mod ordering;
+mod rounds;
 
 use rand::rngs::Xoshiro256PlusPlus;
 
@@ -80,9 +83,17 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         let never = ground.or(gauge);
         let room = EliminationGraph::<T, I, C>::room(&m);
         let n = room.len();
+        let t_start = std::time::Instant::now();
         let first = (n > PHASED_FROM)
             .then(|| LocalMinima::of(&m, &room, never))
             .flatten();
+        let trace = probe::traced();
+        if trace && n > PHASED_FROM {
+            eprintln!(
+                "probe547 block n={n} first={:?}",
+                first.as_ref().map(|f| n - f.left)
+            );
+        }
         let (mut steps, left) = match first {
             None => {
                 self.graph.load(&m, &room, self.copies);
@@ -111,6 +122,12 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         steps.neighbors.shrink_to_fit();
         steps.coefficients.shrink_to_fit();
         let pinned = ground.is_none().then_some(left);
+        if trace && n > PHASED_FROM {
+            eprintln!(
+                "probe547 block_total_s={:.4}",
+                t_start.elapsed().as_secs_f64()
+            );
+        }
         if n > REUSED_UP_TO {
             *self = Self::new(self.copies);
         }
@@ -127,13 +144,42 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         slots: usize,
     ) -> (ApproximateCholesky<T, I>, usize) {
         let pivots = self.graph.n() - 1;
+        if let Some(order) = probe::fixed_order() {
+            let edge_ends = self.graph.edge_ends();
+            steps.neighbors.reserve_exact(edge_ends);
+            steps.coefficients.reserve_exact(edge_ends);
+            let left = match probe::fixed_parallel() {
+                true => self.pivot_fixed_par(draws, &mut steps, slots, sign, never, order),
+                false => self.pivot_fixed(draws, &mut steps, slots, sign, never, order),
+            };
+            return (steps, left);
+        }
         let edge_ends = self.graph.edge_ends();
         let queue = |v| Some(v) != never;
         self.order
             .load(&self.graph, self.copies, queue, edge_ends, scale_n);
         steps.neighbors.reserve_exact(edge_ends);
         steps.coefficients.reserve_exact(edge_ends);
+        let pivots = match probe::rounds() {
+            Some(probe) if probe.parallel => {
+                self.pivot_par(draws, &mut steps, slots, sign, pivots, probe)
+            }
+            Some(probe) => self.pivot_rounds(draws, &mut steps, slots, sign, pivots, probe),
+            None => pivots,
+        };
+        let t_tail = std::time::Instant::now();
         self.pivot_all(draws, &mut steps, slots, sign, pivots);
+        if probe::traced() && pivots > PHASED_FROM {
+            eprintln!(
+                "probe547 serial_pivots={pivots} serial_s={:.4}",
+                t_tail.elapsed().as_secs_f64()
+            );
+        } else if probe::traced() && pivots > 64 {
+            eprintln!(
+                "probe547 tail_pivots={pivots} tail_s={:.4}",
+                t_tail.elapsed().as_secs_f64()
+            );
+        }
         let left = never.unwrap_or_else(|| self.order.next_vertex());
         (steps, left)
     }
@@ -172,6 +218,518 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             // Its own pass: chained onto the neighbors, it cost unsigned 16-vertex paths +5-8%.
             order.update(graph, clique.dropped());
         }
+    }
+
+    /// Probe #547: a fixed order, each vertex's list holding only its later neighbors; fill goes to the earlier end, so nothing is ever removed. Returns the vertex left.
+    fn pivot_fixed<S: Sign<T, I>>(
+        &mut self,
+        draws: &mut Xoshiro256PlusPlus,
+        steps: &mut ApproximateCholesky<T, I>,
+        slots: usize,
+        sign: S,
+        never: Option<usize>,
+        by: probe::Order,
+    ) -> usize {
+        use std::time::Instant;
+        let t0 = Instant::now();
+        let graph = &self.graph;
+        let n = graph.n();
+        let mix = |v: usize| {
+            let mut z = (v as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let mut order: Vec<usize> = (0..n).filter(|&v| Some(v) != never).collect();
+        match by {
+            probe::Order::Degree => order.sort_by_key(|&v| (graph.degree(v), v)),
+            probe::Order::Random => order.sort_by_key(|&v| mix(v)),
+        }
+        let left = match never {
+            Some(v) => v,
+            None => order.pop().expect("a vertex"),
+        };
+        let mut pos = vec![0u32; n];
+        for (k, &v) in order.iter().enumerate() {
+            pos[v] = k as u32;
+        }
+        pos[left] = u32::MAX;
+        let mut lists: Vec<Vec<(I, C, T)>> = (0..n)
+            .map(|v| {
+                (graph.neighbors(v))
+                    .filter(|&(u, _, _)| pos[v] < pos[u.index()])
+                    .collect()
+            })
+            .collect();
+        self.graph = EliminationGraph::new();
+        let load_s = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        let Self { clique, fill, .. } = self;
+        let (mut most, mut sum) = (0usize, 0usize);
+        for &v in &order {
+            let row = std::mem::take(&mut lists[v]);
+            (most, sum) = (most.max(row.len()), sum + row.len());
+            fill.clear();
+            let column = clique.eliminate(draws, row.into_iter(), fill, sign);
+            steps.push(v, column, slots);
+            for &(a, b, copies, weight) in fill.iter() {
+                let (early, late) = match pos[a.index()] < pos[b.index()] {
+                    true => (a, b),
+                    false => (b, a),
+                };
+                lists[early.index()].push((late, copies, weight));
+            }
+        }
+        if probe::traced() {
+            eprintln!(
+                "probe547 fixed order={by:?} pivots={} load_s={load_s:.4} pivot_s={:.4} row_mean={:.1} row_max={most}",
+                order.len(),
+                t1.elapsed().as_secs_f64(),
+                sum as f64 / order.len().max(1) as f64
+            );
+        }
+        left
+    }
+
+    /// Probe #547: [`pivot_fixed`](Self::pivot_fixed) in parallel: a vertex is ready once no vertex before it holds an edge to it; draws keyed by vertex and each row sorted canonically, so its bits are the same under any schedule.
+    fn pivot_fixed_par<S: Sign<T, I>>(
+        &mut self,
+        draws: &mut Xoshiro256PlusPlus,
+        steps: &mut ApproximateCholesky<T, I>,
+        slots: usize,
+        sign: S,
+        never: Option<usize>,
+        by: probe::Order,
+    ) -> usize {
+        use rand::{Rng, SeedableRng};
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        use std::sync::Mutex;
+        use std::time::Instant;
+        let t0 = Instant::now();
+        let base = draws.next_u64();
+        let graph = &self.graph;
+        let n = graph.n();
+        let mix = |v: usize| {
+            let mut z = (v as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let mut order: Vec<usize> = (0..n).filter(|&v| Some(v) != never).collect();
+        match by {
+            probe::Order::Degree => order.sort_by_key(|&v| (graph.degree(v), v)),
+            probe::Order::Random => order.sort_by_key(|&v| mix(v)),
+        }
+        let left = match never {
+            Some(v) => v,
+            None => order.pop().expect("a vertex"),
+        };
+        let mut pos = vec![0u32; n];
+        for (k, &v) in order.iter().enumerate() {
+            pos[v] = k as u32;
+        }
+        pos[left] = u32::MAX;
+        let dep: Vec<AtomicU32> = (0..n).map(|_| AtomicU32::new(0)).collect();
+        let lists: Vec<rounds::SpinList<(I, C, T)>> = (0..n)
+            .map(|v| {
+                let row: Vec<_> = (graph.neighbors(v))
+                    .filter(|&(u, _, _)| pos[v] < pos[u.index()])
+                    .collect();
+                for &(u, _, _) in &row {
+                    dep[u.index()].fetch_add(1, Relaxed);
+                }
+                rounds::SpinList::new(row)
+            })
+            .collect();
+        self.graph = EliminationGraph::new();
+        let load_s = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        let threads = rayon::current_num_threads().max(1);
+        let split = self.copies;
+        let scratch: Vec<Mutex<Scratch<T, I, C>>> = (0..threads)
+            .map(|_| {
+                Mutex::new((
+                    CliqueTreeSampler::new(split),
+                    Fill::new(),
+                    vec![0u32; n],
+                    Vec::new(),
+                ))
+            })
+            .collect();
+        let columns: Vec<Mutex<Option<(f64, Vec<(I, f64)>)>>> =
+            (0..n).map(|_| Mutex::new(None)).collect();
+        /// Sampler, fill, per-neighbor stamps and a row's duplicates.
+        type Scratch<T, I, C> = (
+            CliqueTreeSampler<T, I, C>,
+            Fill<T, I, C>,
+            Vec<u32>,
+            Vec<(I, C, T)>,
+        );
+        struct Ctx<'a, T, I, C: Copies> {
+            pos: &'a [u32],
+            dep: &'a [AtomicU32],
+            lists: &'a [rounds::SpinList<(I, C, T)>],
+            columns: &'a [Mutex<Option<(f64, Vec<(I, f64)>)>>],
+            scratch: &'a [Mutex<Scratch<T, I, C>>],
+            left: usize,
+            base: u64,
+            threads: usize,
+        }
+        fn run<'s, T: Real, I: Index, C: Copies, S: Sign<T, I> + 's>(
+            scope: &rayon::Scope<'s>,
+            ctx: &'s Ctx<'s, T, I, C>,
+            sign: S,
+            v: usize,
+        ) {
+            let mut row = ctx.lists[v].take();
+            let at = rayon::current_thread_index().unwrap_or(0) % ctx.threads;
+            let mut guard = ctx.scratch[at].lock().expect("unpoisoned");
+            let (sampler, fill, stamps, dups) = &mut *guard;
+            fill.clear();
+            // Only a duplicate's merge order moves a bit (the star sorts its merged entries totally): duplicates go last, by neighbor then weight.
+            let stamp = v as u32 + 1;
+            let mut duplicated = false;
+            for &(u, _, _) in &row {
+                let s = &mut stamps[u.index()];
+                duplicated |= *s == stamp;
+                *s = stamp;
+            }
+            if duplicated {
+                let stamp2 = stamp | 0x8000_0000;
+                dups.clear();
+                for &(u, _, _) in &row {
+                    let s = &mut stamps[u.index()];
+                    if *s == stamp {
+                        *s = 0;
+                    } else {
+                        *s = stamp2;
+                    }
+                }
+                // Stamped `stamp2`: seen twice or more.
+                let (keep, many): (Vec<_>, Vec<_>) = row
+                    .iter()
+                    .partition(|&&(u, _, _)| stamps[u.index()] != stamp2);
+                dups.extend(many);
+                // By magnitude, so a switched block merges its duplicates as its seed does.
+                dups.sort_unstable_by(|a, b| {
+                    (a.0.cmp(&b.0))
+                        .then_with(|| sign.magnitude(a.2).total_cmp(&sign.magnitude(b.2)))
+                        .then_with(|| a.1.get().cmp(&b.1.get()))
+                        .then_with(|| a.2.total_cmp(&b.2))
+                });
+                row = keep;
+                row.extend_from_slice(dups);
+            }
+            let seed = ctx.base ^ (v as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
+            let (d, shares) = sampler.eliminate(&mut rng, row.iter().copied(), fill, sign);
+            let shares: Vec<(I, f64)> = shares.collect();
+            // Fill counts at its later end before the row lets go: a neighbor's count never touches zero while this star still owes it.
+            for &(a, b, copies, weight) in fill.iter() {
+                let (early, late) = match ctx.pos[a.index()] < ctx.pos[b.index()] {
+                    true => (a, b),
+                    false => (b, a),
+                };
+                ctx.dep[late.index()].fetch_add(1, Relaxed);
+                ctx.lists[early.index()].push((late, copies, weight));
+            }
+            drop(guard);
+            *ctx.columns[v].lock().expect("unpoisoned") = Some((d, shares));
+            for &(u, _, _) in &row {
+                let u = u.index();
+                if ctx.dep[u].fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1
+                    && u != ctx.left
+                {
+                    scope.spawn(move |scope| run(scope, ctx, sign, u));
+                }
+            }
+        }
+        let ctx = Ctx {
+            pos: &pos,
+            dep: &dep,
+            lists: &lists,
+            columns: &columns,
+            scratch: &scratch,
+            left,
+            base,
+            threads,
+        };
+        let ready: Vec<usize> = order
+            .iter()
+            .copied()
+            .filter(|&v| dep[v].load(Relaxed) == 0)
+            .collect();
+        rayon::scope(|scope| {
+            for &v in &ready {
+                let ctx = &ctx;
+                scope.spawn(move |scope| run(scope, ctx, sign, v));
+            }
+        });
+        let pivot_s = t1.elapsed().as_secs_f64();
+        let t2 = Instant::now();
+        for &v in &order {
+            let (d, shares) = columns[v]
+                .lock()
+                .expect("unpoisoned")
+                .take()
+                .expect("every vertex pivots");
+            steps.push(v, (d, shares.into_iter()), slots);
+        }
+        if probe::traced() {
+            eprintln!(
+                "probe547 fixed-par order={by:?} pivots={} ready0={} load_s={load_s:.4} pivot_s={pivot_s:.4} push_s={:.4}",
+                order.len(),
+                ready.len(),
+                t2.elapsed().as_secs_f64()
+            );
+        }
+        left
+    }
+
+    /// Probe #547: [`pivot_rounds`](Self::pivot_rounds) with the graph's update in parallel too: a [`rounds::RoundGraph`] while the rounds last.
+    fn pivot_par<S: Sign<T, I>>(
+        &mut self,
+        draws: &mut Xoshiro256PlusPlus,
+        steps: &mut ApproximateCholesky<T, I>,
+        slots: usize,
+        sign: S,
+        mut pivots: usize,
+        probe: probe::Rounds,
+    ) -> usize {
+        use rand::{Rng, SeedableRng};
+        use rayon::prelude::*;
+        use std::sync::Mutex;
+        use std::time::Instant;
+        if pivots < probe.min_remaining {
+            return pivots;
+        }
+        let base = draws.next_u64();
+        let threads = rayon::current_num_threads().max(1);
+        let split = self.copies;
+        let scratch: Vec<Mutex<(CliqueTreeSampler<T, I, C>, Fill<T, I, C>, Vec<(I, C, T)>)>> = (0
+            ..threads)
+            .map(|_| Mutex::new((CliqueTreeSampler::new(split), Fill::new(), Vec::new())))
+            .collect();
+        let t_load = Instant::now();
+        let mut graph = rounds::RoundGraph::of(&self.graph, split, threads);
+        self.graph = EliminationGraph::new();
+        let load_s = t_load.elapsed().as_secs_f64();
+        let n = graph_n(&graph, &self.order);
+        let mut blocked = vec![false; n];
+        let (mut window, mut picked) = (Vec::new(), Vec::new());
+        let (mut rounds, mut taken, mut moves) = (0u32, 0usize, 0usize);
+        let mut t = [0.0f64; 6];
+        loop {
+            if pivots < probe.min_remaining {
+                break;
+            }
+            let Some(min) = self.order.min_key() else {
+                break;
+            };
+            let t0 = Instant::now();
+            let cap =
+                ((f64::from(min) * probe.tol).ceil() as u64).min(u64::from(u32::MAX - 1)) as u32;
+            self.order.window(probe.window, cap, &mut window);
+            picked.clear();
+            for &v in &window {
+                if blocked[v] {
+                    continue;
+                }
+                picked.push(v);
+                blocked[v] = true;
+                for u in graph.raw_neighbors(v) {
+                    blocked[u] = true;
+                }
+            }
+            for &v in &picked {
+                blocked[v] = false;
+                for u in graph.raw_neighbors(v) {
+                    blocked[u] = false;
+                }
+            }
+            picked.truncate(pivots);
+            t[0] += t0.elapsed().as_secs_f64();
+            if picked.len() < probe.min_round {
+                break;
+            }
+            let t1 = Instant::now();
+            let g = &graph;
+            let sorted = probe.sorted;
+            let stars: Vec<(probe::Star<T, I, C>, rounds::Buckets<T, I, C>)> = picked
+                .par_iter()
+                .with_min_len(probe.grain)
+                .map(|&v| {
+                    let at = rayon::current_thread_index().unwrap_or(0) % threads;
+                    let mut guard = scratch[at].lock().expect("unpoisoned");
+                    let (sampler, fill, row) = &mut *guard;
+                    fill.clear();
+                    g.row(v, row, sorted);
+                    let seed = base ^ (v as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                    let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
+                    let entries = row.len() as u32;
+                    let (d, shares) = sampler.eliminate(&mut rng, row.iter().copied(), fill, sign);
+                    let shares = shares.collect();
+                    let mut buckets = Vec::new();
+                    g.bucket(row, fill, &mut buckets);
+                    let star = probe::Star {
+                        v,
+                        d,
+                        shares,
+                        fill: Vec::new(),
+                        dropped: Vec::new(),
+                        entries,
+                    };
+                    (star, buckets)
+                })
+                .collect();
+            t[1] += t1.elapsed().as_secs_f64();
+            let t2 = Instant::now();
+            let updates: Vec<&rounds::Buckets<T, I, C>> = stars.iter().map(|(_, b)| b).collect();
+            let mut touched = graph.count(rounds, &updates);
+            touched.par_sort_unstable();
+            for (star, _) in &stars {
+                self.order.remove(star.v);
+            }
+            t[2] += t2.elapsed().as_secs_f64();
+            let t3 = Instant::now();
+            moves += graph.reserve(&picked, &touched);
+            graph.scatter(&updates);
+            t[3] += t3.elapsed().as_secs_f64();
+            let t4 = Instant::now();
+            for &u in &touched {
+                self.order.set_degree(u, graph.degree(u));
+            }
+            t[4] += t4.elapsed().as_secs_f64();
+            let t5 = Instant::now();
+            for (star, _) in &stars {
+                steps.push(star.v, (star.d, star.shares.iter().copied()), slots);
+            }
+            t[5] += t5.elapsed().as_secs_f64();
+            pivots -= picked.len();
+            rounds += 1;
+            taken += picked.len();
+        }
+        let peak_slab = graph.peak_slab;
+        let t_back = Instant::now();
+        graph.into_graph(&mut self.graph, split);
+        let back_s = t_back.elapsed().as_secs_f64();
+        if probe.trace {
+            eprintln!(
+                "probe547 par rounds={rounds} taken={taken} left={pivots} moves={moves} peak_slab={peak_slab} load_s={load_s:.4} select_s={:.4} sample_s={:.4} count_s={:.4} graph_s={:.4} rekey_s={:.4} push_s={:.4} back_s={back_s:.4}",
+                t[0], t[1], t[2], t[3], t[4], t[5]
+            );
+        }
+        pivots
+    }
+
+    /// Probe #547: rounds of an independent set from the lowest-degree window, their stars sampled in parallel with draws keyed by vertex, then applied to the graph in window order; returns the pivots left for [`pivot_all`](Self::pivot_all).
+    fn pivot_rounds<S: Sign<T, I>>(
+        &mut self,
+        draws: &mut Xoshiro256PlusPlus,
+        steps: &mut ApproximateCholesky<T, I>,
+        slots: usize,
+        sign: S,
+        mut pivots: usize,
+        probe: probe::Rounds,
+    ) -> usize {
+        use rand::{Rng, SeedableRng};
+        use rayon::prelude::*;
+        use std::sync::Mutex;
+        let base = draws.next_u64();
+        let threads = rayon::current_num_threads().max(1);
+        let split = self.copies;
+        let scratch: Vec<Mutex<(CliqueTreeSampler<T, I, C>, Fill<T, I, C>)>> = (0..threads)
+            .map(|_| Mutex::new((CliqueTreeSampler::new(split), Fill::new())))
+            .collect();
+        let (mut window, mut picked) = (Vec::new(), Vec::new());
+        let mut blocked = vec![false; self.graph.n()];
+        let mut landings = Landings::default();
+        let (mut rounds, mut taken) = (0usize, 0usize);
+        let (mut t_select, mut t_sample, mut t_apply) = (0.0, 0.0, 0.0);
+        loop {
+            if pivots < probe.min_remaining {
+                break;
+            }
+            let Some(min) = self.order.min_key() else {
+                break;
+            };
+            let t0 = std::time::Instant::now();
+            let cap =
+                ((f64::from(min) * probe.tol).ceil() as u64).min(u64::from(u32::MAX - 1)) as u32;
+            self.order.window(probe.window, cap, &mut window);
+            picked.clear();
+            for &v in &window {
+                if blocked[v] {
+                    continue;
+                }
+                picked.push(v);
+                blocked[v] = true;
+                for (u, _, _) in self.graph.neighbors(v) {
+                    blocked[u.index()] = true;
+                }
+            }
+            for &v in &picked {
+                blocked[v] = false;
+                for (u, _, _) in self.graph.neighbors(v) {
+                    blocked[u.index()] = false;
+                }
+            }
+            t_select += t0.elapsed().as_secs_f64();
+            if picked.len() < probe.min_round {
+                break;
+            }
+            let t1 = std::time::Instant::now();
+            let graph = &self.graph;
+            let stars: Vec<probe::Star<T, I, C>> = picked
+                .par_iter()
+                .with_min_len(probe.grain)
+                .map(|&v| {
+                    let at = rayon::current_thread_index().unwrap_or(0) % threads;
+                    let mut guard = scratch[at].lock().expect("unpoisoned");
+                    let (sampler, fill) = &mut *guard;
+                    fill.clear();
+                    let seed = base ^ (v as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                    let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
+                    let row = graph.neighbors(v);
+                    let entries = row.len() as u32;
+                    let (d, shares) = sampler.eliminate(&mut rng, row, fill, sign);
+                    let shares = shares.collect();
+                    probe::Star {
+                        v,
+                        d,
+                        shares,
+                        fill: fill.clone(),
+                        dropped: sampler.dropped().collect(),
+                        entries,
+                    }
+                })
+                .collect();
+            t_sample += t1.elapsed().as_secs_f64();
+            let t2 = std::time::Instant::now();
+            let Self { graph, order, .. } = self;
+            for star in stars {
+                order.remove(star.v);
+                steps.push(star.v, (star.d, star.shares.iter().copied()), slots);
+                graph.eliminate_vertex(star.v);
+                pivots -= 1;
+                let mut search = landings.search(star.entries, star.shares.len(), pivots);
+                for &edge in &star.fill {
+                    graph.push_fill(edge, &mut search, split, sign);
+                }
+                landings.add(&search);
+                order.update(graph, star.shares.iter().map(|s| s.0));
+                order.update(graph, star.dropped.iter().copied());
+            }
+            t_apply += t2.elapsed().as_secs_f64();
+            rounds += 1;
+            taken += picked.len();
+        }
+        if probe.trace {
+            eprintln!(
+                "probe547 rounds={rounds} taken={taken} left={pivots} select_s={t_select:.4} sample_s={t_sample:.4} apply_s={t_apply:.4}"
+            );
+        }
+        pivots
     }
 
     /// Pivots `first`'s vertices by row length, then ground edge, then index, each star its row of `m`, their fill staged with `m`'s other edges and merged as it grows; loads the graph with the merged pairs.
@@ -257,6 +815,84 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         }
         self.graph.load_merged(&staged, first.left, split);
         steps
+    }
+}
+
+/// Probe #547: the graph's vertex count, as the order holds it.
+fn graph_n<T, I: Index, C>(_: &rounds::RoundGraph<T, I, C>, order: &MinDegreeOrder<I>) -> usize {
+    order.n()
+}
+
+/// Probe #547: the rounds' knobs, read once from the environment.
+mod probe {
+    use std::sync::OnceLock;
+
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct Rounds {
+        pub(super) window: usize,
+        pub(super) tol: f64,
+        pub(super) min_round: usize,
+        pub(super) min_remaining: usize,
+        pub(super) grain: usize,
+        pub(super) trace: bool,
+        pub(super) parallel: bool,
+        pub(super) sorted: bool,
+    }
+
+    pub(super) struct Star<T, I, C> {
+        pub(super) v: usize,
+        pub(super) d: f64,
+        pub(super) shares: Vec<(I, f64)>,
+        pub(super) fill: Vec<(I, I, C, T)>,
+        pub(super) dropped: Vec<I>,
+        pub(super) entries: u32,
+    }
+
+    fn var<V: std::str::FromStr>(name: &str, default: V) -> V {
+        std::env::var(name)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(default)
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub(super) enum Order {
+        Degree,
+        Random,
+    }
+
+    pub(super) fn fixed_order() -> Option<Order> {
+        match std::env::var("PROBE_ELIM").as_deref() {
+            Ok("fixed-degree" | "fixed-degree-par") => Some(Order::Degree),
+            Ok("fixed-random" | "fixed-random-par") => Some(Order::Random),
+            _ => None,
+        }
+    }
+
+    pub(super) fn fixed_parallel() -> bool {
+        std::env::var("PROBE_ELIM").is_ok_and(|m| m.ends_with("-par"))
+    }
+
+    pub(super) fn traced() -> bool {
+        static TRACE: OnceLock<bool> = OnceLock::new();
+        *TRACE.get_or_init(|| std::env::var("PROBE_TRACE").is_ok())
+    }
+
+    pub(super) fn rounds() -> Option<Rounds> {
+        static ROUNDS: OnceLock<Option<Rounds>> = OnceLock::new();
+        *ROUNDS.get_or_init(|| {
+            let mode = std::env::var("PROBE_ELIM").unwrap_or_default();
+            (mode == "rounds" || mode == "par").then(|| Rounds {
+                parallel: mode == "par",
+                sorted: var("PROBE_SORTED", 0) == 1,
+                window: var("PROBE_WINDOW", 1024),
+                tol: var("PROBE_TOL", 1.5),
+                min_round: var("PROBE_MIN_ROUND", 16),
+                min_remaining: var("PROBE_MIN_REMAINING", 2048),
+                grain: var("PROBE_GRAIN", 8),
+                trace: std::env::var("PROBE_TRACE").is_ok(),
+            })
+        })
     }
 }
 

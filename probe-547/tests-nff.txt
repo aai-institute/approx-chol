@@ -1,0 +1,40 @@
+== fixed-degree-par
+test factor::cholesky::approximate::tests::a_phased_block_factors_as_it_did ... FAILED
+test factor::cholesky::approximate::tests::a_switched_z_matrix_eliminates_signed_as_its_seed_does_unsigned ... FAILED
+test factor::cholesky::approximate::tests::a_switched_bipartite_z_block_forms_and_eliminates_its_complement_signed ... FAILED
+test result: FAILED. 71 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.07s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.81s
+test cover_surplus::inside_the_twist_band_auto_carries_the_surplus_on_edges_and_the_ground_vertex_stalls ... FAILED
+test solve_quality::a_banded_laplacian_preconditions_within_16_iterations::copies_1_1 ... FAILED
+test result: FAILED. 2350 passed; 2 failed; 3 ignored; 0 measured; 0 filtered out; finished in 26.76s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.59s
+== fixed-random-par
+test factor::cholesky::approximate::tests::a_phased_block_factors_as_it_did ... FAILED
+test factor::cholesky::approximate::tests::a_switched_z_matrix_eliminates_signed_as_its_seed_does_unsigned ... FAILED
+test factor::cholesky::approximate::tests::a_switched_bipartite_z_block_forms_and_eliminates_its_complement_signed ... FAILED
+test result: FAILED. 71 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.65s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.80s
+test admission::scaling::a_rounding_row_beside_a_stated_ground_is_not_kept::case_1_slightly ... FAILED
+test frustrated_bipartite_band::a_frustrated_bipartite_block_with_a_negligible_surplus_solves_backward_stably ... FAILED
+test solve_quality::a_banded_laplacian_preconditions_within_16_iterations::copies_1_1 ... FAILED
+test solve_quality::a_banded_laplacian_preconditions_within_16_iterations::copies_2_2 ... FAILED
+test solve_quality::a_grounded_path_behind_a_light_edge_solves_on_the_approximate_arm ... FAILED
+test solve_quality::a_path_whose_ends_share_their_pivots_with_the_ground_solves_exactly::entry_1_Entry__Csr::types_1_Types__F32U32 ... FAILED
+test solve_quality::a_path_whose_ends_share_their_pivots_with_the_ground_solves_exactly::entry_1_Entry__Csr::types_2_Types__F32U64 ... FAILED
+test solve_quality::a_path_whose_ends_share_their_pivots_with_the_ground_solves_exactly::entry_1_Entry__Csr::types_3_Types__F64U32 ... FAILED
+test solve_quality::a_path_whose_ends_share_their_pivots_with_the_ground_solves_exactly::entry_2_Entry__UpperCsr::types_2_Types__F32U64 ... FAILED
+test solve_quality::a_path_whose_ends_share_their_pivots_with_the_ground_solves_exactly::entry_2_Entry__UpperCsr::types_1_Types__F32U32 ... FAILED
+test solve_quality::a_path_whose_ends_share_their_pivots_with_the_ground_solves_exactly::entry_1_Entry__Csr::types_4_Types__F64U64 ... FAILED
+test solve_quality::a_path_whose_ends_share_their_pivots_with_the_ground_solves_exactly::entry_2_Entry__UpperCsr::types_3_Types__F64U32 ... FAILED
+test solve_quality::a_path_whose_ends_share_their_pivots_with_the_ground_solves_exactly::entry_2_Entry__UpperCsr::types_4_Types__F64U64 ... FAILED
+test solve_quality::a_path_whose_ends_share_their_pivots_with_the_ground_solves_exactly::entry_3_Entry__Sddm::types_1_Types__F32U32 ... FAILED
+test solve_quality::a_path_whose_ends_share_their_pivots_with_the_ground_solves_exactly::entry_3_Entry__Sddm::types_4_Types__F64U64 ... FAILED
+test solve_quality::a_path_whose_ends_share_their_pivots_with_the_ground_solves_exactly::entry_3_Entry__Sddm::types_3_Types__F64U32 ... FAILED
+test solve_quality::a_path_whose_ends_share_their_pivots_with_the_ground_solves_exactly::entry_3_Entry__Sddm::types_2_Types__F32U64 ... FAILED
+test solve_quality::a_grid_preconditions_without_merging_its_fill ... FAILED
+test solve_quality::a_person_firm_panel_pivots_its_people_first::case_1 ... FAILED
+test wire_format::a_committed_payload_decodes_and_still_solves::case_02_grounded_approximate ... FAILED
+test result: FAILED. 2332 passed; 20 failed; 3 ignored; 0 measured; 0 filtered out; finished in 20.09s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.03s

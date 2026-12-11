@@ -20,7 +20,7 @@ pub(in crate::factor) trait Copies: Copy + Send + Sync {
 }
 
 /// Each vertex's copies over its incident edges, kept as edges come and go.
-pub(in crate::factor) trait Degrees: Default {
+pub(in crate::factor) trait Degrees: Default + Send + Sync {
     fn load(&mut self, n: usize);
     fn add(&mut self, v: usize, copies: u32);
     fn remove(&mut self, v: usize, copies: u32);

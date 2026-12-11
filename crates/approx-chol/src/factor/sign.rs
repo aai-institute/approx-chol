@@ -3,7 +3,7 @@
 use crate::{Index, Real};
 
 /// What a weight's sign bit means to a star's merge, sampling and fill.
-pub(super) trait Sign<T: Real, I: Index>: Copy {
+pub(super) trait Sign<T: Real, I: Index>: Copy + Send + Sync {
     /// The weight a pivot's degree, its CDF and its order read.
     fn magnitude(self, w: T) -> T;
 
