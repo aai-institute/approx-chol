@@ -2,6 +2,7 @@
 
 #![allow(clippy::type_complexity, reason = "probe #547's scratch tuples")]
 
+mod dd;
 mod graph;
 mod ordering;
 mod rounds;
@@ -99,7 +100,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
                 self.graph.load(&m, &room, self.copies);
                 drop((m, room));
                 let steps = ApproximateCholesky::with_capacity(n, 0);
-                self.pivot_rest(steps, (never, n), sign, &mut draws, slots)
+                self.pivot_rest(steps, (never, n), sign, &mut draws, slots, true)
             }
             Some(first) => {
                 let steps = self.pivot_first((m, room), &first, sign, &mut draws, slots);
@@ -113,7 +114,8 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
                 );
                 let slots = slots - (n - first.left);
                 drop(first);
-                let (mut steps, left) = self.pivot_rest(steps, (never, n), sign, &mut draws, slots);
+                let (mut steps, left) =
+                    self.pivot_rest(steps, (never, n), sign, &mut draws, slots, true);
                 steps.renumber(from, |v| vertices[v.index()]);
                 (steps, vertices[left].index())
             }
@@ -124,8 +126,9 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         let pinned = ground.is_none().then_some(left);
         if trace && n > PHASED_FROM {
             eprintln!(
-                "probe547 block_total_s={:.4}",
-                t_start.elapsed().as_secs_f64()
+                "probe547 block_total_s={:.4} entries={}",
+                t_start.elapsed().as_secs_f64(),
+                steps.neighbors.len()
             );
         }
         if n > REUSED_UP_TO {
@@ -142,7 +145,38 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         sign: S,
         draws: &mut Xoshiro256PlusPlus,
         slots: usize,
+        dd: bool,
     ) -> (ApproximateCholesky<T, I>, usize) {
+        let knobs = dd::Knobs::from_env().filter(|k| dd && self.graph.n() > k.tail);
+        if let Some(knobs) = knobs.filter(|_| sign.ground().is_none()) {
+            let left = dd::rounds(
+                &self.graph,
+                self.copies,
+                &mut steps,
+                slots,
+                sign,
+                never,
+                draws,
+                knobs,
+            );
+            let vertices = left.vertices;
+            let eliminated = self.graph.n() - vertices.len();
+            self.graph
+                .load_merged(&left.pairs, vertices.len(), self.copies);
+            drop(left.pairs);
+            let never = never.map(|v| vertices.binary_search(&v).expect("never pivots"));
+            let from = steps.ends();
+            let (mut steps, l) = self.pivot_rest(
+                steps,
+                (never, scale_n),
+                sign,
+                draws,
+                slots - eliminated,
+                false,
+            );
+            steps.renumber(from, |v| I::from_index(vertices[v.index()]));
+            return (steps, vertices[l]);
+        }
         let pivots = self.graph.n() - 1;
         if let Some(order) = probe::fixed_order() {
             let edge_ends = self.graph.edge_ends();
