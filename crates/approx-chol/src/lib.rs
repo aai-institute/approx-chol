@@ -222,7 +222,7 @@ fn pass_threads(values: usize, threads: Threads) -> Threads {
     }
 }
 
-/// [`compensated_sum`] up to [`SUM_CHUNK`] terms; past it, halves cut at chunk boundaries summed apart, each lane's partial sums merged by TwoSum: one tree for every thread count, within [`Sum2`]'s bound.
+/// [`compensated_sum`] up to [`SUM_CHUNK`] terms; past it, halves cut at chunk boundaries summed apart, each lane's partial sums merged by TwoSum: one summation tree for every thread count, within [`Sum2`]'s bound.
 fn chunked_sum<X: Copy + Sync, W: Batch<f64>>(
     x: &[X],
     term: impl Fn(usize, X) -> W + Sync,
@@ -240,7 +240,7 @@ fn chunked_sum<X: Copy + Sync, W: Batch<f64>>(
 
 /// Ogita–Rump–Oishi Sum2 (SISC 26(6), 2005) in [`SUM2_LANES`] fixed TwoSum lanes: `n` terms land within `u|Σx| + γ²ₙ₋₁ Σ|x|` of their sum, `u = 2⁻⁵³` (`f64::EPSILON / 2`), `γₖ = ku/(1 − ku)`, Prop. 4.5's bound.
 ///
-/// Prop. 4.5 is proved for one cascade; the proof holds for the tree the lanes, merges and final fold make. The sum plus every TwoSum error is exact (4.2). An error is at most `u` times its TwoSum's sum (3.2), a float sum of the terms below it, so at most `u(1 + γₙ₋₁)` times their magnitudes (2.4). A term lies below at most `n − 1` TwoSums that join terms on both sides; the others add a padded or starting zero, exactly. So the errors total at most `(n − 1)u(1 + γₙ₋₁) Σ|x| = γₙ₋₁ Σ|x|`, (4.4) for a tree; the carries sum them in any order within `γₙ₋₂` of that (2.4), and (4.12) finishes unchanged.
+/// Prop. 4.5 is proved for one cascade; the proof holds for the summation tree the lanes, merges and final fold make. The sum plus every TwoSum error is exact (4.2). An error is at most `u` times its TwoSum's sum (3.2), a float sum of the terms below it, so at most `u(1 + γₙ₋₁)` times their magnitudes (2.4). A term lies below at most `n − 1` TwoSums that join terms on both sides; the others add a padded or starting zero, exactly. So the errors total at most `(n − 1)u(1 + γₙ₋₁) Σ|x| = γₙ₋₁ Σ|x|`, (4.4) for a tree; the carries sum them in any order within `γₙ₋₂` of that (2.4), and (4.12) finishes unchanged.
 #[derive(Clone, Copy)]
 struct Sum2<W = f64> {
     sums: [W; SUM2_LANES],
@@ -281,7 +281,7 @@ impl<W: Batch<f64>> Sum2<W> {
         }
         if !rest.is_empty() {
             let start = x.len() - rest.len();
-            // Zero-padded rather than a shorter pass: one tree at every width, and at one right-hand side every lane stays in one vector register.
+            // Zero-padded rather than a shorter pass: one summation tree at every width, and at one right-hand side every lane stays in one vector register.
             add_terms(&mut sums, &mut carries, |lane| {
                 rest.get(lane).map_or(W::zero(), |&x| term(start + lane, x))
             });
@@ -358,8 +358,8 @@ fn two_sum<W: Batch<f64>>(a: W, b: W) -> (W, W) {
 #[cfg(test)]
 mod tests {
     use super::{
-        argmax, chunked_sum, compensated_sum, grain, Sum2, Threads, SPLIT_VALUES, SUM2_LANES,
-        SUM_CHUNK,
+        argmax, chunked_sum, compensated_sum, grain, Blocks, Sum2, Threads, SPLIT_VALUES,
+        SUM2_LANES, SUM_CHUNK,
     };
 
     #[test]
@@ -421,7 +421,7 @@ mod tests {
         }
     }
 
-    /// Lane 0 holds `1.0` in one chunk, `1e16` in the next and `−1e16` in the one after, across the merge of their pairs: the first merge rounds the `1.0` off, so only its TwoSum error keeps it; at one chunk it is the plain compensated sum. It checks the sum, not its bits under the budgets: a tree cut by the budget's tasks sums these terms exactly too. `each_batch_column_sums_as_that_column_alone` checks the budgets, on terms another tree sums otherwise.
+    /// Lane 0 holds `1.0` in one chunk, `1e16` in the next and `−1e16` in the one after, across the merge of their pairs: the first merge rounds the `1.0` off, so only its TwoSum error keeps it, and the same summation tree with merges that add plainly drops every `1.0`. It checks the sum, not its bits under the budgets: a summation tree cut by the budget's tasks sums these terms exactly too. `each_batch_column_sums_as_that_column_alone` checks the budgets, on terms another summation tree sums otherwise.
     #[test]
     fn chunked_sum_keeps_its_terms() {
         let n = 2 * SPLIT_VALUES + 13;
@@ -431,20 +431,25 @@ mod tests {
                 values[(quad + k) * SUM_CHUNK] = x;
             }
         }
-        let exact = (n - n.div_ceil(SUM2_LANES)) as f64 + (n / SUM_CHUNK / 2).div_ceil(4) as f64;
+        let triples = (n / SUM_CHUNK / 2).div_ceil(4);
+        let exact = (n - n.div_ceil(SUM2_LANES)) as f64 + triples as f64;
         assert_eq!(chunked_sum(&values, |_, x| x, Threads::ONE), exact);
-        let short = &values[..SUM_CHUNK];
-        assert_eq!(
-            chunked_sum(short, |_, x| x, Threads::All).to_bits(),
-            compensated_sum(short, |_, x| x).to_bits()
-        );
+        // Each `1.0` meets its `1e16` in a merge, not in a lane: a merge that adds plainly loses it.
+        let plain = |left: Sum2, right: Sum2| Sum2 {
+            sums: std::array::from_fn(|l| left.sums[l] + right.sums[l]),
+            carries: std::array::from_fn(|l| left.carries[l] + right.carries[l]),
+        };
+        let leaf = |(_, x): (usize, &[f64])| Sum2::of(x, |_, x| x);
+        let blocks = Blocks::new(&values[..], SUM_CHUNK);
+        let plain = Threads::ONE.fold_tree(blocks, leaf, plain).total();
+        assert_eq!(plain, exact - triples as f64, "a merge's carry unreached");
     }
 
-    /// Each column of a batch sums to that column summed alone, bit for bit, at widths 1–8; past the split, under `ONE`, three threads and `All` three times, in pools of 1, 2, 3, 8 and twice the cores. Small terms cancel in couples five apart, so in other lanes, and `±2⁶⁰` pairs sit far apart in lanes they hold from then on: the exact sum is zero and the computed one is what the carries' rounding leaves, so a changed tree changes it (checked past one chunk: the column with a zero after every fourth term sums otherwise), and each column's bits are pinned to main's. Couples share a weight read by index, as a projection reads `u(i)`, so a wrong index breaks a couple.
+    /// Each column of a batch sums to that column summed alone, bit for bit, at widths 1–8; past the split, under `ONE`, three threads and `All` three times, in pools of 1, 2, 3, 8 and twice the cores. Small terms cancel in couples five apart, so in other lanes, and `±2⁶⁰` pairs sit far apart in lanes they hold from then on: the exact sum is zero and the computed one is what the carries' rounding leaves, so a changed summation tree changes it (checked past one chunk: the column cut into two or three tasks' blocks, each summed apart and merged in order, sums otherwise), and each column's bits are pinned to main's. Couples share a weight read by index, as a projection reads `u(i)`, so a wrong index breaks a couple.
     #[test]
     fn each_batch_column_sums_as_that_column_alone() {
         use inflight::parallel::testing::{assert_pool_independent, in_pool};
-        /// A fold of every column's bits from main at `dadb96a3`; a change to the tree on purpose prints its new value.
+        /// A fold of every column's bits from main at `dadb96a3`; a change to the summation tree on purpose prints its new value.
         const MAIN_BITS: u64 = 0xea6e_3731_38f4_5d2c;
         const BLOCK: usize = 10;
         let n = BLOCK * SPLIT_VALUES.div_ceil(BLOCK);
@@ -514,10 +519,13 @@ mod tests {
                     bits = bits.rotate_left(5) ^ alone.to_bits();
                     let at = format!("len={len} c={c}");
                     if len > SUM_CHUNK {
-                        let spread = column.chunks(4).flat_map(|four| four.iter().chain(&[0.0]));
-                        let spread: Vec<f64> = spread.copied().collect();
-                        let other_tree = chunked_sum(&spread, |_, x| x, Threads::ONE);
-                        assert_ne!(other_tree.to_bits(), alone.to_bits(), "{at}: order-blind");
+                        for tasks in [2, 3] {
+                            let mut blocks = column.chunks(len.div_ceil(tasks));
+                            let first = Sum2::of(blocks.next().unwrap(), |_, x| x);
+                            let cut = blocks.fold(first, |sum, x| sum.merge(Sum2::of(x, |_, x| x)));
+                            let cut = cut.total().to_bits();
+                            assert_ne!(cut, alone.to_bits(), "{at}: {tasks} tasks sum alike");
+                        }
                     }
                     // Large terms are multiples of 2^54, small ones of 2^-72: both sum exactly in `i128`, to zero.
                     let (large, small): (Vec<f64>, _) = column.iter().partition(|x| x.abs() >= 1.0);
@@ -533,7 +541,7 @@ mod tests {
                 })
             })
             .collect();
-        assert_eq!(bits, MAIN_BITS, "{bits:#x}: the sums' tree moved");
+        assert_eq!(bits, MAIN_BITS, "{bits:#x}: the summation tree moved");
         fn check<const K: usize>(
             values: &[[f64; 8]],
             weight: impl Fn(usize, f64) -> f64 + Sync,
@@ -556,7 +564,7 @@ mod tests {
                     );
                 }
             }
-            // Past the split: the budgets and pools reach the parallel tree.
+            // Past the split: the budgets and pools reach the parallel summation tree.
             let three = Threads::Count(std::num::NonZeroUsize::new(3).unwrap());
             let sums = || {
                 [
