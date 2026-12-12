@@ -1,0 +1,17 @@
+# Cost per iteration on within's hard cells (within main 49fb3c06's installed extension, 4 threads, tol 1e-8, akm_slopes seed 42)
+
+## Profile: sorting=1e4 near_shared_year 1M, Additive (AC2), 518 iterations, 7.8 ms/iteration (macOS sample, 1 ms)
+main thread inside LSMR: Schwarz apply 2560 samples (67%), A^T 588 (15%), A 424 (11%), vector ops ~86 (3%)
+worker threads' local solves (solve_local): 1232 / 342 / 106 / 39 samples -> one serial approx-chol substitute on the largest subdomain, the others idle
+
+## Forward substitution's dependency graph, sorted panel intercepts (elim_probe PROBE_DEPTH, AC)
+1M  46k firms  0.91M entries  levels 707  (395 under 4 wide)  work/critical path 30.3
+4M  185k       4.88M          1764        (1048)               32.7
+16M 743k       24.8M          3575        (2003)               35.8
+
+## AC2 (within's default split_merge=2) against AC (None), within's own solve
+sorting=1e4 near_shared 1M: AC2 518 it, setup 0.80 s, 7.8 ms/it, total 4.85 s | AC 347 it, setup 0.55 s, 7.0 ms/it, total 3.0 s
+sorting=1e4 intercepts:     AC2 25 it, setup 0.24, 3.9 ms/it | AC 24 it, setup 0.11, 3.2 ms/it
+sorting=1e4 independent:    AC2 34 it, setup 0.49, 6.8 ms/it | AC 35 it, setup 0.37, 6.3 ms/it
+mobility=1.0 near_shared:   AC2 31 it, setup 0.61, 6.3 ms/it | AC 31 it, setup 0.47, 5.9 ms/it
+mobility=0.05 near_shared:  AC2 2542 it, setup 0.25, 3.0 ms/it | AC 2549 it, setup 0.25, 3.0 ms/it

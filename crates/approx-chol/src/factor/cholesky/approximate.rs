@@ -120,6 +120,9 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
                 (steps, vertices[left].index())
             }
         };
+        if std::env::var("PROBE_DEPTH").is_ok() && n > PHASED_FROM {
+            steps.depth_trace(n);
+        }
         // Doubling past the estimate otherwise retains up to 2x the entries (+30% on grids).
         steps.neighbors.shrink_to_fit();
         steps.coefficients.shrink_to_fit();
@@ -1392,6 +1395,38 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
             neighbors: Vec::with_capacity(entries),
             coefficients: Vec::with_capacity(entries),
         }
+    }
+
+    /// Probe #547: the forward substitution's dependency depth, and its critical path in entries against all entries.
+    fn depth_trace(&self, n: usize) {
+        let (mut level, mut path) = (vec![0u32; n + 1], vec![0u64; n + 1]);
+        let mut end = 0;
+        for header in &self.headers {
+            let v = header.vertex.index();
+            let len = header.len.index();
+            let (lv, pv) = (level[v], path[v] + len as u64 + 1);
+            for &j in &self.neighbors[end..end + len] {
+                let j = j.index();
+                level[j] = level[j].max(lv + 1);
+                path[j] = path[j].max(pv);
+            }
+            end += len;
+        }
+        let depth = level.iter().max().copied().unwrap_or(0) + 1;
+        let critical = path.iter().max().copied().unwrap_or(0);
+        let work = (self.neighbors.len() + self.headers.len()) as u64;
+        // Levels' widths: how many columns per level, as a histogram summary.
+        let mut width = vec![0u32; depth as usize];
+        for header in &self.headers {
+            width[level[header.vertex.index()] as usize] += 1;
+        }
+        let narrow = width.iter().filter(|&&w| w < 4).count();
+        eprintln!(
+            "probe547 depth n={n} columns={} entries={} levels={depth} levels_under_4_wide={narrow} critical_entries={critical} work/critical={:.1}",
+            self.headers.len(),
+            self.neighbors.len(),
+            work as f64 / critical.max(1) as f64
+        );
     }
 
     /// Where the steps end: their headers, and their entries.
