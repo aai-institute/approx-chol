@@ -123,7 +123,10 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         // Doubling past the estimate otherwise retains up to 2x the entries (+30% on grids).
         steps.neighbors.shrink_to_fit();
         steps.coefficients.shrink_to_fit();
-        let pinned = ground.is_none().then_some(left);
+        let pinned = ground
+            .is_none()
+            .then_some(left)
+            .filter(|_| probe::stop_at().is_none() || std::env::var("PROBE_PIN").is_ok());
         if trace && n > PHASED_FROM {
             eprintln!(
                 "probe547 block_total_s={:.4} entries={}",
@@ -202,7 +205,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             None => pivots,
         };
         let t_tail = std::time::Instant::now();
-        self.pivot_all(draws, &mut steps, slots, sign, pivots);
+        let consumed = self.pivot_all(draws, &mut steps, slots, sign, pivots, never.is_none());
         if probe::traced() && pivots > PHASED_FROM {
             eprintln!(
                 "probe547 serial_pivots={pivots} serial_s={:.4}",
@@ -214,7 +217,9 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
                 t_tail.elapsed().as_secs_f64()
             );
         }
-        let left = never.unwrap_or_else(|| self.order.next_vertex());
+        let left = never
+            .or(consumed)
+            .unwrap_or_else(|| self.order.next_vertex());
         (steps, left)
     }
 
@@ -226,7 +231,8 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         slots: usize,
         sign: S,
         pivots: usize,
-    ) {
+        floating: bool,
+    ) -> Option<usize> {
         let Self {
             copies: split,
             graph,
@@ -242,9 +248,51 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             pivots / 50,
         ];
         let dd = probe::dd_sets() && pivots > PHASED_FROM;
+        let cond = probe::tail_cond_on() && pivots > PHASED_FROM;
+        let cond_marks = [pivots / 5, pivots / 10, pivots / 20, pivots / 50];
+        let (t_all, mut probing) = (std::time::Instant::now(), 0.0f64);
+        let stop = probe::stop_at()
+            .filter(|_| pivots > PHASED_FROM)
+            .map(|f| (f * pivots as f64) as usize);
+        let mut diagonal: Option<Vec<f64>> = None;
         for remaining in (0..pivots).rev() {
+            if stop == Some(remaining + 1) {
+                // Probe #547: the rest as Jacobi, each vertex's degree in the graph left.
+                let weight = |w: T| crate::widen(sign.magnitude(w));
+                diagonal = Some(
+                    (0..graph.n())
+                        .map(|v| graph.neighbors(v).map(|(_, _, w)| weight(w)).sum())
+                        .collect(),
+                );
+                if probe::traced() {
+                    eprintln!(
+                        "probe547 stop left={} at_s={:.4} entries={}",
+                        remaining + 1,
+                        t_all.elapsed().as_secs_f64(),
+                        steps.neighbors.len()
+                    );
+                }
+            }
+            if let Some(d) = &diagonal {
+                let v = order.next_vertex();
+                steps.push(v, (d[v], std::iter::empty()), slots);
+                continue;
+            }
             if dd && marks.contains(&remaining) {
                 probe::dd_stats(graph, order, sign, remaining + 1);
+            }
+            if cond && cond_marks.contains(&remaining) {
+                let at = t_all.elapsed().as_secs_f64() - probing;
+                let t = std::time::Instant::now();
+                probe::tail_cond(
+                    graph,
+                    sign,
+                    remaining + 1,
+                    pivots,
+                    at,
+                    steps.neighbors.len(),
+                );
+                probing += t.elapsed().as_secs_f64();
             }
             let v = order.next_vertex();
             fill.clear();
@@ -262,6 +310,22 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             // Its own pass: chained onto the neighbors, it cost unsigned 16-vertex paths +5-8%.
             order.update(graph, clique.dropped());
         }
+        let consumed = match (&diagonal, floating) {
+            (Some(d), true) if std::env::var("PROBE_PIN").is_err() => {
+                let v = order.next_vertex();
+                steps.push(v, (d[v], std::iter::empty()), slots);
+                Some(v)
+            }
+            _ => None,
+        };
+        if cond {
+            eprintln!(
+                "probe547 tailcond done pivots={pivots} pivot_all_s={:.4} entries={}",
+                t_all.elapsed().as_secs_f64() - probing,
+                steps.neighbors.len()
+            );
+        }
+        consumed
     }
 
     /// Probe #547: a fixed order, each vertex's list holding only its later neighbors; fill goes to the earlier end, so nothing is ever removed. Returns the vertex left.
@@ -997,6 +1061,125 @@ mod probe {
             member.iter_mut().for_each(|m| *m = false);
         }
         eprintln!("{line}");
+    }
+
+    pub(super) fn stop_at() -> Option<f64> {
+        std::env::var("PROBE_STOP")
+            .ok()
+            .and_then(|s| s.parse().ok())
+    }
+
+    pub(super) fn tail_cond_on() -> bool {
+        std::env::var("PROBE_TAILCOND").is_ok()
+    }
+
+    /// The graph left as a Laplacian: Jacobi-PCG iterations to each tolerance on a fixed right-hand side orthogonal to the constants, and λmax of `D⁻¹L` by power iteration.
+    pub(super) fn tail_cond<T: Real, I: Index, C: Copies, S: Sign<T, I>>(
+        graph: &EliminationGraph<T, I, C>,
+        sign: S,
+        left: usize,
+        pivots: usize,
+        at_s: f64,
+        entries: usize,
+    ) {
+        let n = graph.n();
+        let verts: Vec<usize> = (0..n).filter(|&v| graph.neighbors(v).len() > 0).collect();
+        let mut id = vec![usize::MAX; n];
+        for (k, &v) in verts.iter().enumerate() {
+            id[v] = k;
+        }
+        let k = verts.len();
+        let mut start = vec![0usize; k + 1];
+        let (mut to, mut w) = (Vec::new(), Vec::new());
+        let mut d = vec![0.0f64; k];
+        for (r, &v) in verts.iter().enumerate() {
+            for (u, _, x) in graph.neighbors(v) {
+                let x = widen(sign.magnitude(x));
+                to.push(id[u.index()]);
+                w.push(x);
+                d[r] += x;
+            }
+            start[r + 1] = to.len();
+        }
+        let lap = |x: &[f64], y: &mut [f64]| {
+            for r in 0..k {
+                let mut s = d[r] * x[r];
+                for e in start[r]..start[r + 1] {
+                    s -= w[e] * x[to[e]];
+                }
+                y[r] = s;
+            }
+        };
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        // λmax of D⁻¹L by power iteration.
+        let mut x: Vec<f64> = (0..k)
+            .map(|i| ((i * 2_654_435_761) % 1000) as f64 / 1000.0 - 0.5)
+            .collect();
+        let mut y = vec![0.0; k];
+        let mut lmax = 0.0;
+        for _ in 0..50 {
+            lap(&x, &mut y);
+            for r in 0..k {
+                y[r] /= d[r];
+            }
+            let norm = dot(&y, &y).sqrt();
+            lmax = norm / dot(&x, &x).sqrt();
+            for r in 0..k {
+                x[r] = y[r] / norm;
+            }
+        }
+        // Jacobi-PCG on L x = b, b ⟂ 1.
+        let mut b: Vec<f64> = (0..k)
+            .map(|i| (((i + 7) * 40_503) % 997) as f64 / 997.0)
+            .collect();
+        let mean = b.iter().sum::<f64>() / k as f64;
+        b.iter_mut().for_each(|v| *v -= mean);
+        let (mut xs, mut r) = (vec![0.0; k], b.clone());
+        let mut z: Vec<f64> = (0..k).map(|i| r[i] / d[i]).collect();
+        let mut p = z.clone();
+        let mut rz = dot(&r, &z);
+        let b0 = dot(&b, &b).sqrt();
+        let tols = [1e-1, 1e-2, 1e-4, 1e-8];
+        let mut hit = [0usize; 4];
+        let mut ap = vec![0.0; k];
+        for it in 1..=2000 {
+            lap(&p, &mut ap);
+            let alpha = rz / dot(&p, &ap);
+            for i in 0..k {
+                xs[i] += alpha * p[i];
+                r[i] -= alpha * ap[i];
+            }
+            let rel = dot(&r, &r).sqrt() / b0;
+            for (t, h) in tols.iter().zip(hit.iter_mut()) {
+                if *h == 0 && rel <= *t {
+                    *h = it;
+                }
+            }
+            if rel <= 1e-8 {
+                break;
+            }
+            for i in 0..k {
+                z[i] = r[i] / d[i];
+            }
+            let rz2 = dot(&r, &z);
+            let beta = rz2 / rz;
+            rz = rz2;
+            for i in 0..k {
+                p[i] = z[i] + beta * p[i];
+            }
+        }
+        let degs: Vec<usize> = (0..k).map(|r| start[r + 1] - start[r]).collect();
+        let (dmin, dmax) = (
+            degs.iter().min().copied().unwrap_or(0),
+            degs.iter().max().copied().unwrap_or(0),
+        );
+        eprintln!(
+            "probe547 tailcond left={left} frac={:.3} verts={k} ends={} mean_deg={:.1} deg_min={dmin} deg_max={dmax} lmax_DinvL={lmax:.3} pcg_1e-1={} pcg_1e-2={} pcg_1e-4={} pcg_1e-8={} elapsed_s={at_s:.4} entries_so_far={entries}",
+            left as f64 / pivots as f64,
+            to.len(),
+            to.len() as f64 / k.max(1) as f64,
+            hit[0], hit[1], hit[2], hit[3]
+        );
     }
 
     pub(super) fn traced() -> bool {

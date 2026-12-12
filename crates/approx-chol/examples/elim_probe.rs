@@ -53,6 +53,78 @@ impl Observations {
     }
 }
 
+fn env<V: std::str::FromStr>(name: &str, default: V) -> V {
+    (std::env::var(name).ok())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default)
+}
+
+/// An AKM-like panel as within's benchmarks draw it: Zipf firm sizes, workers moving with probability `AKM_MOBILITY` a year, a move staying in the firm's cluster (`f % AKM_CLUSTERS`) but for `AKM_CROSS` of them.
+fn akm(observations: usize, rng: &mut SmallRng) -> Bipartite {
+    use rand::RngExt;
+    let years: usize = env("AKM_YEARS", 10);
+    let clusters: usize = env("AKM_CLUSTERS", 100);
+    let (cross, mobility, zipf): (f64, f64, f64) = (
+        env("AKM_CROSS", 0.05),
+        env("AKM_MOBILITY", 0.1),
+        env("AKM_ZIPF", 1.0),
+    );
+    let workers = observations / years;
+    let firms = workers / WORKERS_PER_FIRM;
+    // Firm f's rank: a fixed scramble, so sizes don't follow clusters.
+    let weight = |f: usize| {
+        (((f as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) as f64 % firms as f64 + 1.0)
+            .powf(-zipf)
+    };
+    let cdf = |members: &[usize]| {
+        let mut sum = 0.0;
+        members
+            .iter()
+            .map(|&f| {
+                sum += weight(f);
+                sum
+            })
+            .collect::<Vec<f64>>()
+    };
+    let all: Vec<usize> = (0..firms).collect();
+    let all_cdf = cdf(&all);
+    let members: Vec<Vec<usize>> = (0..clusters)
+        .map(|c| (c..firms).step_by(clusters).collect())
+        .collect();
+    let cdfs: Vec<Vec<f64>> = members.iter().map(|m| cdf(m)).collect();
+    let pick = |m: &[usize], c: &[f64], u: f64| {
+        m[c.partition_point(|&x| x < u * c[c.len() - 1])
+            .min(m.len() - 1)]
+    };
+    let (mut left, mut right) = (
+        Vec::with_capacity(workers * years),
+        Vec::with_capacity(workers * years),
+    );
+    for w in 0..workers {
+        let mut f = pick(&all, &all_cdf, rng.random::<f64>());
+        for year in 0..years {
+            if year > 0 && rng.random::<f64>() < mobility {
+                f = match rng.random::<f64>() < cross {
+                    true => pick(&all, &all_cdf, rng.random::<f64>()),
+                    false => {
+                        let c = f % clusters;
+                        pick(&members[c], &cdfs[c], rng.random::<f64>())
+                    }
+                };
+            }
+            left.push(w as u32);
+            right.push(f as u32);
+        }
+    }
+    Bipartite {
+        n_left: workers,
+        n_right: firms,
+        left,
+        right,
+        values: None,
+    }
+}
+
 #[repr(C)]
 struct RusageInfoV4 {
     uuid: [u8; 16],
@@ -135,6 +207,22 @@ fn main() {
         "round_robin" => {
             let people = observations / PER_PERSON;
             let b = Bipartite::round_robin(people, people / WORKERS_PER_FIRM, PER_PERSON);
+            let rows = (b.left.iter().zip(&b.right))
+                .map(|(&w, &f)| (w, f, 1.0))
+                .collect();
+            let (workers, firms) = (b.n_left, b.n_right);
+            let b: &'static Bipartite = Box::leak(Box::new(b));
+            (
+                Box::new(move || b.view()),
+                Observations {
+                    workers,
+                    firms,
+                    rows,
+                },
+            )
+        }
+        "akm" => {
+            let b = akm(observations, &mut rng);
             let rows = (b.left.iter().zip(&b.right))
                 .map(|(&w, &f)| (w, f, 1.0))
                 .collect();
