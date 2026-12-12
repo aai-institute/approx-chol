@@ -234,13 +234,23 @@ fn chunked_sum<X: Copy + Sync, W: Batch<f64>>(
     let threads = pass_threads(x.len() * W::WIDTH, threads);
     let leaf = |(start, x): (usize, &[X])| Sum2::of(x, |i, x| term(start + i, x));
     let merge = |left: Sum2<W>, right| left.merge(right);
+    fold_chunks(x, leaf, merge, threads).total()
+}
+
+/// `leaf` of each [`SUM_CHUNK`] of `x` from its start, combined by `merge` in [`chunked_sum`]'s summation tree.
+fn fold_chunks<X: Sync, T: Send>(
+    x: &[X],
+    leaf: impl Fn((usize, &[X])) -> T + Sync,
+    merge: impl Fn(T, T) -> T + Sync,
+    threads: Threads,
+) -> T {
     let blocks = Blocks::new(x, SUM_CHUNK);
-    threads.fold_tree(blocks, leaf, merge).total()
+    threads.fold_tree(blocks, leaf, merge)
 }
 
 /// Ogita–Rump–Oishi Sum2 (SISC 26(6), 2005) in [`SUM2_LANES`] fixed TwoSum lanes: `n` terms land within `u|Σx| + γ²ₙ₋₁ Σ|x|` of their sum, `u = 2⁻⁵³` (`f64::EPSILON / 2`), `γₖ = ku/(1 − ku)`, Prop. 4.5's bound.
 ///
-/// Prop. 4.5 is proved for one cascade; the proof holds for the summation tree the lanes, merges and final fold make. The sum plus every TwoSum error is exact (4.2). An error is at most `u` times its TwoSum's sum (3.2), a float sum of the terms below it, so at most `u(1 + γₙ₋₁)` times their magnitudes (2.4). A term lies below at most `n − 1` TwoSums that join terms on both sides; the others add a padded or starting zero, exactly. So the errors total at most `(n − 1)u(1 + γₙ₋₁) Σ|x| = γₙ₋₁ Σ|x|`, (4.4) for a tree; the carries sum them in any order within `γₙ₋₂` of that (2.4), and (4.12) finishes unchanged.
+/// Prop. 4.5 is proved for one cascade; the proof holds for the summation tree the lanes, merges and final fold make. The sum plus every TwoSum error is exact (4.2). An error is at most `u` times its TwoSum's sum (3.2), a float sum of the terms below it, so at most `u(1 + γₙ₋₁)` times their magnitudes (2.4). A term lies below at most `n − 1` TwoSums that join terms on both sides; the others add a padded or starting zero, exactly. So the errors total at most `(n − 1)u(1 + γₙ₋₁) Σ|x| = γₙ₋₁ Σ|x|`, (4.4) for a summation tree; the carries sum them in any order within `γₙ₋₂` of that (2.4), and (4.12) finishes unchanged.
 #[derive(Clone, Copy)]
 struct Sum2<W = f64> {
     sums: [W; SUM2_LANES],
@@ -358,7 +368,7 @@ fn two_sum<W: Batch<f64>>(a: W, b: W) -> (W, W) {
 #[cfg(test)]
 mod tests {
     use super::{
-        argmax, chunked_sum, compensated_sum, grain, Blocks, Sum2, Threads, SPLIT_VALUES,
+        argmax, chunked_sum, compensated_sum, fold_chunks, grain, Sum2, Threads, SPLIT_VALUES,
         SUM2_LANES, SUM_CHUNK,
     };
 
@@ -435,13 +445,12 @@ mod tests {
         let exact = (n - n.div_ceil(SUM2_LANES)) as f64 + triples as f64;
         assert_eq!(chunked_sum(&values, |_, x| x, Threads::ONE), exact);
         // Each `1.0` meets its `1e16` in a merge, not in a lane: a merge that adds plainly loses it.
-        let plain = |left: Sum2, right: Sum2| Sum2 {
+        let add = |left: Sum2, right: Sum2| Sum2 {
             sums: std::array::from_fn(|l| left.sums[l] + right.sums[l]),
             carries: std::array::from_fn(|l| left.carries[l] + right.carries[l]),
         };
         let leaf = |(_, x): (usize, &[f64])| Sum2::of(x, |_, x| x);
-        let blocks = Blocks::new(&values[..], SUM_CHUNK);
-        let plain = Threads::ONE.fold_tree(blocks, leaf, plain).total();
+        let plain = fold_chunks(&values, leaf, add, Threads::ONE).total();
         assert_eq!(plain, exact - triples as f64, "a merge's carry unreached");
     }
 

@@ -45,7 +45,7 @@ take. "(not: …)" lists synonyms we don't use.
   $j \le i$, only. The CSC storage of a triangle is the CSR of the other.
 - **Symmetric up to rounding:** $|a_{ij} - a_{ji}|$ is within a tolerance relative to the entries.
 - **Summation tree** (not: tree, reduction tree): the binary tree in which a sum's partial sums
-  are added. Its shape fixes the sum's bits. Not a graph's **Tree** below.
+  are added. Its shape is part of the sum's bits. Not a graph's **Tree** below.
 
 ## Graph structure
 
