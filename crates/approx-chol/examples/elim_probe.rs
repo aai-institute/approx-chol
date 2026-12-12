@@ -125,6 +125,24 @@ fn akm(observations: usize, rng: &mut SmallRng) -> Bipartite {
     }
 }
 
+/// A panel written as `u32` (worker, firm) pairs.
+fn from_file(path: &str) -> Bipartite {
+    let bytes = std::fs::read(path).expect("panel file");
+    let words: Vec<u32> = (bytes.chunks_exact(4))
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect();
+    let (left, right): (Vec<u32>, Vec<u32>) = words.chunks_exact(2).map(|p| (p[0], p[1])).unzip();
+    let n_left = left.iter().max().map_or(0, |&m| m as usize + 1);
+    let n_right = right.iter().max().map_or(0, |&m| m as usize + 1);
+    Bipartite {
+        n_left,
+        n_right,
+        left,
+        right,
+        values: None,
+    }
+}
+
 #[repr(C)]
 struct RusageInfoV4 {
     uuid: [u8; 16],
@@ -221,8 +239,13 @@ fn main() {
                 },
             )
         }
-        "akm" => {
-            let b = akm(observations, &mut rng);
+        "akm" | "file" => {
+            let b = match shape {
+                "akm" => akm(observations, &mut rng),
+                _ => from_file(
+                    &std::env::var("PANEL").expect("PANEL=<path of u32 worker, firm pairs>"),
+                ),
+            };
             let rows = (b.left.iter().zip(&b.right))
                 .map(|(&w, &f)| (w, f, 1.0))
                 .collect();

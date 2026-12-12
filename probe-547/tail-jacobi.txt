@@ -24,3 +24,8 @@ akm 1M  mob 0.1 C=100 cross 0.05: main elim 0.003 s pcg 18 pcg_s 0.139 ; stop 0.
 akm 4M  mob 0.5 C=100 cross 0.05: main elim 0.042 s pcg 18 pcg_s 0.449 ; stop 0.2: pcg 37 ; 0.5: 40
 akm 4M  mob 0.5 C=20  cross 0.01: main elim 0.047 s pcg 20 pcg_s 0.466 ; stop 0.2: pcg 51 ; 0.5: 52
 akm 16M mob 0.5: main elim 0.219 s pcg 23 pcg_s 2.23 ; mob 0.1: elim 0.052 s pcg 21 pcg_s 2.40
+
+## within's sorted mover panel (akm_slopes "sorting=1e4": mobility 1.0, sorting 1e4, seed 42), intercepts only, PANEL file
+1M  firms 46k:  main elim 0.068 s (1.5 us/firm)  pcg 42 ; fixed-degree-par elim 0.071 s pcg 41
+4M  firms 185k: main elim 0.395 s (2.1 us/firm)  pcg 43 ; fixed-degree-par elim 0.362 s pcg 43
+16M firms 752k: main elim 2.82 s  (3.7 us/firm)  pcg 50 ; reduce 0.22 s, form 0.39 s, factor 24.8M entries
