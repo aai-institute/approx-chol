@@ -275,6 +275,22 @@ fn main() {
     let (factor, elim_s, elim_i, elim_peak) = phase(|| pool.install(|| formed.factor(budget)));
 
     let checksum = solve_checksum(&factor, obs.firms);
+    // One apply's time, median of 21, at one thread and at the budget.
+    let apply_ms = |t: Threads| {
+        let mut x: Vec<f64> = (0..obs.firms)
+            .map(|i| ((i * 7919) % 1000) as f64 - 500.0)
+            .collect();
+        let mut times: Vec<f64> = (0..21)
+            .map(|_| {
+                let t0 = Instant::now();
+                factor.apply(&mut x[..], t).expect("solves");
+                t0.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        times[10]
+    };
+    let (apply1_ms, apply_t_ms) = (apply_ms(Threads::ONE), pool.install(|| apply_ms(budget)));
     let (iterations, pcg_s) = pool.install(|| pcg_iterations(&obs, &factor, budget));
 
     let n = obs.firms;
@@ -282,7 +298,7 @@ fn main() {
         "shape={shape} obs={observations} threads={threads} firms={n} \
          reduce_s={reduce_s:.4} form_s={form_s:.4} elim_s={elim_s:.4} \
          elim_us_per_vertex={:.3} pcg_iters={iterations} pcg_s={pcg_s:.3} \
-         checksum={checksum:016x} \
+         checksum={checksum:016x} apply1_ms={apply1_ms:.3} apply_ms={apply_t_ms:.3} \
          reduce_gi={:.3} form_gi={:.3} elim_gi={:.3} \
          reduce_peak_b_per_obs={:.1} form_peak_b_per_obs={:.1} elim_peak_b_per_obs={:.1}",
         elim_s * 1e6 / n as f64,
