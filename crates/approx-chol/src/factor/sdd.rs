@@ -230,7 +230,6 @@ impl<T: Real, I: Index> RowSums<T, I> {
             sums.add(at + 1, t);
         }
         add(sums.by_ref());
-        // A stored zero couples nothing.
         let Ok(()) = sums.drain(|j, sum| {
             self.indices.push(j);
             self.values.push(-sum);

@@ -335,7 +335,6 @@ fn sum_rows<T: Real, J: PrimInt, I: Index>(
 
 /// One row's cells summed in column order, the current run's held out of `sums`.
 struct OpenRow<'a, I> {
-    /// One column past the row's, where the empty run stores its zero.
     sums: ColumnSums<'a, f64, I>,
     /// The column of the current run of cells and its sum so far; past the row's between rows.
     run: usize,
