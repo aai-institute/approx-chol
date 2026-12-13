@@ -436,6 +436,64 @@ pub(crate) fn tally_abs<T: Real>(
     sums[i] += sum;
 }
 
+/// One sparse row summed by column, each column's addends in arrival order: a sum per column, as wide as the row, and the columns touched, borrowed apart so the sums stay in registers.
+pub(crate) struct ColumnSums<'a, T, I> {
+    sums: &'a mut [T],
+    touched: &'a mut Vec<I>,
+}
+
+impl<'a, T: Real, I: Index> ColumnSums<'a, T, I> {
+    /// Over `sums`, all zero, and `touched`, empty, as [`drain`](Self::drain) leaves them.
+    pub(crate) fn new(sums: &'a mut [T], touched: &'a mut Vec<I>) -> Self {
+        Self { sums, touched }
+    }
+
+    /// Borrowed again, for a closure that takes it.
+    pub(crate) fn by_ref(&mut self) -> ColumnSums<'_, T, I> {
+        ColumnSums::new(self.sums, self.touched)
+    }
+
+    /// No zero test on `w`: it costs the exact rows 6-8%, so [`drain`](Self::drain) drops what a zero addend leaves.
+    #[inline(always)]
+    pub(crate) fn add(&mut self, column: usize, w: T) {
+        let sum = self.open(column);
+        self.store(column, sum + w);
+    }
+
+    /// `column`'s sum so far, `column` touched where it reads zero: a column that returns to zero is touched again, and drains once.
+    #[inline(always)]
+    pub(crate) fn open(&mut self, column: usize) -> T {
+        let sum = self.sums[column];
+        if sum == T::zero() {
+            self.touched.push(I::from_index(column));
+        }
+        sum
+    }
+
+    /// `sum` as `column`'s, which [`open`](Self::open) touched.
+    #[inline(always)]
+    pub(crate) fn store(&mut self, column: usize, sum: T) {
+        self.sums[column] = sum;
+    }
+
+    /// Each nonzero sum by ascending column to `emit`, the row left empty: a column touched twice reads zero the second time.
+    #[inline(always)]
+    pub(crate) fn drain<E>(
+        &mut self,
+        mut emit: impl FnMut(I, T) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.touched.sort_unstable();
+        for &j in self.touched.iter() {
+            let sum = std::mem::replace(&mut self.sums[j.index()], T::zero());
+            if sum != T::zero() {
+                emit(j, sum)?;
+            }
+        }
+        self.touched.clear();
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
