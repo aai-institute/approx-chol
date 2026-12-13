@@ -92,6 +92,21 @@ fn on_tasks(tasks: usize, work: impl Fn() + Sync) {
 impl<T: Real, I: Index> ApproximateCholesky<T, I> {
     /// Whether [`substitute_on`](Self::substitute_on) shares this factor's work under `threads`.
     pub(in crate::factor) fn parallel(&self, threads: Threads) -> bool {
+        // PROBE(#581) reach: each factor size an apply meets, with its budget, once.
+        if std::env::var_os("PROBE_REACH").is_some() {
+            static SEEN: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+            let key = (self.neighbors.len(), threads.tasks());
+            let mut seen = SEEN.lock().expect("reach log");
+            if !seen.contains(&key) {
+                seen.push(key);
+                eprintln!(
+                    "[reach581] entries={} tasks={} pool={}",
+                    key.0,
+                    key.1,
+                    rayon::current_num_threads()
+                );
+            }
+        }
         path() != Path::Serial
             && (threads.tasks() > 1 || std::env::var_os("PROBE_FORCE").is_some())
             && self.neighbors.len() >= par_min()

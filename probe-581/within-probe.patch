@@ -1,0 +1,131 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index f61c36a..43d4dab 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -25,9 +25,7 @@ checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
+ 
+ [[package]]
+ name = "approx-chol"
+-version = "0.9.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7384deb29317ec09913a066015f0a92de6dc977b619bf2c1677f6263fabcc762"
++version = "0.10.0"
+ dependencies = [
+  "dyn-stack",
+  "inflight",
+diff --git a/Cargo.toml b/Cargo.toml
+index dd2357d..61da562 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -38,3 +38,4 @@ codegen-units = 1
+ [profile.profiling]
+ inherits = "release"
+ debug = "line-tables-only"
++
+diff --git a/crates/schwarz-precond/src/schwarz/preconditioner.rs b/crates/schwarz-precond/src/schwarz/preconditioner.rs
+index c83ea4c..649b704 100644
+--- a/crates/schwarz-precond/src/schwarz/preconditioner.rs
++++ b/crates/schwarz-precond/src/schwarz/preconditioner.rs
+@@ -148,7 +148,10 @@ impl<S: LocalSolver> SchwarzPreconditioner<S> {
+         let [all, one] = Self::LOCAL_BUDGETS;
+         let [at_all, at_one] = &self.workspaces;
+         let threads = all.tasks();
+-        if self.outer_capacity < threads as f64 * Self::OUTER_CAPACITY_TARGET {
++        // PROBE(approx-chol#581): every local solve on every thread, so a large factor's substitution can share them.
++        if std::env::var_os("PROBE_LOCAL_ALL").is_some()
++            || self.outer_capacity < threads as f64 * Self::OUTER_CAPACITY_TARGET
++        {
+             (all, at_all)
+         } else {
+             (one, at_one)
+diff --git a/crates/within/Cargo.toml b/crates/within/Cargo.toml
+index 50d5129..597fe26 100644
+--- a/crates/within/Cargo.toml
++++ b/crates/within/Cargo.toml
+@@ -12,7 +12,7 @@ categories.workspace = true
+ 
+ [dependencies]
+ schwarz-precond = { workspace = true, features = ["serde"] }
+-approx-chol = { version = "0.9.0", features = ["serde"] }
++approx-chol = { path = "/private/tmp/claude-501/-Users-kristof-Projects-numfaber/af4d4b5c-84fb-4b11-a0ef-88940dd10244/scratchpad/p581/crates/approx-chol", features = ["serde"] }
+ inflight.workspace = true
+ serde = { workspace = true, features = ["rc"] }
+ postcard.workspace = true
+diff --git a/crates/within/src/precond/schwarz/pairs.rs b/crates/within/src/precond/schwarz/pairs.rs
+index 4b8723e..7c9ef05 100644
+--- a/crates/within/src/precond/schwarz/pairs.rs
++++ b/crates/within/src/precond/schwarz/pairs.rs
+@@ -132,10 +132,13 @@ fn pair_factor<'d>(
+ pub(super) fn pair_blocks<'d>(design: &'d ReducedDesign<'_>) -> Vec<PairBlock<'d>> {
+     let layout = design.layout();
+     let channels: Vec<(Channel, Range<usize>)> = design.unknowns().channels(layout).collect();
+-    let block = |pair, shape| PairBlock {
+-        pair,
+-        factor: pair_factor(design, pair),
+-        shape,
++    let block = |pair, shape| {
++        probe_dump(design, pair, &shape);
++        PairBlock {
++            pair,
++            factor: pair_factor(design, pair),
++            shape,
++        }
+     };
+     let mut blocks = Vec::new();
+     for (i, (rows, at_rows)) in channels.iter().enumerate() {
+@@ -180,13 +183,13 @@ pub(super) fn form(
+     let stage = match &shape {
+         BlockShape::Kept { .. } => {
+             let reduced = Sgdd::reduce(factor, scaling, Threads::All).map_err(failed)?;
+-            admit(&mut reduced.clamps().map(|c| c.clamp()))?;
++            admit(&mut reduced.components().filter_map(|c| c.clamp()))?;
+             Stage::Kept(reduced, approx)
+         }
+         BlockShape::Complement { side, .. } => {
+             let reduced =
+                 Complement::reduce_onto(factor, *side, scaling, Threads::All).map_err(failed)?;
+-            admit(&mut reduced.clamps().map(|c| c.clamp()))?;
++            admit(&mut reduced.components().filter_map(|c| c.clamp()))?;
+             Stage::Complement(reduced.form(approx, Threads::All))
+         }
+     };
+@@ -218,3 +221,39 @@ impl FormedPair {
+         (inverse, move |vertex| shape.unknown(vertex))
+     }
+ }
++
++/// PROBE(approx-chol#581): `PROBE_DUMP_DIR`, each pair block's factor and shape, in #561's `ACDUMP01` format.
++fn probe_dump(design: &ReducedDesign<'_>, pair: ChannelPair, shape: &BlockShape) {
++    let Some(dir) = std::env::var_os("PROBE_DUMP_DIR") else {
++        return;
++    };
++    let (rows, cols) = (design.channel_block(pair.rows), design.channel_block(pair.cols));
++    let kind: u64 = match shape {
++        BlockShape::Kept { .. } => 2,
++        BlockShape::Complement { side: Side::Left, .. } => 0,
++        BlockShape::Complement { side: Side::Right, .. } => 1,
++    };
++    let s = design.sqrt_weights();
++    let mut out: Vec<u8> = Vec::new();
++    let header = [
++        rows.n_levels as u64,
++        cols.n_levels as u64,
++        rows.levels.len() as u64,
++        kind,
++        rows.loading.is_some() as u64,
++        cols.loading.is_some() as u64,
++        s.is_some() as u64,
++    ];
++    out.extend(b"ACDUMP01");
++    header.iter().for_each(|v| out.extend(v.to_le_bytes()));
++    rows.levels.iter().for_each(|v| out.extend(v.to_le_bytes()));
++    cols.levels.iter().for_each(|v| out.extend(v.to_le_bytes()));
++    for arr in [rows.loading, cols.loading, s].into_iter().flatten() {
++        arr.iter().for_each(|v| out.extend(v.to_le_bytes()));
++    }
++    let name = format!(
++        "t{}c{}_t{}c{}_k{kind}.bin",
++        pair.rows.term, pair.rows.column, pair.cols.term, pair.cols.column
++    );
++    std::fs::write(std::path::Path::new(&dir).join(name), out).expect("dump written");
++}
