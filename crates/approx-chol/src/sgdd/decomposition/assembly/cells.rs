@@ -25,10 +25,10 @@ pub(super) fn cross<T: Real, J: PrimInt + Sync, I: Index>(
     Accumulator::of::<T, I>(n_left, v.n() - n_left, v.n_columns()).cross(v, n_left, threads)
 }
 
-/// The fewest columns of `V` a piece of rows takes: below it the rows stay on the calling thread. `benches/complement.rs` on four threads, 4M–40M round-robin, uniform and slope panels: 2¹⁴ and 2¹⁸ were not told apart from it, one round each under load 4–18 (cells within ±30%, none ahead across shapes); not swept on more threads.
+/// The fewest columns of `V` a piece of rows takes: below it the rows stay on the calling thread. `benches/complement.rs` on four threads, 4M–40M round-robin, uniform and slope panels: 2¹⁴ and 2¹⁸ were not told apart from it, one round each under load 4–18 (cells within ±30%, none ahead across shapes). On twelve threads, 4M–40M, the same shapes from a warm process against the default run twice: no value outside that A/A spread (0.93–1.08 at 40M), under load 20–56.
 const PIECE_MIN_COLUMNS: usize = 1 << 16;
 
-/// Pieces per task, so a long row in one piece doesn't hold up the rest. In the same sweep, with the merge's runs per task alike, 1, 2 and 8 were not told apart from it either.
+/// Pieces per task, so a long row in one piece doesn't hold up the rest. In the same sweeps, on four and twelve threads, with the merge's runs per task alike, 1, 2 and 8 were not told apart from it either.
 const PIECES_PER_TASK: usize = 4;
 
 /// within's cap on the dense table, about 40 MB.
