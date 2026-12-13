@@ -1,5 +1,9 @@
-use approx_chol::input::{BipartiteFactorWidth2, FactorWidth1, FactorWidth2, Side};
-use approx_chol::{factorize, factorize_complement, ApproxInverse, Config, ScalingPolicy};
+use approx_chol::input::{
+    BipartiteFactorWidth2, FactorWidth1, FactorWidth2, Laplacian, Sddm, Side,
+};
+use approx_chol::{
+    factorize, factorize_complement, factorize_with, ApproxInverse, Config, ScalingPolicy,
+};
 use rstest::rstest;
 
 use crate::common::entry::only;
@@ -91,4 +95,42 @@ fn a_grams_components_are_listed_by_lowest_vertex() {
     let floats: Vec<bool> = factor.components().map(|c| c.floats()).collect();
     assert_eq!(vertices(&factor), [vec![0, 1, 2], vec![3, 4, 5]]);
     assert_eq!(floats, [false, true], "the frustrated triangle first");
+}
+
+/// An edge `0–1` grounded at `0` beside a lone vertex `2`.
+fn edge_and_lone_vertex() -> ApproxInverse {
+    let edge = Laplacian::new(3, &[0u32], &[1]).expect("valid edge");
+    let sddm = Sddm::new(edge, &[1.0, 0.0, 2.0]).expect("grounded");
+    factorize_with(sddm, Config::default(), ScalingPolicy::default()).expect("factors")
+}
+
+/// A path `0–1–2–3` grounded at `0`, factored approximately.
+fn approximate_path() -> ApproxInverse {
+    let path = Laplacian::new(4, &[0u32, 1, 2], &[1, 2, 3]).expect("valid path");
+    let sddm = Sddm::new(path, &[1.0, 0.0, 0.0, 0.0]).expect("grounded");
+    let config = Config {
+        exact_max_dim: 0,
+        ..Config::default()
+    };
+    factorize_with(sddm, config, ScalingPolicy::default()).expect("factors")
+}
+
+/// Two left vertices joined to one right one, so the left side is eliminated.
+fn eliminated_side() -> ApproxInverse {
+    factorize(gram(2, 1, &complete(&[0, 1], &[0]))).expect("factors")
+}
+
+/// `nnz` counts the entries each kind of factor stores, its diagonal included.
+#[rstest]
+// The edge's dense packed triangle, 2·3/2, and the lone vertex's pivot.
+#[case::dense_and_lone(edge_and_lone_vertex, 3 + 1)]
+// Four steps' headers, and one neighbor each but the last's.
+#[case::approximate(approximate_path, 4 + 3)]
+// Two eliminated rows of one cross entry and a pivot each; the kept vertex floats, its gauge stores nothing.
+#[case::eliminated(eliminated_side, 2 * (1 + 1))]
+fn nnz_counts_the_entries_of_l_stored(
+    #[case] factor: fn() -> ApproxInverse,
+    #[case] entries: usize,
+) {
+    assert_eq!(factor().nnz(), entries);
 }

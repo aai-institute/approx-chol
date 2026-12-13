@@ -49,6 +49,7 @@ fn measure(name: &str, fixture: &Fixture, b: &[f64], arm: &str, config: Config) 
         let taken = pcg_iterations(apply, precondition, b, TOLERANCE, MAX_ITERATIONS);
         let taken = taken.unwrap_or(usize::MAX);
         let entries = factor.nnz();
+        assert!(entries > 0, "a factor stores entries");
         iterations.push(taken);
         nnz.push(entries);
         work.push(taken.saturating_mul(entries + nnz_a));

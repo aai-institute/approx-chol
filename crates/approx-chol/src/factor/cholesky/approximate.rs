@@ -450,8 +450,13 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
     }
 
     /// Where the steps end: their headers, and their entries.
-    pub(super) fn ends(&self) -> (usize, usize) {
+    fn ends(&self) -> (usize, usize) {
         (self.headers.len(), self.neighbors.len())
+    }
+
+    /// Entries of `L` it stores: a step's header is its diagonal entry, then its neighbors.
+    pub(super) fn nnz(&self) -> usize {
+        self.headers.len() + self.neighbors.len()
     }
 
     /// The steps past `from` renumbered by `vertex`, pivots and neighbors.

@@ -77,16 +77,13 @@ impl<T: Real, I: Index> Cholesky<T, I> {
         self.n - usize::from(self.triangular.pinned().is_some())
     }
 
-    /// Entries of `L` it stores, its diagonal included: the dense packed triangle, or a header per step and its neighbors.
+    /// Entries of `L` it stores: the dense packed triangle, explicit zeros included, or the steps'.
     pub(super) fn nnz(&self) -> usize {
         match &self.triangular {
             Triangular::Dense(packed, _) => packed.len(),
             Triangular::Folded(steps, _)
             | Triangular::Cover(steps, _)
-            | Triangular::Signed(steps) => {
-                let (headers, neighbors) = steps.ends();
-                headers + neighbors
-            }
+            | Triangular::Signed(steps) => steps.nnz(),
         }
     }
 

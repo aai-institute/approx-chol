@@ -315,67 +315,6 @@ fn the_inverse_pivots_count_the_lone_vertices() {
     serde_json::from_value::<ApproxInverse>(more).expect_err("more lone vertices than listed");
 }
 
-/// Entries of `L` the JSON payload stores: each block's packed triangle or steps' headers and neighbors, its eliminated rows and their pivots, and the lone vertices' pivots.
-fn payload_nnz(v: &serde_json::Value) -> usize {
-    let len = |value: &serde_json::Value| value.as_array().unwrap().len();
-    let blocks = v[1][2].as_object().unwrap().values().next().unwrap();
-    let steps = |steps: &serde_json::Value| len(&steps["headers"]) + len(&steps["neighbors"]);
-    let mut count = len(&v[1][3]);
-    for block in blocks.as_array().unwrap() {
-        let (kind, triangular) = (block["cholesky"]["triangular"].as_object().unwrap())
-            .iter()
-            .next()
-            .unwrap();
-        count += match kind.as_str() {
-            "Dense" => len(&triangular[0]),
-            "Folded" | "Cover" => steps(&triangular[0]),
-            _ => steps(triangular),
-        };
-        let elimination = &block["elimination"];
-        if !elimination.is_null() {
-            count += len(&elimination["cross"]["indices"]) + len(&elimination["inv_pivot"]);
-        }
-    }
-    count
-}
-
-/// Three paths, the first floating, four vertices no entry couples, and a frustrated triangle.
-fn paths_lone_vertices_and_a_triangle() -> Vec<Vec<f64>> {
-    let mut m = vec![vec![0.0; 67]; 67];
-    for i in (0..59).filter(|i| i % 20 != 19) {
-        m[i][i] += 1.0;
-        m[i + 1][i + 1] += 1.0;
-        (m[i][i + 1], m[i + 1][i]) = (-1.0, -1.0);
-    }
-    (20..64).for_each(|i| m[i][i] += if i < 60 { 0.5 } else { 1.0 });
-    let triangle = [[2.0, -1.0, 1.0], [-1.0, 2.0, -1.0], [1.0, -1.0, 2.0]];
-    for (i, row) in triangle.iter().enumerate() {
-        m[64 + i][64..].copy_from_slice(row);
-    }
-    m
-}
-
-/// `nnz` counts what the payload stores, on factors of several components and lone vertices under each route.
-#[test]
-fn nnz_counts_the_entries_the_payload_stores() {
-    let (ptrs, columns, values) = dense_csr(&paths_lone_vertices_and_a_triangle());
-    for config in configs() {
-        let csr = CsrRef::new(67, &ptrs, &columns, &values).unwrap();
-        let lone = factorize_with(csr, config, ScalingPolicy::default()).unwrap();
-        let v = serde_json::to_value(&lone).unwrap();
-        assert_eq!(v[1][3].as_array().unwrap().len(), 4, "four lone vertices");
-        assert_eq!(
-            lone.components().len(),
-            8,
-            "three paths and a triangle beside them"
-        );
-        for factor in factors(config).iter().chain([&lone]) {
-            let v = serde_json::to_value(factor).unwrap();
-            assert_eq!(factor.nnz(), payload_nnz(&v));
-        }
-    }
-}
-
 /// 0.6.0's JSON lacks `exact_max_dim` and `complement`, 0.7.0's states `split_merge`, not `sampling`: each is rejected, not read as the default.
 #[rstest]
 #[case::default(r#"{"seed":0,"split_merge":null,"backend":{"ExactBelow":{"max_dim":24,"on_failure":"FallBackToApproximate"}}}"#)]

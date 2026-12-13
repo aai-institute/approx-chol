@@ -122,7 +122,7 @@ impl<T: Real> ApproxInverse<T> {
         self.coupled.all.steps + self.inverse_pivots.len()
     }
 
-    /// Entries of `L` stored over every component, its diagonal included: a coupled component's eliminated rows with their pivots and its Cholesky's entries, an isolated vertex's pivot.
+    /// Entries of `L` stored over every component, its diagonal included, counted as scipy's `nnz` counts stored values: a dense factor's whole packed triangle, explicit zeros too, an approximate one's steps and their neighbors, eliminated rows with their pivots, and an isolated vertex's pivot.
     pub fn nnz(&self) -> usize {
         let coupled = on!(&self.blocks, blocks => blocks.iter().map(Block::nnz).sum::<usize>());
         coupled + self.inverse_pivots.len()
@@ -403,7 +403,6 @@ pub(crate) struct Block<T, I> {
 }
 
 impl<T: Real, I: Index> Block<T, I> {
-    /// Entries of `L` it stores, its eliminated rows' and its Cholesky's.
     fn nnz(&self) -> usize {
         let eliminated = (self.elimination.as_deref()).map_or(0, BlockElimination::nnz);
         eliminated + self.cholesky.nnz()
