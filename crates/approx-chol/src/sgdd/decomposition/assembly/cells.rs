@@ -4,7 +4,7 @@ use inflight::parallel::Pieces;
 use num_traits::PrimInt;
 
 use crate::input::{Column, FactorWidth2};
-use crate::storage::Rows;
+use crate::storage::{ColumnSums, Rows};
 use crate::{in_range, narrow, widen, BuildError, Index, Real, Threads};
 
 /// `A`'s strict upper triangle; `pair` sees each nonzero cell's ends.
@@ -174,37 +174,27 @@ fn sum_cells<T: Real, J: PrimInt, I: Index>(
     );
     drop(cursor);
     let n_cols = v.n() - first_column;
-    let mut sums = vec![0.0_f64; n_cols];
-    let mut touched: Vec<I> = Vec::new();
+    let (mut dense, mut touched) = (vec![0.0; n_cols], Vec::<I>::new());
+    let mut sums = ColumnSums::new(&mut dense, &mut touched);
     let mut ptrs = Vec::with_capacity(starts.len());
     ptrs.push(0);
     let mut out = 0;
     for (i, span) in starts.windows(2).enumerate() {
         for p in span[0]..span[1] {
-            let j = columns[p];
-            // A cell cancelling to zero mid-row is pushed again; the dedup absorbs it.
-            if sums[j.index()] == 0.0 {
-                touched.push(j);
-            }
-            sums[j.index()] += cells[p];
+            sums.add(columns[p].index(), cells[p]);
         }
-        touched.sort_unstable();
-        touched.dedup();
         // Written in place: a row's sums never outnumber its own bucket, already read.
-        for &j in &touched {
-            let cell = std::mem::take(&mut sums[j.index()]);
-            if cell != 0.0 {
-                pair(i, first_column + j.index());
-                columns[out] = j;
-                cells[out] = widen(admit::<T>(i, cell)?);
-                out += 1;
-            }
-        }
-        touched.clear();
+        sums.drain(|j, cell| {
+            pair(i, first_column + j.index());
+            columns[out] = j;
+            cells[out] = widen(admit::<T>(i, cell)?);
+            out += 1;
+            Ok(())
+        })?;
         ptrs.push(out);
     }
     // Freed before the shrinks reallocate, as they set the reduction's peak.
-    drop((starts, sums));
+    drop((starts, dense));
     columns.truncate(out);
     columns.shrink_to_fit();
     cells.truncate(out);
@@ -310,10 +300,12 @@ fn sum_rows<T: Real, J: PrimInt, I: Index>(
     values: &mut [T],
     counts: &mut [usize],
 ) -> Result<(), BuildError> {
-    let mut row = OpenRow::new(v.n() - n_left);
+    let (n_cols, mut touched) = (v.n() - n_left, Vec::new());
+    let mut sums = vec![0.0; n_cols + 1];
+    let mut row = OpenRow::new(n_cols, ColumnSums::new(&mut sums, &mut touched));
     let (n_rows, mut open, mut out) = (counts.len(), 0, 0);
     let mut done = Ok(());
-    let mut close = |row: &mut OpenRow<I>, open: &mut usize| {
+    let mut close = |row: &mut OpenRow<'_, I>, open: &mut usize| {
         // The first failed drain stands: a later row would overwrite it.
         if done.is_ok() {
             let (i, before) = (first_row + *open, out);
@@ -341,23 +333,24 @@ fn sum_rows<T: Real, J: PrimInt, I: Index>(
     done
 }
 
-/// One row's cells summed in column order, each column's first cell marking it touched.
-struct OpenRow<I> {
-    /// One slot past the columns, where the empty run stores its zero.
-    sums: Vec<f64>,
-    touched: Vec<I>,
-    /// The column of the current run of cells and its sum so far, held out of `sums`.
+/// One row's cells summed in column order, the current run's held out of `sums`.
+struct OpenRow<'a, I> {
+    /// One column past the row's, where the empty run stores its zero.
+    sums: ColumnSums<'a, f64, I>,
+    /// The column of the current run of cells and its sum so far; past the row's between rows.
     run: usize,
     sum: f64,
+    past: usize,
 }
 
-impl<I: Index> OpenRow<I> {
-    fn new(n_cols: usize) -> Self {
+impl<'a, I: Index> OpenRow<'a, I> {
+    /// A row of `n_cols` columns, summed in `sums` one wider.
+    fn new(n_cols: usize, sums: ColumnSums<'a, f64, I>) -> Self {
         Self {
-            sums: vec![0.0; n_cols + 1],
-            touched: Vec::new(),
+            sums,
             run: n_cols,
             sum: 0.0,
+            past: n_cols,
         }
     }
 
@@ -365,13 +358,9 @@ impl<I: Index> OpenRow<I> {
     fn add(&mut self, j: I, cell: f64) {
         // A run sums in a register: through `sums`, each cell waited on the last one's store.
         if j.index() != self.run {
-            self.sums[self.run] = self.sum;
+            self.sums.store(self.run, self.sum);
             self.run = j.index();
-            self.sum = self.sums[self.run];
-            // A column met again after cancelling to zero is pushed again; the dedup absorbs it.
-            if self.sum == 0.0 {
-                self.touched.push(j);
-            }
+            self.sum = self.sums.open(self.run);
         }
         self.sum += cell;
     }
@@ -380,20 +369,11 @@ impl<I: Index> OpenRow<I> {
     #[inline(always)]
     fn drain(
         &mut self,
-        mut emit: impl FnMut(I, f64) -> Result<(), BuildError>,
+        emit: impl FnMut(I, f64) -> Result<(), BuildError>,
     ) -> Result<(), BuildError> {
-        self.sums[self.run] = self.sum;
-        (self.run, self.sum) = (self.sums.len() - 1, 0.0);
-        self.touched.sort_unstable();
-        self.touched.dedup();
-        for &j in &self.touched {
-            let cell = std::mem::take(&mut self.sums[j.index()]);
-            if cell != 0.0 {
-                emit(j, cell)?;
-            }
-        }
-        self.touched.clear();
-        Ok(())
+        self.sums.store(self.run, self.sum);
+        (self.run, self.sum) = (self.past, 0.0);
+        self.sums.drain(emit)
     }
 }
 
@@ -483,13 +463,13 @@ mod tests {
         }
     }
 
-    /// Ascending left ends, a row cancelling to zero and rows with no cell: read in place, the rows match the table's.
+    /// Ascending left ends, a column cancelling to zero and met again, and rows with no cell: read in place, the rows match the table's.
     #[test]
     fn ascending_rows_read_in_place_sum_as_the_table() {
-        let left = [0, 0, 0, 2, 2, 2, 5, 5, 6, 6, 9];
-        let right = [3, 1, 3, 0, 0, 2, 4, 1, 4, 4, 0];
-        let x = [1.0, 2.0, -1.0, 1.0, 0.5, 1.25, 2.0, 2.0, 1.0, 3.0, 1.0];
-        let y = [1.0, 0.25, 1.0, 1.5, -1.5, 1.0, 0.75, -0.75, -1.0, 1.0, -0.5];
+        let left = [0, 0, 0, 0, 0, 2, 2, 2, 6, 6, 9];
+        let right = [3, 1, 3, 1, 3, 0, 0, 2, 4, 4, 0];
+        let x = [1.0, 2.0, -1.0, 1.0, 2.0, 1.0, 0.5, 1.25, 1.0, 3.0, 1.0];
+        let y = [1.0, 0.25, 1.0, -0.25, 1.0, 1.5, -1.5, 1.0, -1.0, 1.0, -0.5];
         let n_left = 12;
         let gram = BipartiteFactorWidth2::new(
             FactorWidth1::valued(n_left, &left, &x).unwrap(),

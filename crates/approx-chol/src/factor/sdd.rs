@@ -1,9 +1,11 @@
 //! The SDD matrix a block's Cholesky factors: `M` itself or its Gremban cover, and the rows that form it.
 
+use std::convert::Infallible;
+
 use super::config::{Config, CoverSurplus, FrustratedRoute};
 use super::sign::cancel;
 use crate::sgdd::{Balance, FactorTail, Grounding};
-use crate::storage::{Rows, UpperAdjacency};
+use crate::storage::{ColumnSums, Rows, UpperAdjacency};
 use crate::{narrow, widen, Batch, Index, Real, Threads};
 
 /// An SDD matrix, a signed graph's Laplacian plus a surplus: `M` itself, its off-diagonal nonpositive or of either sign, or `M`'s Gremban cover on two interleaved sheets, each vertex's copies sharing its surplus.
@@ -207,21 +209,6 @@ struct RowSums<T, I> {
     values: Vec<T>,
 }
 
-/// The row a task sums, dense: each column's sum and the columns touched, kept out of the rows it returns: under `All` the exact rows cut hundreds of chunks, each holding one as wide as the rows until joined.
-struct DenseRow<T, I> {
-    sums: Vec<T>,
-    touched: Vec<I>,
-}
-
-impl<T: Real, I: Index> DenseRow<T, I> {
-    fn new(columns: usize) -> Self {
-        Self {
-            sums: vec![T::zero(); columns],
-            touched: Vec::new(),
-        }
-    }
-}
-
 impl<T: Real, I: Index> RowSums<T, I> {
     fn new() -> Self {
         Self {
@@ -231,32 +218,24 @@ impl<T: Real, I: Index> RowSums<T, I> {
         }
     }
 
-    /// One row summed in `dense`, and where `ground` twists row `at`, a cover's `k⁺`, its edge to `k⁻` first, where the column sorts.
+    /// One row summed in `sums`, and where `ground` twists row `at`, a cover's `k⁺`, its edge to `k⁻` first, where the column sorts.
     fn row(
         &mut self,
-        dense: &mut DenseRow<T, I>,
+        mut sums: ColumnSums<'_, T, I>,
         ground: Option<&[T]>,
         at: usize,
         add: impl FnOnce(ColumnSums<'_, T, I>),
     ) {
-        let mut sums = ColumnSums {
-            sums: &mut dense.sums,
-            touched: &mut dense.touched,
-        };
         if let Some(t) = ground.filter(|_| at % 2 == 0).map(|g| twist(g[at / 2])) {
             sums.add(at + 1, t);
         }
-        add(sums);
-        dense.touched.sort_unstable();
-        for &j in &dense.touched {
-            let sum = std::mem::replace(&mut dense.sums[j.index()], T::zero());
-            // A stored zero couples nothing, and a column pushed twice reads zero the second time.
-            if sum != T::zero() {
-                self.indices.push(j);
-                self.values.push(-sum);
-            }
-        }
-        dense.touched.clear();
+        add(sums.by_ref());
+        // A stored zero couples nothing.
+        let Ok(()) = sums.drain(|j, sum| {
+            self.indices.push(j);
+            self.values.push(-sum);
+            Ok::<_, Infallible>(())
+        });
         self.ptrs.push(self.indices.len());
     }
 
@@ -278,22 +257,23 @@ impl<T: Real, I: Index> RowSums<T, I> {
         self.ptrs.push(self.indices.len());
     }
 
-    /// `len` rows more over `columns` columns, `write(rows, dense, i)` closing row `i`'s; split across threads in chunks of at least `min_len` rows in order, each chunk summing alone in its own dense, so the bits match at any count.
+    /// `len` rows more over `columns` columns, `write(rows, sums, i)` closing row `i`'s; split across threads in chunks of at least `min_len` rows in order, each chunk summing alone in its own sums, so the bits match at any count. The sums stay out of the rows a chunk returns: under `All` the exact rows cut hundreds of chunks, each holding sums as wide as the rows until joined.
     fn extend(
         &mut self,
         columns: usize,
         len: usize,
         min_len: usize,
         threads: Threads,
-        write: impl Fn(&mut Self, &mut DenseRow<T, I>, usize) + Sync,
+        write: impl Fn(&mut Self, ColumnSums<'_, T, I>, usize) + Sync,
     ) {
         if threads.per_task(len, min_len).is_none() {
-            let mut dense = DenseRow::new(columns);
-            return (0..len).for_each(|i| write(self, &mut dense, i));
+            let (mut sums, mut touched) = (vec![T::zero(); columns], Vec::new());
+            return (0..len).for_each(|i| write(self, ColumnSums::new(&mut sums, &mut touched), i));
         }
         let parts = threads.map_chunks(0..len, min_len, |_, chunk| {
-            let (mut rows, mut dense) = (Self::new(), DenseRow::new(columns));
-            chunk.for_each(|i| write(&mut rows, &mut dense, i));
+            let (mut rows, mut sums, mut touched) =
+                (Self::new(), vec![T::zero(); columns], Vec::new());
+            chunk.for_each(|i| write(&mut rows, ColumnSums::new(&mut sums, &mut touched), i));
             rows
         });
         let mut parts = parts.into_iter();
@@ -339,8 +319,8 @@ impl<T: Real, I: Index> SddRows<T, I> {
         let twists = self.route.twists(&self.ground);
         let first = self.rows.ptrs.len() - 1;
         self.rows
-            .extend(self.columns, len, min_len, threads, |rows, dense, i| {
-                rows.row(dense, twists, first + i, |sums| row(sums, i));
+            .extend(self.columns, len, min_len, threads, |rows, sums, i| {
+                rows.row(sums, twists, first + i, |sums| row(sums, i));
             });
     }
 
@@ -359,8 +339,8 @@ impl<T: Real, I: Index> SddRows<T, I> {
         let mirrored = layout.copy_shift() != 0;
         let twists = route.twists(&ground);
         let mut rows = RowSums::new();
-        rows.extend(columns, n, min_len, threads, |rows, dense, k| {
-            rows.row(dense, twists, 2 * k, |sums| row(sums, k));
+        rows.extend(columns, n, min_len, threads, |rows, sums, k| {
+            rows.row(sums, twists, 2 * k, |sums| row(sums, k));
             if mirrored {
                 rows.mirror_row(2 * k);
             }
@@ -437,26 +417,6 @@ fn fold<T: Real, I: Index>(
     values.truncate(written);
     let rows = Rows::new(ptrs, indices, values, n);
     (UpperAdjacency::new(rows), Grounding::of(surplus))
-}
-
-/// A [`DenseRow`]'s sums and touched columns, borrowed apart so the sums stay in registers.
-pub(super) struct ColumnSums<'a, T, I> {
-    sums: &'a mut [T],
-    touched: &'a mut Vec<I>,
-}
-
-impl<T: Real, I: Index> ColumnSums<'_, T, I> {
-    /// No zero test on `w`: it costs the exact rows 6-8%, so ending the row drops what a zero addend leaves.
-    pub(super) fn add(&mut self, column: usize, w: T) {
-        debug_assert!(
-            w >= T::zero(),
-            "a column reads zero only before its first nonzero addend"
-        );
-        if self.sums[column] == T::zero() {
-            self.touched.push(I::from_index(column));
-        }
-        self.sums[column] = self.sums[column] + w;
-    }
 }
 
 /// [`CoverSurplus::Auto`]'s twist band, in `ε`.
