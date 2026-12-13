@@ -77,6 +77,16 @@ impl<T: Real, I: Index> Cholesky<T, I> {
         self.n - usize::from(self.triangular.pinned().is_some())
     }
 
+    /// Entries of `L` it stores: the dense packed triangle, explicit zeros included, or the steps'.
+    pub(super) fn nnz(&self) -> usize {
+        match &self.triangular {
+            Triangular::Dense(packed, _) => packed.len(),
+            Triangular::Folded(steps, _)
+            | Triangular::Cover(steps, _)
+            | Triangular::Signed(steps) => steps.nnz(),
+        }
+    }
+
     /// Whether it solves a singular Laplacian: one floating sheet.
     pub(super) fn singular(&self) -> bool {
         self.triangular.sheets() == 1 && self.triangular.pinned().is_some()

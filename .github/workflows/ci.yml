@@ -176,6 +176,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: cargo test
         run: pixi run -e platform test-rust
+      # `cargo test` skips benches, so only this step builds the frustrated A/B bench and runs it in test mode; with test-rust's flags and profile it reuses that step's dependency build and compiles only the bench.
+      - name: frustrated A/B bench, once at a small n
+        if: runner.os == 'macOS'
+        env:
+          FRUSTRATED_AB_N: 500
+        run: pixi run -e platform cargo test --workspace --all-features --locked --bench frustrated_ab
       - name: pytest
         run: pixi run -e platform test
 

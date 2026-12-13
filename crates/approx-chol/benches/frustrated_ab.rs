@@ -17,54 +17,16 @@ mod pcg;
 #[path = "common/peak.rs"]
 mod peak;
 
-use approx_chol::{ApproxInverse, Config, Threads};
+use approx_chol::{Config, Threads};
 use frustrated::{arms, fixtures, Fixture};
 use pcg::pcg_iterations;
 use peak::peak_while;
-use serde_json::Value;
 
 /// Vertices per fixture, unless `FRUSTRATED_AB_N` says otherwise.
 const N: usize = 100_000;
 const SEEDS: u64 = 5;
 const TOLERANCE: f64 = 1e-8;
 const MAX_ITERATIONS: usize = 2000;
-
-/// Stored entries of `L`, diagonal included, read from the factor's serde payload: each block's dense packed rows or approximate steps' headers and neighbors, its eliminated rows and their pivots, and the lone vertices' pivots; panics on a payload of another shape.
-fn nnz_l(factor: &ApproxInverse) -> usize {
-    let payload = serde_json::to_value(factor).expect("serializes");
-    let len = |value: &Value, what: &str| match value.as_array() {
-        Some(items) => items.len(),
-        None => panic!("the payload has no {what}"),
-    };
-    let body = &payload[1];
-    let blocks = (body[1].as_object())
-        .and_then(|by_index| by_index.values().next())
-        .expect("blocks under their index type");
-    let mut count = len(&body[2], "lone pivots");
-    for block in blocks.as_array().expect("a list of blocks") {
-        let triangular = block["cholesky"]["triangular"].as_object();
-        let steps = |steps: &Value| {
-            len(&steps["headers"], "headers") + len(&steps["neighbors"], "neighbors")
-        };
-        count += match triangular.and_then(|t| t.iter().next()) {
-            Some((kind, dense)) if kind == "Dense" => len(&dense[0], "packed rows"),
-            Some((kind, pinned)) if ["Folded", "Cover"].contains(&kind.as_str()) => {
-                steps(&pinned[0])
-            }
-            Some((kind, signed)) if kind == "Signed" => steps(signed),
-            other => panic!("a triangular factor, not {other:?}"),
-        };
-        count += match &block["elimination"] {
-            Value::Null => 0,
-            elimination => {
-                len(&elimination["cross"]["indices"], "eliminated rows")
-                    + len(&elimination["inv_pivot"], "eliminated pivots")
-            }
-        };
-    }
-    assert!(count > 0, "a factor stores entries");
-    count
-}
 
 fn median(mut values: Vec<usize>) -> usize {
     values.sort_unstable();
@@ -86,7 +48,8 @@ fn measure(name: &str, fixture: &Fixture, b: &[f64], arm: &str, config: Config) 
         let apply = |x: &[f64]| fixture.apply(x);
         let taken = pcg_iterations(apply, precondition, b, TOLERANCE, MAX_ITERATIONS);
         let taken = taken.unwrap_or(usize::MAX);
-        let entries = nnz_l(&factor);
+        let entries = factor.nnz();
+        assert!(entries > 0, "a factor stores entries");
         iterations.push(taken);
         nnz.push(entries);
         work.push(taken.saturating_mul(entries + nnz_a));

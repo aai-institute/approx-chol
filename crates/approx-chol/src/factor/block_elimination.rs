@@ -45,6 +45,10 @@ impl<T: Real, I: Index> BlockElimination<T, I> {
         }
     }
 
+    pub(super) fn nnz(&self) -> usize {
+        self.cross.nnz() + self.inv_pivot.len()
+    }
+
     pub(super) fn n_eliminated(&self) -> usize {
         self.inv_pivot.len()
     }
