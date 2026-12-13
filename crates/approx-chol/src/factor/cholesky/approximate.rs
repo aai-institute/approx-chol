@@ -1115,7 +1115,7 @@ mod tests {
         assert!(off <= f64::EPSILON, "a share off by {off:e}");
     }
 
-    /// A gather row's bits, which every solve's output carries: the pivot's `y_v = u` and nine `y_j`, `±1` at 0 and 5 among terms of 1–3 `u`, each shared `0.1`, sum to about `1.47u` once the forward pass gives each `0.1u`; the plain fold rounds to about `1.355u`, `SPLIT` lanes and a remainder to `1.45u`.
+    /// The gather's summation order, on one step: the pivot's `y_v = u` and nine `y_j`, `±1` at 0 and 5 among terms of 1–3 `u`, each shared `0.1`, sum to about `1.47u` once the forward pass gives each `0.1u`; the plain fold rounds to about `1.355u`, `SPLIT` lanes and a remainder to `1.45u`.
     #[test]
     fn gather_bits_follow_split_lanes() {
         let u = f64::EPSILON / 2.0;
@@ -1123,10 +1123,10 @@ mod tests {
         let mut y: Vec<f64> = (0..10).map(|i| sign(i) * (1 + i % 3) as f64 * u).collect();
         (y[0], y[5], y[9]) = (1.0, -1.0, u);
         let plain = y[..9].iter().fold(u, |sum, &y| sum + (y + u * 0.1) * 0.1);
-        assert_eq!(plain.to_bits(), 0x3ca5_ae14_7ae1_47af, "the order matters");
         let mut steps = ApproximateCholesky::<f64, u32>::with_capacity(10, 9);
         steps.push(9, (1.0, (0..9).map(|j| (j, 0.1))), 10);
         steps.substitute(&mut y, None);
+        assert_ne!(plain.to_bits(), y[9].to_bits(), "the order matters");
         assert_eq!(y[9].to_bits(), 0x3ca7_3333_3333_3333);
     }
 
