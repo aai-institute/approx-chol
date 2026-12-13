@@ -183,6 +183,7 @@ impl<T: Real, I: Index> BipartiteBlock<T, I> {
                 for (e, &c_ek) in ct.row(k) {
                     for (j, &c_ej) in c.row(e).skip_while(|&(j, _)| j <= k) {
                         let w = share(c_ek.abs(), c_ej.abs(), inv_pivot[e]);
+                        debug_assert!(w >= T::zero(), "fill weights are nonnegative");
                         sums.add(vertex(j, c_ek, c_ej), w);
                     }
                 }
@@ -375,6 +376,7 @@ impl<T: Real, I: Index> Fill<T, I> {
                 .max(len.div_ceil(MERGE_RUNS_PER_TASK * threads.tasks()));
             rows.extend(len, min_len, threads, |mut sums, i| {
                 for &(hi, w) in &sorted[starts[i]..starts[i + 1]] {
+                    debug_assert!(w >= T::zero(), "fill weights are nonnegative");
                     sums.add(hi.index(), w);
                 }
             });

@@ -463,12 +463,12 @@ mod tests {
         }
     }
 
-    /// Ascending left ends, a column cancelling to zero and met again, and rows with no cell: read in place, the rows match the table's.
+    /// Ascending left ends, a column cancelling to zero and met again, one ending its row at zero, and rows with no cell: read in place, the rows match the table's.
     #[test]
     fn ascending_rows_read_in_place_sum_as_the_table() {
         let left = [0, 0, 0, 0, 0, 2, 2, 2, 6, 6, 9];
         let right = [3, 1, 3, 1, 3, 0, 0, 2, 4, 4, 0];
-        let x = [1.0, 2.0, -1.0, 1.0, 2.0, 1.0, 0.5, 1.25, 1.0, 3.0, 1.0];
+        let x = [1.0, 2.0, -1.0, 1.0, 2.0, 1.0, 0.5, 1.25, 1.0, 1.0, 1.0];
         let y = [1.0, 0.25, 1.0, -0.25, 1.0, 1.5, -1.5, 1.0, -1.0, 1.0, -0.5];
         let n_left = 12;
         let gram = BipartiteFactorWidth2::new(
