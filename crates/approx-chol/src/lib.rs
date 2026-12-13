@@ -368,8 +368,8 @@ fn two_sum<W: Batch<f64>>(a: W, b: W) -> (W, W) {
 #[cfg(test)]
 mod tests {
     use super::{
-        argmax, chunked_sum, compensated_sum, fold_chunks, grain, Sum2, Threads, SPLIT_VALUES,
-        SUM2_LANES, SUM_CHUNK,
+        argmax, chunked_sum, compensated_sum, fold_chunks, grain, lane_sum, Sum2, Threads,
+        SPLIT_VALUES, SUM2_LANES, SUM_CHUNK,
     };
 
     #[test]
@@ -429,6 +429,18 @@ mod tests {
             let sum = dropped.total();
             assert!((sum - exact).abs() > bound, "lane {lane}'s carry: {sum}");
         }
+    }
+
+    /// `lane_sum`'s bits, which `CoverSurplus::Auto`'s choice of surplus edges reads: `3·Σ|x|` over two chunks and one term past them, `±1` at lanes 1 and 5 among terms of 1–3 `u`, is exactly `6 + 10.5` ulps; the plain fold rounds to 10, eight lanes to 12.
+    #[test]
+    fn lane_sum_pins_its_eight_lanes_bits() {
+        let u = f64::EPSILON / 2.0;
+        let sign = |i: usize| if i % 2 == 0 { 1.0 } else { -1.0 };
+        let mut x: Vec<f64> = (0..17).map(|i| sign(i) * (1 + i % 3) as f64 * u).collect();
+        (x[1], x[5]) = (1.0, -1.0);
+        let plain = x.iter().fold(0.0, |sum, &x| sum + 3.0 * x.abs());
+        assert_eq!(plain.to_bits(), 0x4018_0000_0000_000a, "the order matters");
+        assert_eq!(lane_sum(&x, 3.0).to_bits(), 0x4018_0000_0000_000c);
     }
 
     /// Lane 0 holds `1.0` in one chunk, `1e16` in the next and `−1e16` in the one after, across the merge of their pairs: the first merge rounds the `1.0` off, so only its TwoSum error keeps it, and the same summation tree with merges that add plainly drops every `1.0`. It checks the sum, not its bits under the budgets: a summation tree cut by the budget's tasks sums these terms exactly too. `each_batch_column_sums_as_that_column_alone` checks the budgets, on terms another summation tree sums otherwise.
