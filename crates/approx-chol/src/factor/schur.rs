@@ -330,10 +330,10 @@ struct Fill<T, I> {
     pieces: Vec<Buckets<T, I>>,
 }
 
-/// Fill a merge task takes at least, as a shift: each task sums in a dense row as wide as `S`'s rows. `benches/complement.rs` on four threads, 4M–40M: 2¹⁴ and 2¹⁸ were not told apart from it, one round each under load 4–18; not swept on more threads.
+/// Fill a merge task takes at least, as a shift: each task sums in a dense row as wide as `S`'s rows. `benches/complement.rs` on four threads, 4M–40M: 2¹⁴ and 2¹⁸ were not told apart from it, one round each under load 4–18; nor on twelve threads, in the assembly's sweep of its pieces.
 const MERGE_GRAIN_BITS: u32 = 16;
 
-/// Runs of rows per task at most, so a heavy run doesn't hold up the rest and few dense rows are zeroed; swept alike with the assembly's `PIECES_PER_TASK`: 1, 2 and 8 were not told apart from it.
+/// Runs of rows per task at most, so a heavy run doesn't hold up the rest and few dense rows are zeroed; swept alike with the assembly's `PIECES_PER_TASK` on four and twelve threads: 1, 2 and 8 were not told apart from it.
 const MERGE_RUNS_PER_TASK: usize = 4;
 
 impl<T: Real, I: Index> Fill<T, I> {
