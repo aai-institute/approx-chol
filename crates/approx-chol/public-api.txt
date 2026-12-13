@@ -365,6 +365,7 @@ pub fn approx_chol::ApproxInverse<T>::apply_with<M: approx_chol::MatrixMut<T> + 
 pub fn approx_chol::ApproxInverse<T>::components(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = approx_chol::Component<'_, T>>
 pub fn approx_chol::ApproxInverse<T>::n(&self) -> usize
 pub fn approx_chol::ApproxInverse<T>::n_steps(&self) -> usize
+pub fn approx_chol::ApproxInverse<T>::nnz(&self) -> usize
 pub fn approx_chol::ApproxInverse<T>::scratch(&self, usize, inflight::parallel::budget::Threads) -> dyn_stack::stack_req::StackReq
 impl<'de, T: approx_chol::Real + serde_core::de::Deserialize<'de>> serde_core::de::Deserialize<'de> for approx_chol::ApproxInverse<T>
 pub fn approx_chol::ApproxInverse<T>::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>

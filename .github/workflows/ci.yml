@@ -176,7 +176,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: cargo test
         run: pixi run -e platform test-rust
-      # Reads `nnz(L)` from the serde payload, so a change of its shape fails here; the shape is one on every OS. `--workspace` reuses test-rust's build.
+      # The frustrated A/B bench builds and runs in test mode; once is enough, and `--workspace` reuses test-rust's build.
       - name: frustrated A/B bench, once at a small n
         if: runner.os == 'macOS'
         env:

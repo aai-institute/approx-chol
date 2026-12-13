@@ -45,6 +45,11 @@ impl<T: Real, I: Index> BlockElimination<T, I> {
         }
     }
 
+    /// Entries of `L` its eliminated rows store: their cross entries and their pivots.
+    pub(super) fn nnz(&self) -> usize {
+        self.cross.nnz() + self.inv_pivot.len()
+    }
+
     pub(super) fn n_eliminated(&self) -> usize {
         self.inv_pivot.len()
     }

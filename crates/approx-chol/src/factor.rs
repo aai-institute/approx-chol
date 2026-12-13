@@ -122,6 +122,12 @@ impl<T: Real> ApproxInverse<T> {
         self.coupled.all.steps + self.inverse_pivots.len()
     }
 
+    /// Entries of `L` stored over every component, its diagonal included: a coupled component's eliminated rows with their pivots and its Cholesky's entries, an isolated vertex's pivot.
+    pub fn nnz(&self) -> usize {
+        let coupled = on!(&self.blocks, blocks => blocks.iter().map(Block::nnz).sum::<usize>());
+        coupled + self.inverse_pivots.len()
+    }
+
     /// One per irreducible block of `A` the factored matrix meets, coupled blocks by their component's lowest vertex in the input's numbering, then isolated vertices; dead vertices are in none.
     pub fn components(&self) -> impl ExactSizeIterator<Item = Component<'_, T>> {
         let components = self.coupled_blocks() + self.inverse_pivots.len();
@@ -397,6 +403,12 @@ pub(crate) struct Block<T, I> {
 }
 
 impl<T: Real, I: Index> Block<T, I> {
+    /// Entries of `L` it stores, its eliminated rows' and its Cholesky's.
+    fn nnz(&self) -> usize {
+        let eliminated = (self.elimination.as_deref()).map_or(0, BlockElimination::nnz);
+        eliminated + self.cholesky.nnz()
+    }
+
     /// Every slot but a floating block's gauge, eliminated ones and the Cholesky's alike.
     fn n_steps(&self) -> usize {
         let eliminated = (self.elimination.as_deref()).map_or(0, BlockElimination::n_eliminated);

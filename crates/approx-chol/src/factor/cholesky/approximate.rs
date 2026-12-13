@@ -450,7 +450,7 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
     }
 
     /// Where the steps end: their headers, and their entries.
-    fn ends(&self) -> (usize, usize) {
+    pub(super) fn ends(&self) -> (usize, usize) {
         (self.headers.len(), self.neighbors.len())
     }
 

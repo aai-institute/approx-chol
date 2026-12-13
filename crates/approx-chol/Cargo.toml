@@ -84,8 +84,6 @@ harness = false
 name = "complement"
 harness = false
 
-# Counts `nnz(L)` from the serde payload.
 [[bench]]
 name = "frustrated_ab"
 harness = false
-required-features = ["serde"]
