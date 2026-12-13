@@ -213,8 +213,8 @@ impl<'a> Slots<'a> {
         }
     }
 
-    /// Slots [`on_claimed`] takes from its stack before passing the rest on: room to gather, none for a run.
-    pub(crate) fn gather_slots(self) -> usize {
+    /// Cells [`on_claimed`] takes from its stack before passing the rest on: room to gather, none for a run.
+    pub(crate) fn gather_cells(self) -> usize {
         match self {
             Slots::Run { .. } => 0,
             listed => listed.len(),

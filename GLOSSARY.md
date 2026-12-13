@@ -46,6 +46,9 @@ take. "(not: …)" lists synonyms we don't use.
 - **Symmetric up to rounding:** $|a_{ij} - a_{ji}|$ is within a tolerance relative to the entries.
 - **Summation tree** (not: tree, reduction tree): the binary tree in which a sum's partial sums
   are added. Its shape is part of the sum's bits. Not a graph's **Tree** below.
+- **Lane** (of a sum): one of a fixed number $k$ of partial sums a long sum spreads its terms over,
+  term $i$ to lane $i \bmod k$ up to the last full chunk of $k$, the lanes then merged and any tail
+  folded in after. $k$ shapes the summation tree, so it is part of the sum's bits.
 
 ## Graph structure
 
@@ -235,6 +238,8 @@ Terms for dominance of a rounded $A$ under a computed scaling $d$.
   $(\Pi, \mathcal{L}, \mathcal{D})$; that of $A$ is the reduction maps with the approximate
   Cholesky factorizations of the reduced matrices, and $B$ is the operator it gives.
 - **Factor:** one matrix of a factorization: $\mathcal{L}$ or $\mathcal{D}$.
+- **Slot:** a vertex's place in a component's local order: slot $k$ is its $k$-th vertex. The
+  matrix its factor is computed on is counted in rows, $2n + 1$ for a cover of $n$ vertices.
 - **Approximate inverse** $B$ (not: $Z$, $M^{-1}$): the linear operator $b \mapsto x$ given by the
   reduction maps and the approximate Cholesky factorizations of the reduced matrices. It targets
   $A_r^{-1}$, and $A_r^+$ on singular components.
@@ -243,3 +248,9 @@ Terms for dominance of a rounded $A$ under a computed scaling $d$.
   method is `apply`. Exact solutions are called "the solution of …", never "solve".
 - **Right-hand side** (column): one vector $b$ that $B$ is applied to. A **block** is several
   right-hand sides applied at once.
+- **Pack:** a block's right-hand sides solved side by side, each row a `Batch` of one value per
+  right-hand side, each rounding as `Batch` promises. A pack may be wider than the right-hand
+  sides it holds.
+- **Cell** (of scratch; not the assembly's cells, entries of $A$): the room one value takes on a
+  solve's stack. A solve's scratch is counted
+  in cells per right-hand side.

@@ -49,8 +49,8 @@ impl<T: Real, I: Index> BlockElimination<T, I> {
         self.inv_pivot.len()
     }
 
-    /// Slots the forward takes from a solve's stack, freed before `reduced` runs: one sum per leaf and kept row, none for a single leaf.
-    pub(super) fn scratch_slots(&self) -> usize {
+    /// Cells the forward takes from a solve's stack, freed before `reduced` runs: one sum per leaf and kept row, none for a single leaf.
+    pub(super) fn scratch_cells(&self) -> usize {
         match self.leaves.len() - 1 {
             1 => 0,
             n_leaves => n_leaves * self.n_kept(),
@@ -61,7 +61,7 @@ impl<T: Real, I: Index> BlockElimination<T, I> {
         self.cross.n_cols()
     }
 
-    /// `x ← M⁻¹x` through a stack of at least [`scratch_slots`](Self::scratch_slots), with `reduced` solving `S` in place on the kept half between the two products.
+    /// `x ← M⁻¹x` through a stack of at least [`scratch_cells`](Self::scratch_cells), with `reduced` solving `S` in place on the kept half between the two products.
     pub(super) fn solve<V: Batch<T>>(
         &self,
         x: &mut [V],
@@ -92,13 +92,13 @@ impl<T: Real, I: Index> BlockElimination<T, I> {
             }
         };
         let (bounds, n_kept) = (&self.leaves, kept.len());
-        let slots = self.scratch_slots();
-        if slots == 0 {
+        let cells = self.scratch_cells();
+        if cells == 0 {
             scatter(0..b.len(), kept);
             return;
         }
         let n_leaves = bounds.len() - 1;
-        let (mut partial, _) = stack.make_with(slots, |_| V::zero());
+        let (mut partial, _) = stack.make_with(cells, |_| V::zero());
         let leaf = |l: usize, sums: &mut [V]| scatter(bounds[l]..bounds[l + 1], sums);
         threads.for_each_chunk(Chunks::equal(&mut partial, n_leaves), 1, |first, sums| {
             (first..)
@@ -284,7 +284,7 @@ mod tests {
             .build()
             .unwrap();
         let mut scratch =
-            crate::MemBuffer::new(crate::StackReq::new::<Traced>(elimination.scratch_slots()));
+            crate::MemBuffer::new(crate::StackReq::new::<Traced>(elimination.scratch_cells()));
         let stack = MemStack::new(&mut scratch);
         let mut x = vec![Traced(1.0); n_eliminated + n_kept];
         let (eliminated, kept) = x.split_at_mut(n_eliminated);

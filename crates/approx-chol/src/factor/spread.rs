@@ -12,8 +12,8 @@ const SPREAD_STEPS: usize = 8192;
 /// Claims per worker: a few dozen let unequal blocks even out, while 100,000 blocks of 9 vertices still claim dozens at once.
 const CLAIMS_PER_WORKER: usize = 16;
 
-/// `count` slots of `V` on a stack; none asks no alignment either, so any stack serves a solve that takes none.
-fn slots<V>(count: usize) -> StackReq {
+/// `count` cells of `V` on a stack; none asks no alignment either, so any stack serves a solve that takes none.
+fn cells<V>(count: usize) -> StackReq {
     match count {
         0 => StackReq::EMPTY,
         count => StackReq::new::<V>(count),
@@ -37,7 +37,7 @@ impl Room {
         Spread::of(inverse, threads).room(inverse)
     }
 
-    /// Rows `width` slots wide, solved where they are.
+    /// Rows `width` right-hand sides wide, solved where they are.
     pub(super) fn in_place(&self, width: usize) -> StackReq {
         let regions = self.region.array(width).array(self.regions);
         self.alone.array(width).or(regions)
@@ -56,7 +56,7 @@ impl Coupled {
         let (mut all, mut most_steps) = (Small::default(), 0);
         for (k, block) in blocks.iter().enumerate() {
             let steps = block.n_steps();
-            all.add(steps, block.global_scratch_slots(order.slots(k)));
+            all.add(steps, block.global_scratch_cells(order.slots(k)));
             most_steps = most_steps.max(steps);
         }
         Self { all, most_steps }
@@ -78,18 +78,18 @@ enum Within {
     Share(usize),
 }
 
-/// Some blocks summed: their steps and the most slots one takes.
+/// Some blocks summed: their steps and the most cells one takes.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Small {
     pub(super) steps: usize,
-    /// The most slots one of them takes.
-    slots: usize,
+    /// The most cells one of them takes.
+    cells: usize,
 }
 
 impl Small {
-    fn add(&mut self, steps: usize, slots: usize) {
+    fn add(&mut self, steps: usize, cells: usize) {
         self.steps += steps;
-        self.slots = self.slots.max(slots);
+        self.cells = self.cells.max(cells);
     }
 }
 
@@ -110,16 +110,16 @@ impl Spread {
     fn room<T: Real>(&self, inverse: &ApproxInverse<T>) -> Room {
         let mut alone = 0;
         let small = on!(&inverse.blocks, blocks => self.split(blocks, &inverse.order, |k, block| {
-            alone = alone.max(block.global_scratch_slots(inverse.order.slots(k)));
+            alone = alone.max(block.global_scratch_cells(inverse.order.slots(k)));
         }));
         let regions = match self.spreads(&small) {
             true => self.tasks,
             false => 1,
         };
         Room {
-            column: slots::<T>(inverse.n()),
-            alone: slots::<T>(alone),
-            region: slots::<T>(small.slots),
+            column: cells::<T>(inverse.n()),
+            alone: cells::<T>(alone),
+            region: cells::<T>(small.cells),
             regions,
         }
     }
@@ -137,7 +137,7 @@ impl Spread {
         let mut small = Small::default();
         for (k, block) in blocks.iter().enumerate() {
             match self.within(block) {
-                true => small.add(block.n_steps(), block.global_scratch_slots(order.slots(k))),
+                true => small.add(block.n_steps(), block.global_scratch_cells(order.slots(k))),
                 false => alone(k, block),
             }
         }
@@ -180,7 +180,7 @@ impl Spread {
         let small = self.split(blocks, order, |k, block| {
             block.solve_global(order, k, x, threads, stack);
         });
-        let region = slots::<V>(small.slots);
+        let region = cells::<V>(small.cells);
         let workers = match self.spreads(&small) {
             true => self.tasks,
             false => 1,

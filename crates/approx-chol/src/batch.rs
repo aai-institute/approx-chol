@@ -8,7 +8,7 @@ use crate::Real;
 pub(crate) trait Batch<T: Real>: Copy + Send + Sync {
     type Wide: Batch<f64>;
 
-    /// Slots side by side, a right-hand side each; a pack's spare slots hold none.
+    /// Columns side by side, a right-hand side each; a pack's spare columns hold none.
     const WIDTH: usize;
 
     fn zero() -> Self;

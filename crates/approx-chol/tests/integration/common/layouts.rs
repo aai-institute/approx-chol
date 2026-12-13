@@ -10,7 +10,7 @@ use approx_chol::{
 
 use super::apart::Apart;
 use super::entry::cast;
-use super::scratch::{least_slots, nan_cells};
+use super::scratch::{least_cells, nan_stack};
 use super::threads;
 
 /// How a block stores its columns.
@@ -150,9 +150,9 @@ impl<T: Real, const K: usize> Layouts<T, K> {
         })
     }
 
-    /// The fewest slots `layout` takes from `apply_with`'s stack, each probe on a fresh copy.
+    /// The fewest cells `layout` takes from `apply_with`'s stack, each probe on a fresh copy.
     pub fn least(&self, factor: &ApproxInverse<T>, layout: Layout) -> usize {
-        least_slots::<T>(factor.scratch(K, threads::ONE), |stack| {
+        least_cells::<T>(factor.scratch(K, threads::ONE), |stack| {
             let mut fresh = self.clone();
             fresh.on(layout, |block| {
                 block.apply_with(factor, threads::ONE, stack)
@@ -164,7 +164,7 @@ impl<T: Real, const K: usize> Layouts<T, K> {
 /// A block of the wrong row count, or a stack a byte short of what its layout takes at one thread, errs and leaves the block as it was, in every layout.
 pub fn assert_errors_leave_the_block<T: Real>(factor: &ApproxInverse<T>) {
     let n = factor.n();
-    let mut cells = nan_cells::<T>(factor.scratch(2, threads::ONE));
+    let mut cells = nan_stack::<T>(factor.scratch(2, threads::ONE));
     for found in [n - 1, n + 1, n] {
         let column = |sign: f64| {
             (0..found)
