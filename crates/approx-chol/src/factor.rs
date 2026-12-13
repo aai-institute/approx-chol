@@ -454,9 +454,9 @@ impl<T: Real, I: Index> Block<T, I> {
         let singular = self.cholesky.singular();
         self.congruence.restrict(x, singular, threads);
         match &self.elimination {
-            None => self.cholesky.solve(x, stack),
+            None => self.cholesky.solve(x, stack, threads),
             Some(elimination) => elimination.solve(x, threads, stack, |kept, stack| {
-                self.cholesky.solve(kept, stack)
+                self.cholesky.solve(kept, stack, threads)
             }),
         }
         self.congruence.prolongate(x, singular, threads);

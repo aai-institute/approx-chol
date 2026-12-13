@@ -8,7 +8,7 @@ use super::config::Config;
 use super::sdd::{descend, lifted, Layout, Sdd};
 use super::sign::{Signed, Unsigned};
 use crate::sgdd::FactorTail;
-use crate::{Batch, Index, MemStack, Real};
+use crate::{Batch, Index, MemStack, Real, Threads};
 use approximate::{ApproximateCholesky, CliqueTreeElimination};
 
 /// A task's buffers, reused across its blocks by either kernel.
@@ -101,14 +101,21 @@ impl<T: Real, I: Index> Cholesky<T, I> {
     }
 
     /// Lifts to the sheets, fixes the gauge, substitutes, and descends.
-    pub(super) fn solve<V: Batch<T>>(&self, x: &mut [V], stack: &mut MemStack) {
+    pub(super) fn solve<V: Batch<T>>(&self, x: &mut [V], stack: &mut MemStack, threads: Threads) {
+        // PROTOTYPE(#581): a large factor substitutes on `threads`.
+        let substitute = |steps: &ApproximateCholesky<T, I>, y: &mut [V], pinned| match steps
+            .parallel(threads)
+        {
+            true => steps.substitute_on(y, pinned, threads),
+            false => steps.substitute(y, pinned),
+        };
         match &self.triangular {
             Triangular::Dense(factor, pinned) => dense::substitute(factor, *pinned, x),
-            Triangular::Folded(steps, pinned) => steps.substitute(x, *pinned),
-            Triangular::Signed(steps) => steps.substitute(x, None),
+            Triangular::Folded(steps, pinned) => substitute(steps, x, *pinned),
+            Triangular::Signed(steps) => substitute(steps, x, None),
             Triangular::Cover(steps, pinned) => {
                 let (mut rows, _) = stack.make_with(self.n, |i| lifted(x, i));
-                steps.substitute(&mut rows, *pinned);
+                substitute(steps, &mut rows, *pinned);
                 descend(&rows, x);
             }
         }

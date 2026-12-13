@@ -2,6 +2,7 @@
 
 mod graph;
 mod ordering;
+mod parallel;
 
 use rand::rngs::Xoshiro256PlusPlus;
 
@@ -432,11 +433,31 @@ struct StepHeader<T, I> {
 
 /// `LDLᵀ` with sampled columns, appended in pivot order: a serial recurrence, so shares are composed against the original pivot.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(super) struct ApproximateCholesky<T, I> {
     headers: Vec<StepHeader<T, I>>,
     neighbors: Vec<I>,
     coefficients: Vec<T>,
+    /// PROTOTYPE(#581): the forward pass's transposed copy, built on a parallel apply's first use.
+    #[cfg_attr(feature = "serde", serde(skip, default = "std::sync::OnceLock::new"))]
+    incoming: std::sync::OnceLock<parallel::Incoming<T, I>>,
+    /// PROTOTYPE(#581): each step's first entry, for backward claims.
+    #[cfg_attr(feature = "serde", serde(skip, default = "std::sync::OnceLock::new"))]
+    step_starts: std::sync::OnceLock<Vec<usize>>,
+    /// PROTOTYPE(#581): both passes' level schedules, for the level-scheduled arm.
+    #[cfg_attr(feature = "serde", serde(skip, default = "std::sync::OnceLock::new"))]
+    levels: std::sync::OnceLock<parallel::Levels>,
+}
+
+// PROTOTYPE(#581): the substitution's caches are no part of the factor's shape.
+impl<T: core::fmt::Debug, I: core::fmt::Debug> core::fmt::Debug for ApproximateCholesky<T, I> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ApproximateCholesky")
+            .field("headers", &self.headers)
+            .field("neighbors", &self.neighbors)
+            .field("coefficients", &self.coefficients)
+            .finish()
+    }
 }
 
 impl<T: Real, I: Index> ApproximateCholesky<T, I> {
@@ -446,6 +467,9 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
             headers: Vec::with_capacity(n),
             neighbors: Vec::with_capacity(entries),
             coefficients: Vec::with_capacity(entries),
+            incoming: std::sync::OnceLock::new(),
+            step_starts: std::sync::OnceLock::new(),
+            levels: std::sync::OnceLock::new(),
         }
     }
 
@@ -504,6 +528,7 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
             headers,
             neighbors,
             coefficients,
+            ..
         } = self;
         let mut end = 0;
         for header in headers {
@@ -567,6 +592,7 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
             headers,
             neighbors,
             coefficients,
+            ..
         } = self;
         if headers.len() + usize::from(pin.is_some()) != slots
             || neighbors.len() != coefficients.len()
@@ -1316,5 +1342,120 @@ mod tests {
             }
         }
         assert!(defects.is_empty(), "{defects:#?}");
+    }
+}
+
+/// PROTOTYPE(#581): the shared substitution matches the serial one bit for bit, at every pool size.
+#[cfg(test)]
+mod parallel_tests {
+    use rand::rngs::Xoshiro256PlusPlus;
+    use rand::{Rng, RngExt, SeedableRng};
+
+    use super::*;
+    use crate::factor::clique_tree::Multi;
+    use crate::factor::sdd::Layout;
+    use crate::factor::sign::{Signed, Unsigned};
+    use crate::sgdd::Grounding;
+    use crate::storage::{Rows, UpperAdjacency};
+    use crate::Threads;
+
+    fn panel(people: usize, firms: usize, grounded: bool, layout: Layout) -> Sdd<f64, u32> {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(11);
+        let n = people + firms;
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for person in 0..people {
+            let spells = 2 + rng.next_u64() as usize % 3;
+            pairs.extend((0..spells).map(|_| (person, people + rng.next_u64() as usize % firms)));
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+        let mut rows = vec![Vec::new(); n];
+        for &(a, b) in &pairs {
+            rows[a].push(b as u32);
+        }
+        let (mut ptrs, mut indices) = (vec![0], Vec::new());
+        for r in rows {
+            indices.extend(r);
+            ptrs.push(indices.len());
+        }
+        let values = (indices.iter())
+            .map(|_| {
+                let w = 0.5 + rng.random::<f64>() * 1.5;
+                match layout == Layout::Signed && rng.random() {
+                    true => w,
+                    false => -w,
+                }
+            })
+            .collect();
+        let surplus = (0..n)
+            .map(|v| {
+                if grounded && v < people && v % 10 == 0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let adjacency = UpperAdjacency::new(Rows::new(ptrs, indices, values, n));
+        Sdd::new(adjacency, Grounding::of(surplus), layout)
+    }
+
+    fn alike<V: Batch<f64> + PartialEq + core::fmt::Debug>(
+        steps: &ApproximateCholesky<f64, u32>,
+        pinned: Option<usize>,
+        n: usize,
+        draw: impl Fn(usize) -> V,
+    ) {
+        let x: Vec<V> = (0..n).map(draw).collect();
+        let mut serial = x.clone();
+        steps.substitute(&mut serial, pinned);
+        for pool in [1, 2, 3, 4, 8] {
+            let mut shared = x.clone();
+            inflight::parallel::testing::in_pool(pool, || {
+                steps.substitute_dependencies(&mut shared, pinned, Threads::All);
+            });
+            let same = serial.iter().zip(&shared).all(|(a, b)| a == b);
+            assert!(same, "pool {pool}");
+            let mut leveled = x.clone();
+            inflight::parallel::testing::in_pool(pool, || {
+                steps.substitute_levels(&mut leveled, pinned, Threads::All);
+            });
+            let same = serial.iter().zip(&leveled).all(|(a, b)| a == b);
+            assert!(same, "levels, pool {pool}");
+        }
+    }
+
+    #[test]
+    fn shared_substitution_is_the_serial_ones_bits() {
+        for (layout, grounded) in [
+            (Layout::Like, true),
+            (Layout::Like, false),
+            (Layout::Signed, false),
+        ] {
+            for copies in [None, Multi::split(2)] {
+                let m = panel(30_000, 900, grounded, layout);
+                let n = m.n();
+                let draws = Xoshiro256PlusPlus::seed_from_u64(7);
+                let mut elimination = CliqueTreeElimination::new(copies);
+                let (steps, pinned) = match layout {
+                    Layout::Signed => {
+                        let ground = n as u32;
+                        elimination.eliminate(m, Signed { ground }, draws, None)
+                    }
+                    _ => elimination.eliminate(m, Unsigned, draws, None),
+                };
+                let mut rng = Xoshiro256PlusPlus::seed_from_u64(3);
+                let values: Vec<f64> = (0..n * 4).map(|_| rng.random::<f64>() - 0.5).collect();
+                alike(&steps, pinned, n, |i| values[i]);
+                alike(&steps, pinned, n, |i| {
+                    [
+                        values[4 * i],
+                        values[4 * i + 1],
+                        values[4 * i + 2],
+                        values[4 * i + 3],
+                    ]
+                });
+            }
+        }
     }
 }
