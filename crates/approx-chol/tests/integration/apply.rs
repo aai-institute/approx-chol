@@ -13,7 +13,7 @@ use crate::common::entry::{by_type, cast_all, Entry, Factored, Labels, Types};
 use crate::common::graph::{Edge, Graph};
 use crate::common::layouts::{assert_errors_leave_the_block, Layout, Layouts};
 use crate::common::modes::Mode;
-use crate::common::scratch::{nan_cells, nan_slots};
+use crate::common::scratch::{nan_cells, nans};
 use crate::common::sparse::Sparse;
 use crate::common::threads;
 
@@ -67,7 +67,7 @@ fn rhs(n: usize, j: usize) -> Vec<f64> {
     (0..n).map(value).collect()
 }
 
-/// Each column of a `K`-column block in the caller's numbering, per layout, on a NaN-filled stack of `scratch(K, threads)` and on one of exactly the slots its layout takes at one thread.
+/// Each column of a `K`-column block in the caller's numbering, per layout, on a NaN-filled stack of `scratch(K, threads)` and on one of exactly the cells its layout takes at one thread.
 fn applied<T: Real, const K: usize>(
     factor: &ApproxInverse<T>,
     labels: &Labels,
@@ -80,9 +80,9 @@ fn applied<T: Real, const K: usize>(
     let mut solved = Vec::new();
     for &layout in Layout::ALL {
         let least = fresh.least(factor, layout);
-        for (stack, slots) in [("scratch", scratch + 1), ("its least", least)] {
+        for (stack, taken) in [("scratch", scratch + 1), ("its least", least)] {
             let mut block = fresh.clone();
-            let mut cells = nan_slots::<T>(slots);
+            let mut cells = nans::<T>(taken);
             block
                 .on(layout, |b| {
                     b.apply_with(factor, threads, MemStack::new_any(&mut cells))
@@ -230,11 +230,11 @@ fn a_block_of_more_columns_than_memory_errs_on_a_short_stack() {
     let factor: ApproxInverse = factorize(interleaved).unwrap();
     let past = factor.scratch(usize::MAX, Threads::All);
     assert_eq!(past.align_bytes(), 0, "the requirement overflows");
-    let mut cells = nan_slots::<f64>(1);
-    for slots in [0, 1] {
-        let short = MemStack::new_any(&mut cells[..slots]);
+    let mut cells = nans::<f64>(1);
+    for taken in [0, 1] {
+        let short = MemStack::new_any(&mut cells[..taken]);
         let error = factor.apply_with(&mut Endless(6), Threads::All, short);
-        assert_eq!(error, Err(ApplyError::Scratch), "{slots} slots");
+        assert_eq!(error, Err(ApplyError::Scratch), "{taken} cells");
     }
     let error = factor.apply(&mut Endless(5), Threads::All);
     assert_eq!(
@@ -278,7 +278,7 @@ fn a_copied_block_takes_one_packs_stack_whatever_its_width() {
         assert!(least < scratch, "{layout:?}");
         for threads in threads::BUDGETS {
             let mut block = wide.clone();
-            let mut cells = nan_slots::<f64>(least);
+            let mut cells = nans::<f64>(least);
             block
                 .on(layout, |b| {
                     b.apply_with(&factor, threads, MemStack::new_any(&mut cells))
@@ -294,7 +294,7 @@ fn a_copied_block_takes_one_packs_stack_whatever_its_width() {
     }
 }
 
-/// Fifteen columns take a pack of eight, then seven in a pack of eight whose spare slot keeps column 7's solution: NaN or inf there leaves columns 8 to 14 as they solve alone.
+/// Fifteen columns take a pack of eight, then seven in a pack of eight whose spare column keeps column 7's solution: NaN or inf there leaves columns 8 to 14 as they solve alone.
 #[test]
 fn a_column_solved_to_nan_reaches_no_column_of_the_next_pack() {
     let interleaved = Laplacian::new(6, &[0u32, 2, 1, 3], &[2, 4, 3, 5]).unwrap();
@@ -328,7 +328,7 @@ fn a_column_solved_to_nan_reaches_no_column_of_the_next_pack() {
     }
 }
 
-/// An empty stack's slice is not aligned for `f64`: an apply with nothing to solve takes no slot from it.
+/// An empty stack's slice is not aligned for `f64`: an apply with nothing to solve takes no cell from it.
 #[test]
 fn an_apply_with_nothing_to_solve_accepts_an_empty_stack() {
     let path: ApproxInverse = factorize(Laplacian::new(3, &[0u32, 1], &[1, 2]).unwrap()).unwrap();

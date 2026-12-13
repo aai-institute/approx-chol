@@ -117,7 +117,7 @@ fn uses_scratch(factor: &Factored) -> bool {
     by_type!(&factor.factor, factor => lifts(factor))
 }
 
-/// NaN reaches the result if any scratch slot is read before it is written.
+/// NaN reaches the result if any scratch cell is read before it is written.
 fn assert_dirty_scratch_matches_the_solve(label: &str, factor: &Factored) {
     let n = factor.n();
     let rhs: Vec<f64> = (0..n).map(|i| i as f64 - 1.5).collect();
@@ -420,7 +420,7 @@ fn ac2_on_a_one_column_grounded_complement_solves_exactly() {
     }
 }
 
-/// The fewest slots a block of `K` interleaved columns takes from `apply_with`'s stack.
+/// The fewest cells a block of `K` interleaved columns takes from `apply_with`'s stack.
 fn least_interleaved<const K: usize>(factor: &ApproxInverse) -> usize {
     let block = Layouts::<f64, K>::new(std::array::from_fn(|j| vec![j as f64 + 1.0; factor.n()]));
     block.least(factor, Layout::Interleaved)
@@ -461,7 +461,7 @@ fn apply_with_gathers_only_blocks_whose_vertices_are_not_consecutive(
     assert_eq!(
         interleaved,
         [1, 2, 3].map(|k| k * gathers),
-        "slots per column"
+        "cells per column"
     );
     let x = solve_on_dirty_scratch(&factor, &rhs, Threads::All);
     let want = factor.solve(&rhs).expect("rows fit");

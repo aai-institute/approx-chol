@@ -4,7 +4,7 @@ use ndarray::{s, Array1, Array2, ArrayRef2, ShapeBuilder};
 
 use crate::common::bits::bits;
 use crate::common::grid::grid;
-use crate::common::scratch::least_slots;
+use crate::common::scratch::least_cells;
 use crate::common::threads::ONE;
 
 /// A 5 × 6 grid, three vertices grounded, so it has floating and grounded parts alike.
@@ -132,11 +132,11 @@ fn ndarray_contiguous_columns_solve_where_they_are() {
     for k in [1, K] {
         let most = factor.scratch(k, ONE);
         let columns = Array2::from_shape_fn((n, k).f(), |(i, j)| value(i, j));
-        let packed = least_slots::<f64>(most, |stack| {
+        let packed = least_cells::<f64>(most, |stack| {
             factor.apply_with(&mut *columns.clone(), ONE, stack)
         });
         let mut outer = Array2::from_elem((2 * n, k).f(), 0.0);
-        let staged = least_slots::<f64>(most, |stack| {
+        let staged = least_cells::<f64>(most, |stack| {
             factor.apply_with(&mut *outer.slice_mut(s![..;2, ..]), ONE, stack)
         });
         assert_eq!(
@@ -146,12 +146,12 @@ fn ndarray_contiguous_columns_solve_where_they_are() {
         );
         if k == 1 {
             let vec: Vec<f64> = (0..n).map(|i| value(i, 0)).collect();
-            let in_place = least_slots::<f64>(most, |stack| {
+            let in_place = least_cells::<f64>(most, |stack| {
                 factor.apply_with(&mut vec.clone(), ONE, stack)
             });
             assert_eq!(packed, in_place, "a contiguous column solves where it is");
             let array = Array1::from(vec);
-            let as_array1 = least_slots::<f64>(most, |stack| {
+            let as_array1 = least_cells::<f64>(most, |stack| {
                 factor.apply_with(&mut *array.clone(), ONE, stack)
             });
             assert_eq!(as_array1, in_place, "an Array1 solves where it is");

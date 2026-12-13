@@ -33,7 +33,7 @@ fuzz_target!(|data: &[u8]| {
             .expect("a stack of the factor's own scratch is accepted");
         x
     };
-    // NaN scratch reaches the solution if any slot is read before written.
+    // NaN scratch reaches the solution if any cell is read before written.
     assert!(
         same(&solve(0.0), solve(f64::NAN)),
         "dirty scratch changed the solution"

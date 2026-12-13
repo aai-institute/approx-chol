@@ -173,7 +173,7 @@ impl<T: Real> Case<T> {
         factor
             .apply(&mut solved, Threads::All)
             .expect("a right-hand side of length n is accepted");
-        // NaN scratch reaches the solution if any slot is read before written.
+        // NaN scratch reaches the solution if any cell is read before written.
         for threads in [Threads::All, Threads::Count(NonZeroUsize::MIN)] {
             let mut x = b.clone();
             let mut cells = cells::filled(factor.scratch(1, threads), T::nan());

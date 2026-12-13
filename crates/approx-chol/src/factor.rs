@@ -403,13 +403,13 @@ impl<T: Real, I: Index> Block<T, I> {
         eliminated + self.cholesky.n_steps()
     }
 
-    /// Slots [`solve_global`](Self::solve_global) takes on its vertices `slots`: room to gather unless they are consecutive, plus the Cholesky's or the elimination's forward, which frees its own first.
-    fn global_scratch_slots(&self, slots: Slots<'_>) -> usize {
-        let forward = (self.elimination.as_deref()).map_or(0, BlockElimination::scratch_slots);
-        slots.gather_slots() + self.cholesky.scratch_slots().max(forward)
+    /// Cells [`solve_global`](Self::solve_global) takes on its vertices `slots`: room to gather unless they are consecutive, plus the Cholesky's or the elimination's forward, which frees its own first.
+    fn global_scratch_cells(&self, slots: Slots<'_>) -> usize {
+        let forward = (self.elimination.as_deref()).map_or(0, BlockElimination::scratch_cells);
+        slots.gather_cells() + self.cholesky.scratch_cells().max(forward)
     }
 
-    /// Solves its vertices of `x`, set `k` of `order`, in place through a stack of [`global_scratch_slots`](Self::global_scratch_slots) slots.
+    /// Solves its vertices of `x`, set `k` of `order`, in place through a stack of [`global_scratch_cells`](Self::global_scratch_cells) cells.
     fn solve_global<V: Batch<T>>(
         &self,
         order: &Order,
@@ -711,8 +711,8 @@ mod storage {
         }
     }
 
-    /// Each block on a stack of exactly its own slots solves alike NaN-filled or zeroed: its slots suffice, and none is read before it is written.
-    fn assert_solves_on_its_own_slots(input: Input<'_, f64, u32>) {
+    /// Each block on a stack of exactly its own cells solves alike NaN-filled or zeroed: its cells suffice, and none is read before it is written.
+    fn assert_solves_on_its_own_cells(input: Input<'_, f64, u32>) {
         let b = rhs(input.n());
         for config in configs() {
             let reduced =
@@ -724,7 +724,7 @@ mod storage {
             };
             for (k, block) in blocks.iter().enumerate() {
                 let slots = factor.order.slots(k);
-                let len = block.global_scratch_slots(slots);
+                let len = block.global_scratch_cells(slots);
                 let solve = |fill: f64| {
                     let mut x = b.clone();
                     let mut cells = vec![std::mem::MaybeUninit::new(fill); len];
@@ -803,8 +803,8 @@ mod storage {
     }
 
     #[test]
-    fn each_block_solves_on_a_stack_of_its_own_slots() {
-        each_input(assert_solves_on_its_own_slots);
+    fn each_block_solves_on_a_stack_of_its_own_cells() {
+        each_input(assert_solves_on_its_own_cells);
     }
 }
 

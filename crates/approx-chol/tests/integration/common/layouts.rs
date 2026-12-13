@@ -10,7 +10,7 @@ use approx_chol::{
 
 use super::apart::Apart;
 use super::entry::cast;
-use super::scratch::{least_slots, nan_cells};
+use super::scratch::{least_cells, nan_cells};
 use super::threads;
 
 /// How a block stores its columns.
@@ -150,9 +150,9 @@ impl<T: Real, const K: usize> Layouts<T, K> {
         })
     }
 
-    /// The fewest slots `layout` takes from `apply_with`'s stack, each probe on a fresh copy.
+    /// The fewest cells `layout` takes from `apply_with`'s stack, each probe on a fresh copy.
     pub fn least(&self, factor: &ApproxInverse<T>, layout: Layout) -> usize {
-        least_slots::<T>(factor.scratch(K, threads::ONE), |stack| {
+        least_cells::<T>(factor.scratch(K, threads::ONE), |stack| {
             let mut fresh = self.clone();
             fresh.on(layout, |block| {
                 block.apply_with(factor, threads::ONE, stack)

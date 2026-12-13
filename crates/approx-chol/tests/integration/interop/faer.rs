@@ -18,7 +18,7 @@ use crate::common::bits::bits;
 use crate::common::entry::cast_all;
 use crate::common::graph::Graph;
 use crate::common::grid::grid;
-use crate::common::scratch::{least_slots, nan_cells, nan_slots};
+use crate::common::scratch::{least_cells, nan_cells, nans};
 
 fn path_laplacian<I: faer::Index + PrimInt>(row_nnz: Option<Vec<I>>) -> SparseRowMat<I, f64> {
     let symbolic = SymbolicSparseRowMat::new_checked(
@@ -236,10 +236,10 @@ fn faer_contiguous_columns_solve_where_they_are() {
         assert_ne!(row_major.as_ref().transpose().row_stride(), 1);
 
         let most = factor.scratch(k, one);
-        let packed = least_slots::<f64>(most, |stack| {
+        let packed = least_cells::<f64>(most, |stack| {
             factor.apply_with(&mut contiguous.clone(), one, stack)
         });
-        let staged = least_slots::<f64>(most, |stack| {
+        let staged = least_cells::<f64>(most, |stack| {
             let mut fresh = row_major.clone();
             factor.apply_with(&mut fresh.as_mut().transpose_mut(), one, stack)
         });
@@ -249,16 +249,16 @@ fn faer_contiguous_columns_solve_where_they_are() {
             "{k} columns: a staged block takes one column more"
         );
         if k == 1 {
-            let in_place = least_slots::<f64>(most, |stack| {
+            let in_place = least_cells::<f64>(most, |stack| {
                 factor.apply_with(&mut columns[0].clone(), one, stack)
             });
             assert_eq!(packed, in_place, "a contiguous column solves where it is");
             let col = Col::from_fn(n, |i| columns[0][i]);
-            let as_col = least_slots::<f64>(most, |stack| {
+            let as_col = least_cells::<f64>(most, |stack| {
                 factor.apply_with(&mut col.clone(), one, stack)
             });
             assert_eq!(as_col, in_place, "a Col solves where it is");
-            let as_col_mut = least_slots::<f64>(most, |stack| {
+            let as_col_mut = least_cells::<f64>(most, |stack| {
                 let mut fresh = col.clone();
                 factor.apply_with(&mut fresh.as_mut(), one, stack)
             });
@@ -440,7 +440,7 @@ fn faer_operator_on_a_short_stack_panics() {
         &factor,
         block.as_mut(),
         Par::Seq,
-        MemStack::new_any(&mut nan_slots::<f64>(0)),
+        MemStack::new_any(&mut nans::<f64>(0)),
     );
 }
 

@@ -82,8 +82,8 @@ impl<T: Real, I: Index> Cholesky<T, I> {
         self.triangular.sheets() == 1 && self.triangular.pinned().is_some()
     }
 
-    /// Slots [`solve`](Self::solve) takes: none on one sheet, which substitutes on `x` in place; a cover lifts `x` to rows of their own.
-    pub(super) fn scratch_slots(&self) -> usize {
+    /// Cells [`solve`](Self::solve) takes: none on one sheet, which substitutes on `x` in place; a cover lifts `x` to rows of their own.
+    pub(super) fn scratch_cells(&self) -> usize {
         match self.triangular {
             Triangular::Dense(..) | Triangular::Folded(..) | Triangular::Signed(_) => 0,
             Triangular::Cover(..) => self.n,
