@@ -418,7 +418,7 @@ fn fold<T: Real, I: Index>(
     (UpperAdjacency::new(rows), Grounding::of(surplus))
 }
 
-/// [`CoverSurplus::Auto`]'s twist band, in `ε`.
+/// [`CoverSurplus::Auto`]'s twist band, in `ε`: the reduction's `SINGULAR_BAND` by value, not by fact. It says when a cover's surplus moves onto edges, exact on `[z; −z]` at any surplus, not when a block floats and drops its surplus, so either may move alone. Its edge is unmeasured: the stall it avoids was shown at light rows of `1e-40` (`f64`) and `1e-15` (`f32`), far inside.
 const TWIST_BAND: f64 = 5.0;
 
 /// Whether a cover's copies [`twist`] instead of grounding, as `surplus` says; `Auto` weighs `M`'s `ground` against it plus `off_diagonal(scale)`, `scale · Σ|a_ij|` over both triangles, both `ε`-scaled so neither overflows: a cover doubles both, so `M`'s decide as its own.
