@@ -1115,6 +1115,21 @@ mod tests {
         assert!(off <= f64::EPSILON, "a share off by {off:e}");
     }
 
+    /// The backward gather's bits, which every solve's output carries: a row of nine `y_j`, `±1` first and last among terms of 1–3 `u`, sums exactly to `−2u`; the plain fold rounds to `−4u`, four lanes and a remainder to `−3u`. Two lanes give `0`, eight `−4u`, the lanes folded in reverse or after the remainder `−2u`.
+    #[test]
+    fn the_gather_pins_its_four_lanes_bits() {
+        let u = f64::EPSILON / 2.0;
+        let sign = |i: usize| if i % 2 == 0 { 1.0 } else { -1.0 };
+        let mut y: Vec<f64> = (0..10).map(|i| sign(i) * (1 + i % 3) as f64 * u).collect();
+        (y[0], y[8], y[9]) = (1.0, -1.0, 0.0);
+        let plain = y.iter().fold(0.0, |sum, &y| sum + y);
+        assert_eq!(plain.to_bits(), 0xbcc0_0000_0000_0000, "the order matters");
+        let mut steps = ApproximateCholesky::<f64, u32>::with_capacity(10, 9);
+        steps.push(9, (1.0, (0..9).map(|j| (j, 1.0))), 10);
+        steps.substitute(&mut y, None);
+        assert_eq!(y[9].to_bits(), 0xbcb8_0000_0000_0000);
+    }
+
     fn log_uniform<T: Real>(rng: &mut Xoshiro256PlusPlus) -> T {
         narrow(((rng.next_u64() % 1600) as f64 / 100.0 - 8.0).exp2())
     }
