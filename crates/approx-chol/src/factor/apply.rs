@@ -458,10 +458,10 @@ impl<T: Real> Kernel<'_, T> {
 /// A copied block's columns as its packs reach them.
 trait Packs<T: Real> {
     fn columns(&self) -> usize;
-    /// Copies columns `first..first + width` into the first `width` columns of `rows`.
-    fn fill<const W: usize>(&mut self, first: usize, width: usize, rows: &mut [[T; W]]);
-    /// Copies the first `width` columns of `rows` back into columns `first..first + width`.
-    fn drain<const W: usize>(&mut self, first: usize, width: usize, rows: &[[T; W]]);
+    /// Copies columns `first..first + filled` into the first `filled` columns of `rows`.
+    fn fill<const W: usize>(&mut self, first: usize, filled: usize, rows: &mut [[T; W]]);
+    /// Copies the first `filled` columns of `rows` back into columns `first..first + filled`.
+    fn drain<const W: usize>(&mut self, first: usize, filled: usize, rows: &[[T; W]]);
     /// Solves column `column` alone through `solve`.
     fn one(&mut self, column: usize, solve: impl FnOnce(&mut [T]));
 }
@@ -479,14 +479,14 @@ impl<T: Real, S: Slices<T>> Packs<T> for Sliced<'_, S> {
         self.0.columns()
     }
 
-    fn fill<const W: usize>(&mut self, first: usize, width: usize, rows: &mut [[T; W]]) {
-        for j in 0..width {
+    fn fill<const W: usize>(&mut self, first: usize, filled: usize, rows: &mut [[T; W]]) {
+        for j in 0..filled {
             rows.write_column(j, self.0.column_mut(first + j));
         }
     }
 
-    fn drain<const W: usize>(&mut self, first: usize, width: usize, rows: &[[T; W]]) {
-        for j in 0..width {
+    fn drain<const W: usize>(&mut self, first: usize, filled: usize, rows: &[[T; W]]) {
+        for j in 0..filled {
             rows.read_column(j, self.0.column_mut(first + j));
         }
     }
@@ -507,15 +507,15 @@ impl<T: Real, M: MatrixMut<T> + ?Sized> Packs<T> for Staged<'_, T, M> {
         self.block.columns()
     }
 
-    fn fill<const W: usize>(&mut self, first: usize, width: usize, rows: &mut [[T; W]]) {
-        for j in 0..width {
+    fn fill<const W: usize>(&mut self, first: usize, filled: usize, rows: &mut [[T; W]]) {
+        for j in 0..filled {
             self.block.read_column(first + j, self.column);
             rows.write_column(j, self.column);
         }
     }
 
-    fn drain<const W: usize>(&mut self, first: usize, width: usize, rows: &[[T; W]]) {
-        for j in 0..width {
+    fn drain<const W: usize>(&mut self, first: usize, filled: usize, rows: &[[T; W]]) {
+        for j in 0..filled {
             rows.read_column(j, self.column);
             self.block.write_column(first + j, self.column);
         }
@@ -585,11 +585,11 @@ impl<T: Real, P: Packs<T>> Width for Next<'_, T, P> {
         let (mut rows, rest) = stack.make_with(inverse.n(), |_| [T::zero(); W]);
         let end = first + columns;
         for start in (first..end).step_by(W) {
-            let width = W.min(end - start);
-            // A spare column keeps what it held; columns never mix, so it reaches no column of the block.
-            block.fill(start, width, &mut rows);
+            let filled = W.min(end - start);
+            // A spare column keeps what it held; columns never mix, so it reaches no right-hand side.
+            block.fill(start, filled, &mut rows);
             inverse.solve_unchecked(&mut rows, threads, rest);
-            block.drain(start, width, &rows);
+            block.drain(start, filled, &rows);
         }
         columns
     }

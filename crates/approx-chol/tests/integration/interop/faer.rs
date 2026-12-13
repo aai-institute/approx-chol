@@ -18,7 +18,7 @@ use crate::common::bits::bits;
 use crate::common::entry::cast_all;
 use crate::common::graph::Graph;
 use crate::common::grid::grid;
-use crate::common::scratch::{least_cells, nan_cells, nans};
+use crate::common::scratch::{least_cells, nan_cells, nan_stack};
 
 fn path_laplacian<I: faer::Index + PrimInt>(row_nnz: Option<Vec<I>>) -> SparseRowMat<I, f64> {
     let symbolic = SymbolicSparseRowMat::new_checked(
@@ -369,7 +369,7 @@ fn faer_operator_methods_equal_apply() {
                 );
             }
             for (name, apply, scratch) in APPLIES {
-                let mut cells = nan_cells::<f64>(scratch(&factor, k, par));
+                let mut cells = nan_stack::<f64>(scratch(&factor, k, par));
                 let mut out = Mat::from_fn(n, k, |_, _| f64::NAN);
                 apply(
                     &factor,
@@ -385,7 +385,7 @@ fn faer_operator_methods_equal_apply() {
                 );
             }
             for (name, apply, scratch) in IN_PLACE {
-                let mut cells = nan_cells::<f64>(scratch(&factor, k, par));
+                let mut cells = nan_stack::<f64>(scratch(&factor, k, par));
                 let mut block = rhs.clone();
                 apply(&factor, block.as_mut(), par, MemStack::new_any(&mut cells));
                 assert_eq!(
@@ -418,7 +418,7 @@ fn faer_operator_on_other_rows_panics() {
 #[should_panic(expected = "the block has 64 rows, expected 63")]
 fn faer_apply_into_other_rows_panics() {
     let (factor, column) = grid_inverse();
-    let mut cells = nan_cells::<f64>(factor.scratch(1, Threads::All));
+    let mut cells = nan_stack::<f64>(factor.scratch(1, Threads::All));
     let rhs = ColRef::from_slice(&column(0)).as_mat().to_owned();
     let mut out = Mat::<f64>::zeros(factor.n() + 1, 1);
     LinOp::apply(
@@ -440,7 +440,7 @@ fn faer_operator_on_a_short_stack_panics() {
         &factor,
         block.as_mut(),
         Par::Seq,
-        MemStack::new_any(&mut nans::<f64>(0)),
+        MemStack::new_any(&mut nan_cells::<f64>(0)),
     );
 }
 

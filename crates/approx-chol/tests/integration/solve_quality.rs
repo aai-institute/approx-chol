@@ -16,7 +16,7 @@ use crate::common::lcg::Lcg;
 use crate::common::modes::Mode;
 use crate::common::pcg::pcg_iterations;
 use crate::common::scaling::dld;
-use crate::common::scratch::nan_cells;
+use crate::common::scratch::nan_stack;
 use crate::common::solve::Solve;
 use crate::common::sparse::{clique_tree, Sparse};
 use crate::common::threads;
@@ -93,7 +93,7 @@ fn solve_on_dirty_scratch<T: Real>(
     threads: Threads,
 ) -> Vec<f64> {
     let mut x: Vec<T> = cast_all(b);
-    let mut cells = nan_cells::<T>(factor.scratch(1, threads));
+    let mut cells = nan_stack::<T>(factor.scratch(1, threads));
     factor
         .apply_with(&mut x, threads, MemStack::new_any(&mut cells))
         .expect("buffers fit");

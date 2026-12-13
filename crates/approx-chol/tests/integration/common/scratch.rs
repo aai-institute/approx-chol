@@ -3,12 +3,12 @@ use std::mem::MaybeUninit;
 use approx_chol::{ApplyError, MemStack, Real, StackReq};
 
 /// A stack over `needed` and one cell more, every cell NaN: a cell read before it is written reaches the result.
-pub fn nan_cells<T: Real>(needed: StackReq) -> Vec<MaybeUninit<T>> {
-    nans(needed.size_bytes() / size_of::<T>() + 1)
+pub fn nan_stack<T: Real>(needed: StackReq) -> Vec<MaybeUninit<T>> {
+    nan_cells(needed.size_bytes() / size_of::<T>() + 1)
 }
 
 /// `cells` cells of `T`, every one NaN.
-pub fn nans<T: Real>(cells: usize) -> Vec<MaybeUninit<T>> {
+pub fn nan_cells<T: Real>(cells: usize) -> Vec<MaybeUninit<T>> {
     vec![MaybeUninit::new(T::nan()); cells]
 }
 
@@ -17,8 +17,8 @@ pub fn least_cells<T: Real>(
     most: StackReq,
     mut apply: impl FnMut(&mut MemStack) -> Result<(), ApplyError>,
 ) -> usize {
-    let mut cells = nan_cells::<T>(most);
-    let mut accepts = |taken: usize| match apply(MemStack::new_any(&mut cells[..taken])) {
+    let mut cells = nan_stack::<T>(most);
+    let mut accepts = |len: usize| match apply(MemStack::new_any(&mut cells[..len])) {
         Ok(()) => true,
         Err(ApplyError::Scratch) => false,
         Err(error) => panic!("only the stack may be short: {error}"),

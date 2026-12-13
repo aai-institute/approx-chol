@@ -13,7 +13,7 @@ use crate::common::entry::{by_type, cast_all, Entry, Factored, Labels, Types};
 use crate::common::graph::{Edge, Graph};
 use crate::common::layouts::{assert_errors_leave_the_block, Layout, Layouts};
 use crate::common::modes::Mode;
-use crate::common::scratch::{nan_cells, nans};
+use crate::common::scratch::{nan_cells, nan_stack};
 use crate::common::sparse::Sparse;
 use crate::common::threads;
 
@@ -80,9 +80,9 @@ fn applied<T: Real, const K: usize>(
     let mut solved = Vec::new();
     for &layout in Layout::ALL {
         let least = fresh.least(factor, layout);
-        for (stack, taken) in [("scratch", scratch + 1), ("its least", least)] {
+        for (stack, len) in [("scratch", scratch + 1), ("its least", least)] {
             let mut block = fresh.clone();
-            let mut cells = nans::<T>(taken);
+            let mut cells = nan_cells::<T>(len);
             block
                 .on(layout, |b| {
                     b.apply_with(factor, threads, MemStack::new_any(&mut cells))
@@ -230,11 +230,11 @@ fn a_block_of_more_columns_than_memory_errs_on_a_short_stack() {
     let factor: ApproxInverse = factorize(interleaved).unwrap();
     let past = factor.scratch(usize::MAX, Threads::All);
     assert_eq!(past.align_bytes(), 0, "the requirement overflows");
-    let mut cells = nans::<f64>(1);
-    for taken in [0, 1] {
-        let short = MemStack::new_any(&mut cells[..taken]);
+    let mut cells = nan_cells::<f64>(1);
+    for len in [0, 1] {
+        let short = MemStack::new_any(&mut cells[..len]);
         let error = factor.apply_with(&mut Endless(6), Threads::All, short);
-        assert_eq!(error, Err(ApplyError::Scratch), "{taken} cells");
+        assert_eq!(error, Err(ApplyError::Scratch), "{len} cells");
     }
     let error = factor.apply(&mut Endless(5), Threads::All);
     assert_eq!(
@@ -278,7 +278,7 @@ fn a_copied_block_takes_one_packs_stack_whatever_its_width() {
         assert!(least < scratch, "{layout:?}");
         for threads in threads::BUDGETS {
             let mut block = wide.clone();
-            let mut cells = nans::<f64>(least);
+            let mut cells = nan_cells::<f64>(least);
             block
                 .on(layout, |b| {
                     b.apply_with(&factor, threads, MemStack::new_any(&mut cells))
@@ -437,7 +437,7 @@ fn spread_bits<const K: usize>(
     regions: Threads,
 ) -> Vec<(Layout, Vec<Vec<u64>>)> {
     let fresh = Layouts::<f64, K>::new(array::from_fn(|j| rhs(factor.n(), j)));
-    let mut cells = nan_cells::<f64>(factor.scratch(K, regions));
+    let mut cells = nan_stack::<f64>(factor.scratch(K, regions));
     let solve = |&layout: &Layout| {
         let mut block = fresh.clone();
         block
