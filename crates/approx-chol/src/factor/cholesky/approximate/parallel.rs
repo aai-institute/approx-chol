@@ -3,7 +3,7 @@
 //! The forward pass gathers: step `k` sums its vertex's incoming shares in step order, the order the serial scatter adds them, from a transposed copy built on first use. The backward pass already gathers. Each pass claims chunks of steps in order from one counter and waits on a done flag per vertex it reads, so a pass needs no barrier and finishes however few of its tasks run.
 //!
 //! `PROBE_SUBST` picks the path: `serial` (main's), `dep` (dependency-counted, the default here) or `level` (level-scheduled); `PROBE_PAR_MIN` the entries below which a factor stays serial, `PROBE_CHUNK` the steps a claim takes.
-#![allow(unsafe_code)]
+#![allow(unsafe_code, clippy::needless_range_loop)]
 
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::OnceLock;
@@ -49,9 +49,14 @@ fn par_min() -> usize {
     *MIN.get_or_init(|| env("PROBE_PAR_MIN", 1 << 16))
 }
 
+fn fwd_lanes() -> bool {
+    static LANES: OnceLock<bool> = OnceLock::new();
+    *LANES.get_or_init(|| std::env::var_os("PROBE_FWD_LANES").is_some())
+}
+
 fn chunk() -> usize {
     static CHUNK: OnceLock<usize> = OnceLock::new();
-    *CHUNK.get_or_init(|| env("PROBE_CHUNK", 16))
+    *CHUNK.get_or_init(|| env("PROBE_CHUNK", 8))
 }
 
 /// `y`, shared by the tasks of one pass: each writes only its claimed steps' vertices and reads a vertex only once its flag says it is written.
@@ -74,13 +79,6 @@ impl<V: Copy> Shared<V> {
     }
 }
 
-#[inline(always)]
-fn wait(flags: &[AtomicU8], i: usize, at: u8) {
-    while flags[i].load(Ordering::Acquire) < at {
-        std::hint::spin_loop();
-    }
-}
-
 /// Runs `work` on `tasks` tasks of the current pool, this thread one of them.
 fn on_tasks(tasks: usize, work: impl Fn() + Sync) {
     rayon::scope(|s| {
@@ -94,7 +92,9 @@ fn on_tasks(tasks: usize, work: impl Fn() + Sync) {
 impl<T: Real, I: Index> ApproximateCholesky<T, I> {
     /// Whether [`substitute_on`](Self::substitute_on) shares this factor's work under `threads`.
     pub(in crate::factor) fn parallel(&self, threads: Threads) -> bool {
-        path() != Path::Serial && threads.tasks() > 1 && self.neighbors.len() >= par_min()
+        path() != Path::Serial
+            && (threads.tasks() > 1 || std::env::var_os("PROBE_FORCE").is_some())
+            && self.neighbors.len() >= par_min()
     }
 
     fn incoming(&self) -> &Incoming<T, I> {
@@ -170,12 +170,29 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
         let v = self.headers[k].vertex.index();
         let mut pivot = y.get(v);
         let span = incoming.starts[k]..incoming.starts[k + 1];
-        for (&s, &c) in incoming.sources[span.clone()]
-            .iter()
-            .zip(&incoming.shares[span])
-        {
-            ready(s.index());
-            pivot = pivot.add(y.get(s.index()).mul(c));
+        let (sources, shares) = (&incoming.sources[span.clone()], &incoming.shares[span]);
+        if fwd_lanes() && sources.len() > SPLIT {
+            // Thread-invariant but not main's bits: the scatter's order is one chain of adds, latency-bound.
+            let mut lanes = [V::zero(); SPLIT];
+            lanes[0] = pivot;
+            let mut js = sources.chunks_exact(SPLIT);
+            let mut cs = shares.chunks_exact(SPLIT);
+            for (js, cs) in js.by_ref().zip(cs.by_ref()) {
+                for lane in 0..SPLIT {
+                    ready(js[lane].index());
+                    lanes[lane] = lanes[lane].add(y.get(js[lane].index()).mul(cs[lane]));
+                }
+            }
+            pivot = lanes.iter().fold(V::zero(), |sum, &lane| sum.add(lane));
+            for (&s, &c) in js.remainder().iter().zip(cs.remainder()) {
+                ready(s.index());
+                pivot = pivot.add(y.get(s.index()).mul(c));
+            }
+        } else {
+            for (&s, &c) in sources.iter().zip(shares) {
+                ready(s.index());
+                pivot = pivot.add(y.get(s.index()).mul(c));
+            }
         }
         // Unscaled: later steps read the pivot; the backward pass scales it.
         y.set(v, pivot);
@@ -225,45 +242,154 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
         v
     }
 
+    /// Each pass's latest dependency per step, in that pass's order (forward: step order; backward: reverse), `None` where it has none: what a step waits on.
+    fn needs(&self) -> &Needs {
+        self.needs.get_or_init(|| {
+            let (incoming, ends) = (self.incoming(), self.ends_by_step());
+            let m = self.headers.len();
+            let n = 1
+                + (self.headers.iter().map(|h| h.vertex.index()))
+                    .chain(self.neighbors.iter().map(|j| j.index()))
+                    .max()
+                    .unwrap_or(0);
+            let mut step = vec![u32::MAX; n];
+            for (k, h) in self.headers.iter().enumerate() {
+                step[h.vertex.index()] = k as u32;
+            }
+            // Only dependencies before the position's own chunk: those within it ran before it on the same task.
+            let chunk = chunk();
+            let outside = |r: usize, d: usize| d / chunk < r / chunk;
+            let forward = (0..m)
+                .map(|k| {
+                    let span = incoming.starts[k]..incoming.starts[k + 1];
+                    (incoming.sources[span].iter())
+                        .map(|s| step[s.index()] as usize)
+                        .filter(|&d| outside(k, d))
+                        .max()
+                        .map_or(u32::MAX, |d| d as u32)
+                })
+                .collect();
+            // Backward order runs `r = m - 1 - k`; a neighbor's step `k' > k` is `r' < r`.
+            let backward = (0..m)
+                .map(|r| {
+                    let k = m - 1 - r;
+                    (self.neighbors[ends[k]..ends[k + 1]].iter())
+                        .map(|j| step[j.index()])
+                        .filter(|&s| s != u32::MAX)
+                        .map(|s| m - 1 - s as usize)
+                        .filter(|&d| outside(r, d))
+                        .max()
+                        .map_or(u32::MAX, |d| d as u32)
+                })
+                .collect();
+            Needs { forward, backward }
+        })
+    }
+
     pub(super) fn substitute_dependencies<V: Batch<T>>(
         &self,
         y: &mut [V],
         pinned: Option<usize>,
         threads: Threads,
     ) {
-        let (incoming, ends) = (self.incoming(), self.ends_by_step());
+        let (incoming, ends, needs) = (self.incoming(), self.ends_by_step(), self.needs());
         let m = self.headers.len();
         let (tasks, chunk) = (threads.tasks(), chunk());
-        // 1 once a vertex's forward value is final, 2 its backward one.
-        let flags: Vec<AtomicU8> = (0..y.len()).map(|_| AtomicU8::new(0)).collect();
+        if std::env::var_os("PROBE_SIM").is_some() {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| self.simulate(needs, chunk));
+        }
         let shared = Shared(y.as_mut_ptr());
-        let next = AtomicUsize::new(0);
-        on_tasks(tasks, || loop {
-            let start = next.fetch_add(chunk, Ordering::Relaxed);
-            if start >= m {
-                break;
-            }
-            for k in start..(start + chunk).min(m) {
-                let v = self.forward_step(incoming, k, shared, |s| wait(&flags, s, 1));
-                flags[v].store(1, Ordering::Release);
-            }
+        // PROBE_FWD_SERIAL: the forward pass, whose critical path is short, on this task alone.
+        let forward_tasks = match std::env::var_os("PROBE_FWD_SERIAL") {
+            Some(_) => 1,
+            None => tasks,
+        };
+        pass(forward_tasks, chunk, &needs.forward, |k| {
+            self.forward_step(incoming, k, shared, |_| {});
         });
         if let Some(pinned) = pinned {
             y[pinned] = V::zero();
-            flags[pinned].store(2, Ordering::Relaxed);
         }
         let shared = Shared(y.as_mut_ptr());
-        let next = AtomicUsize::new(0);
-        on_tasks(tasks, || loop {
-            let start = next.fetch_add(chunk, Ordering::Relaxed);
-            if start >= m {
-                break;
-            }
-            for back in start..(start + chunk).min(m) {
-                let v = self.backward_step(ends, m - 1 - back, shared, |j| wait(&flags, j, 2));
-                flags[v].store(2, Ordering::Release);
-            }
+        pass(tasks, chunk, &needs.backward, |r| {
+            self.backward_step(ends, m - 1 - r, shared, |_| {});
         });
+    }
+
+    /// PROBE: each pass's makespan over its serial time, a step costing `entries + 2`, for 2 / 4 / 8 tasks: under the watermark at this chunk, and on the exact dependencies with unlimited tasks (critical path).
+    fn simulate(&self, needs: &Needs, chunk: usize) {
+        let (incoming, ends) = (self.incoming(), self.ends_by_step());
+        let m = self.headers.len();
+        let n = 1
+            + (self.headers.iter().map(|h| h.vertex.index()))
+                .chain(self.neighbors.iter().map(|j| j.index()))
+                .max()
+                .unwrap_or(0);
+        let mut step = vec![usize::MAX; n];
+        for (k, h) in self.headers.iter().enumerate() {
+            step[h.vertex.index()] = k;
+        }
+        let fcost: Vec<f64> = (0..m)
+            .map(|k| (incoming.starts[k + 1] - incoming.starts[k]) as f64 + 2.0)
+            .collect();
+        let bcost: Vec<f64> = (0..m)
+            .map(|r| {
+                let k = m - 1 - r;
+                (ends[k + 1] - ends[k]) as f64 + 2.0
+            })
+            .collect();
+        // Exact critical paths.
+        let mut finish = vec![0.0f64; m];
+        for k in 0..m {
+            let span = incoming.starts[k]..incoming.starts[k + 1];
+            let start = incoming.sources[span]
+                .iter()
+                .map(|s| finish[step[s.index()]])
+                .fold(0.0, f64::max);
+            finish[k] = start + fcost[k];
+        }
+        let fcp = finish.iter().copied().fold(0.0, f64::max);
+        let mut finish_b = vec![0.0f64; m];
+        for k in (0..m).rev() {
+            let start = self.neighbors[ends[k]..ends[k + 1]]
+                .iter()
+                .filter(|j| step[j.index()] != usize::MAX)
+                .map(|j| finish_b[step[j.index()]])
+                .fold(0.0, f64::max);
+            finish_b[k] = start + bcost[m - 1 - k];
+        }
+        let bcp = finish_b.iter().copied().fold(0.0, f64::max);
+        let sim = |need: &[u32], cost: &[f64], p: usize| -> f64 {
+            let chunks = m.div_ceil(chunk);
+            let mut free = vec![0.0f64; p];
+            let mut prefix = vec![0.0f64; chunks];
+            let mut done_at = vec![0.0f64; chunks];
+            for c in 0..chunks {
+                let w = (0..p).min_by(|&a, &b| free[a].total_cmp(&free[b])).unwrap();
+                let mut t = free[w];
+                for r in c * chunk..((c + 1) * chunk).min(m) {
+                    if need[r] != u32::MAX {
+                        t = t.max(prefix[need[r] as usize / chunk]);
+                    }
+                    t += cost[r];
+                }
+                done_at[c] = t;
+                prefix[c] = if c == 0 { t } else { prefix[c - 1].max(t) };
+                free[w] = t;
+            }
+            let _ = done_at;
+            prefix[chunks - 1]
+        };
+        let (fs, bs): (f64, f64) = (fcost.iter().sum(), bcost.iter().sum());
+        let speed = |p| {
+            fs / sim(&needs.forward, &fcost, p) * 0.0
+                + (fs + bs) / (sim(&needs.forward, &fcost, p) + sim(&needs.backward, &bcost, p))
+        };
+        eprintln!(
+            "[probe-sim] steps={m} chunk={chunk} work/critical forward {:.1} backward {:.1}; watermark speedup p2 {:.2} p4 {:.2} p8 {:.2}",
+            fs / fcp, bs / bcp, speed(2), speed(4), speed(8)
+        );
     }
 
     /// Each step's first entry, and the end: `m + 1` offsets.
@@ -345,6 +471,48 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
 fn wide() -> usize {
     static WIDE: OnceLock<usize> = OnceLock::new();
     *WIDE.get_or_init(|| env("PROBE_WIDE", 64))
+}
+
+/// Each pass's latest dependency per position in its order, `u32::MAX` for none.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Needs {
+    forward: Vec<u32>,
+    backward: Vec<u32>,
+}
+
+/// One pass over positions `0..need.len()` in order on `tasks` tasks: claims of `chunk` positions from one counter, a done flag per chunk, and each task's watermark of leading chunks it has seen done. A position runs once its latest dependency is in its own chunk (done before it) or below the watermark: one compare per step, flags read only to move the watermark.
+fn pass(tasks: usize, chunk: usize, need: &[u32], step: impl Fn(usize) + Sync) {
+    let m = need.len();
+    let chunks = m.div_ceil(chunk);
+    let done: Vec<AtomicU8> = (0..chunks).map(|_| AtomicU8::new(0)).collect();
+    let next = AtomicUsize::new(0);
+    on_tasks(tasks, || {
+        // Positions below `seen` are known done.
+        let mut seen = 0usize;
+        loop {
+            let c = next.fetch_add(1, Ordering::Relaxed);
+            if c >= chunks {
+                break;
+            }
+            let start = c * chunk;
+            for r in start..(start + chunk).min(m) {
+                let n = need[r];
+                if n != u32::MAX && n as usize >= seen {
+                    let mut w = seen / chunk;
+                    while w * chunk <= n as usize {
+                        if done[w].load(Ordering::Acquire) == 1 {
+                            w += 1;
+                        } else {
+                            std::hint::spin_loop();
+                        }
+                    }
+                    seen = w * chunk;
+                }
+                step(r);
+            }
+            done[c].store(1, Ordering::Release);
+        }
+    });
 }
 
 /// Both passes' schedules.

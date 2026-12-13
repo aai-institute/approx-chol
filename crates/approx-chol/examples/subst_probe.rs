@@ -18,7 +18,7 @@ use approx_chol::{
 struct Dump {
     n_left: usize,
     n_right: usize,
-    side: Side,
+    side: Option<Side>,
     a: Vec<u32>,
     b: Vec<u32>,
     x: Option<Vec<f64>>,
@@ -57,9 +57,9 @@ impl Dump {
         let y = (h[5] == 1).then(|| f64s(&mut at));
         let s = (h[6] == 1).then(|| f64s(&mut at));
         let side = match kind {
-            0 => Side::Left,
-            1 => Side::Right,
-            _ => panic!("a complement block"),
+            0 => Some(Side::Left),
+            1 => Some(Side::Right),
+            _ => None,
         };
         Self {
             n_left,
@@ -171,10 +171,16 @@ fn main() {
     let policy = ScalingPolicy::new(1e-9, 2048).expect("within's policy");
     pool.install(|| {
         let (inverse, setup) = phase(|| {
-            Complement::reduce_onto(dump.view(), dump.side, policy, Threads::All)
-                .expect("reduces")
-                .form(within_config(), Threads::All)
-                .factor(Threads::All)
+            match dump.side {
+                Some(side) => Complement::reduce_onto(dump.view(), side, policy, Threads::All)
+                    .expect("reduces")
+                    .form(within_config(), Threads::All)
+                    .factor(Threads::All),
+                // A kept pair, as within factors it: reduced, then factored.
+                None => approx_chol::Sgdd::reduce(dump.view(), policy, Threads::All)
+                    .expect("reduces")
+                    .factor(within_config(), Threads::All),
+            }
         });
         let n = inverse.n();
         let b: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.7).sin()).collect();

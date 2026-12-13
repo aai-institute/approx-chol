@@ -447,6 +447,9 @@ pub(super) struct ApproximateCholesky<T, I> {
     /// PROTOTYPE(#581): both passes' level schedules, for the level-scheduled arm.
     #[cfg_attr(feature = "serde", serde(skip, default = "std::sync::OnceLock::new"))]
     levels: std::sync::OnceLock<parallel::Levels>,
+    /// PROTOTYPE(#581): each pass's latest dependency per step, for the dependency-counted arm.
+    #[cfg_attr(feature = "serde", serde(skip, default = "std::sync::OnceLock::new"))]
+    needs: std::sync::OnceLock<parallel::Needs>,
 }
 
 // PROTOTYPE(#581): the substitution's caches are no part of the factor's shape.
@@ -470,6 +473,7 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
             incoming: std::sync::OnceLock::new(),
             step_starts: std::sync::OnceLock::new(),
             levels: std::sync::OnceLock::new(),
+            needs: std::sync::OnceLock::new(),
         }
     }
 
