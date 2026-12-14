@@ -82,7 +82,7 @@ impl<T: Real, I: Index, C: Copies> CliqueTreeSampler<T, I, C> {
         sign: S,
     ) -> f64 {
         self.refill(neighbors, sign, |edge| fill.push(edge));
-        (self.sample(draws, |edge| fill.push(edge), sign, 0.0))
+        (self.sample::<S, false>(draws, |edge| fill.push(edge), sign, 0.0))
             .expect("a pivot of a connected graph has a neighbor")
     }
 
@@ -101,11 +101,12 @@ impl<T: Real, I: Index, C: Copies> CliqueTreeSampler<T, I, C> {
         sign: S,
     ) {
         self.refill_unique(neighbors, sign);
-        self.sample(&mut rng, fill, sign, ground);
+        self.sample::<S, true>(&mut rng, fill, sign, ground);
     }
 
     /// Prepares the star's CDF, then fills `per_copy(w_i (S_{>i} / d))` per copy of each entry but the heaviest, each copy drawing past it, `d` counting `ground` past the entries; `d`, unless the star is empty.
-    fn sample<S: Sign<T, I>>(
+    /// `UNIQUE`: a complement's star, whose fill order within the star reaches no bits, so a short window tallies its draws (prototype #591).
+    fn sample<S: Sign<T, I>, const UNIQUE: bool>(
         &mut self,
         rng: &mut Xoshiro256PlusPlus,
         mut fill: impl FnMut(Pair<T, I, C>),
@@ -125,6 +126,11 @@ impl<T: Real, I: Index, C: Copies> CliqueTreeSampler<T, I, C> {
             d.is_finite() && d > 0.0,
             "positive weights under the diagonal bound"
         );
+        // A window too long to tally keeps the factor's scan.
+        let window = |i: usize| match UNIQUE {
+            true => i + 1..entries.len(),
+            false => 0..usize::MAX,
+        };
         for (i, entry) in rest.iter().enumerate() {
             let magnitude = widen(sign.magnitude(entry.weight));
             let total: T = narrow(magnitude * (suffix_past(&self.cumsum, Some(i)) / d));
@@ -132,7 +138,7 @@ impl<T: Real, I: Index, C: Copies> CliqueTreeSampler<T, I, C> {
             let weight = (entry.copies).per_copy(total).max(T::min_positive_value());
             let draw = || draw_after(&self.cumsum, rng, i);
             for (at, copies, weight) in
-                (entry.copies).draw(&mut self.tally, i + 1..entries.len(), weight, draw)
+                (entry.copies).draw(&mut self.tally, window(i), weight, draw)
             {
                 let other = entries[at];
                 let (lo, hi) = (

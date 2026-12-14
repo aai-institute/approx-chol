@@ -147,17 +147,21 @@ impl Copies for Multi {
     ) -> impl Iterator<Item = (usize, Self, T)> + 'a {
         debug_assert!(self.0 > 0, "a capped entry keeps a copy");
         drawn.clear();
-        // Prototype #591: a short window tallies its draws by position, no search; yields by position.
-        // Dense only where the scan's ~k²/2 compares pass the window's m slots: at two copies the scan's one compare wins (#591, copies 2 measured 1.2–1.5× slower dense).
+        // Prototype #591: a window the draws fill (m <= k) tallies them by position, no search; yields by position. The scan mispredicts once per draw past a few copies; the tally pays its m slots (copies 2, m <= 2k: 1.18x the scan; m <= k: 1.04x).
         let m = window.len();
-        if m <= DENSE_WINDOW && 2 * m <= (self.0 as usize).pow(2) && dense() {
+        if m <= DENSE_WINDOW && m <= self.0 as usize && dense() {
             let mut counts = [0u32; DENSE_WINDOW];
             for _ in 0..self.0 {
                 counts[draw() - window.start] += 1;
             }
-            (counts[..window.len()].iter().enumerate())
-                .filter(|(_, &c)| c > 0)
-                .for_each(|(at, &c)| drawn.push((window.start + at, c)));
+            // Branchless: every slot written, the length advanced by whether it drew; a `count > 0` branch mispredicts at few copies (copies 2: 1.9× the scan's time).
+            drawn.resize(m, (0, 0));
+            let mut len = 0;
+            for (at, &c) in counts[..m].iter().enumerate() {
+                drawn[len] = (window.start + at, c);
+                len += usize::from(c > 0);
+            }
+            drawn.truncate(len);
         } else {
             drawn.push((draw(), 1));
             // Scanned, not sorted: sorting random draws mispredicts (bip_wide +26% cycles).

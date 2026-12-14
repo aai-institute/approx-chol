@@ -10,6 +10,7 @@ pub(super) fn suffix_past(cumsum: &[f64], position: Option<usize>) -> f64 {
 }
 
 /// A position in the suffix past `position`, clamped to its last: a draw can round up to the total.
+#[inline(always)] // Prototype #591: out of line, every draw paid a call.
 pub(super) fn draw_after(cumsum: &[f64], rng: &mut Xoshiro256PlusPlus, position: usize) -> usize {
     let (start, end) = (position + 1, cumsum.len());
     // 53 bits times a power of two is exact, so never 1.0.
