@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **BREAKING:** `Sgdd::clamps`, `Complement::clamps` and `Clamped` are `Sgdd::components`, `Complement::components` and `ReducedComponent`: one per coupled component, unclamped ones included, with its vertices, its clamp if any, its grounding and its scale vector. Upgrading: [MIGRATING.md](MIGRATING.md).
+- **BREAKING:** `Threads` is inflight 0.6's `parallel::Threads`, re-exported: a caller that also names inflight's `Threads` moves to inflight 0.6. Under `Threads::Count(n)`, a complement's form samples in as many tasks as `n` allows where it ran half of them: 0.59× the form's time at 40M observations, copies 8, `Count(4)`. ([#591])
 - A complement's form counts a star's copies by the place they draw, where its window holds no more places than copies, with the same bits: 0.66–0.91× the form's time at copies 8 (0.73× at 40M observations), within spread at copies 2 and 4. ([#591])
 
 ## [0.9.0] - 2026-12-01
