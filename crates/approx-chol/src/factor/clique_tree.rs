@@ -105,7 +105,7 @@ impl<T: Real, I: Index, C: Copies> CliqueTreeSampler<T, I, C> {
     }
 
     /// Prepares the star's CDF, then fills `per_copy(w_i (S_{>i} / d))` per copy of each entry but the heaviest, each copy drawing past it, `d` counting `ground` past the entries; `d`, unless the star is empty.
-    /// `ANY_ORDER`: a star whose fill may come in any order, as a complement's does (each of its pairs once, each row summed in star order): its copies count their partners by place.
+    /// `ANY_ORDER`: the star's fill may come in any order, as [`eliminate_unique`](Self::eliminate_unique)'s does.
     fn sample<S: Sign<T, I>, const ANY_ORDER: bool>(
         &mut self,
         rng: &mut Xoshiro256PlusPlus,

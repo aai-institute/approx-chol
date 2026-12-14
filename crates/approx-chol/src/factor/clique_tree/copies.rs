@@ -12,7 +12,7 @@ pub(in crate::factor) trait Copies: Copy + Send + Sync {
     /// The copies kept of `copies` merged ones.
     fn cap(self, copies: u32) -> Self;
 
-    /// Draws a partner position in `window` per copy; yields each distinct one once, with the copies that drew it and their summed `per_copy` weight. `ANY_ORDER`: a star whose fill order reaches no bits, whose copies, where they fill the window, are counted by place and yielded by place, not first drawn.
+    /// Draws a partner position in `window` per copy; yields each distinct one once, with the copies that drew it and their summed `per_copy` weight, first drawn first. `ANY_ORDER`: the caller's fill order reaches no bits, so they may come in any order.
     fn draw<'a, T: Real, const ANY_ORDER: bool>(
         self,
         tally: &'a mut Vec<(usize, u32)>,
@@ -91,7 +91,6 @@ impl Multi {
 
     /// Each copy's partner, each distinct one in `drawn` once, first drawn first, with its count.
     fn scanned(self, drawn: &mut Vec<(usize, u32)>, mut draw: impl FnMut() -> usize) {
-        debug_assert!(self.0 > 0, "a capped entry keeps a copy");
         drawn.clear();
         drawn.push((draw(), 1));
         // Scanned, not sorted: sorting random draws mispredicts (bip_wide +26% cycles).
@@ -113,9 +112,14 @@ impl Multi {
     ) {
         let mut counts = [0u32; FILLED_WINDOW];
         for _ in 0..self.0 {
-            counts[draw() - window.start] += 1;
+            let at = draw();
+            debug_assert!(
+                window.contains(&at),
+                "a draw past the window would go uncounted"
+            );
+            counts[at - window.start] += 1;
         }
-        drawn.clear();
+        // Each place below the final length is written before it is read.
         drawn.resize(window.len(), (0, 0));
         let mut len = 0;
         for (at, &copies) in counts[..window.len()].iter().enumerate() {
@@ -188,6 +192,7 @@ impl Copies for Multi {
         per_copy: T,
         draw: impl FnMut() -> usize,
     ) -> impl Iterator<Item = (usize, Self, T)> + 'a {
+        debug_assert!(self.0 > 0, "a capped entry keeps a copy");
         let filled = window.len() <= FILLED_WINDOW && window.len() <= self.0 as usize;
         match ANY_ORDER && filled {
             true => self.counted(drawn, window, draw),
