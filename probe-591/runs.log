@@ -1,0 +1,4 @@
+2026-12-14T12:10:15 load=3.9 elapsed=5.045s exit=0 instructions=71016179980 peak=3875163448 cmd=target/release/examples/form_probe difficult 40000000 4
+2026-12-14T12:10:21 load=3.8 elapsed=3.940s exit=0 instructions=50666408089 peak=2657339768 cmd=target/release/examples/form_probe difficult 40000000 4
+2026-12-14T12:10:25 load=3.8 elapsed=7.392s exit=0 instructions=70882034147 peak=3851930888 cmd=target/release/examples/form_probe difficult 40000000 1
+2026-12-14T12:10:32 load=3.8 elapsed=4.660s exit=0 instructions=50588487341 peak=2651703624 cmd=target/release/examples/form_probe difficult 40000000 1

@@ -1,0 +1,12 @@
+2026-12-14T12:44:04 load=7.9 elapsed=4.338s exit=0 instructions=51226426586 peak=2655537528 cmd=/tmp/p591bin/form_probe difficult 40000000 4
+2026-12-14T12:44:08 load=8.9 elapsed=4.800s exit=0 instructions=52247213219 peak=2655111568 cmd=/tmp/p591bin/form_probe difficult 40000000 4
+2026-12-14T12:44:13 load=8.7 elapsed=5.050s exit=0 instructions=71735461229 peak=3883421008 cmd=/tmp/p591bin/form_probe difficult 40000000 4
+2026-12-14T12:44:18 load=8.7 elapsed=3.890s exit=0 instructions=65877726736 peak=3906686336 cmd=/tmp/p591bin/form_probe difficult 40000000 4
+2026-12-14T12:44:22 load=8.7 elapsed=4.525s exit=0 instructions=51277461422 peak=2653358456 cmd=/tmp/p591bin/form_probe difficult 40000000 4
+2026-12-14T12:44:27 load=9.0 elapsed=4.443s exit=0 instructions=50552996677 peak=2655881640 cmd=/tmp/p591bin/form_probe difficult 40000000 4
+2026-12-14T12:44:31 load=9.4 elapsed=4.807s exit=0 instructions=70174144737 peak=3883584872 cmd=/tmp/p591bin/form_probe difficult 40000000 4
+2026-12-14T12:44:36 load=9.2 elapsed=4.417s exit=0 instructions=67905939450 peak=3896364392 cmd=/tmp/p591bin/form_probe difficult 40000000 4
+2026-12-14T12:44:40 load=11.1 elapsed=4.346s exit=0 instructions=51381155192 peak=2658863504 cmd=/tmp/p591bin/form_probe difficult 40000000 4
+2026-12-14T12:44:45 load=10.9 elapsed=4.304s exit=0 instructions=52138387044 peak=2655340920 cmd=/tmp/p591bin/form_probe difficult 40000000 4
+2026-12-14T12:44:49 load=10.5 elapsed=4.271s exit=0 instructions=71344591258 peak=3899116904 cmd=/tmp/p591bin/form_probe difficult 40000000 4
+2026-12-14T12:44:54 load=10.5 elapsed=4.248s exit=0 instructions=67701400292 peak=3893415272 cmd=/tmp/p591bin/form_probe difficult 40000000 4
