@@ -131,7 +131,9 @@ impl<T: Real, I: Index, C: Copies> CliqueTreeSampler<T, I, C> {
             // Clamped, never dropped: the clique tree keeps the star's neighbors connected, and every weight's inverse finite.
             let weight = (entry.copies).per_copy(total).max(T::min_positive_value());
             let draw = || draw_after(&self.cumsum, rng, i);
-            for (at, copies, weight) in (entry.copies).draw(&mut self.tally, weight, draw) {
+            for (at, copies, weight) in
+                (entry.copies).draw(&mut self.tally, i + 1..entries.len(), weight, draw)
+            {
                 let other = entries[at];
                 let (lo, hi) = (
                     entry.neighbor.min(other.neighbor),

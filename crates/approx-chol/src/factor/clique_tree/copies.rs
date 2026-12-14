@@ -14,6 +14,7 @@ pub(in crate::factor) trait Copies: Copy + Send + Sync {
     fn draw<'a, T: Real>(
         self,
         tally: &'a mut Vec<(usize, u32)>,
+        window: std::ops::Range<usize>,
         per_copy: T,
         draw: impl FnMut() -> usize,
     ) -> impl Iterator<Item = (usize, Self, T)> + 'a;
@@ -73,6 +74,15 @@ impl Degrees for CopySums {
     }
 }
 
+/// Prototype #591: `PROBE_SCAN` set keeps main's scan, read once.
+fn dense() -> bool {
+    static DENSE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DENSE.get_or_init(|| std::env::var_os("PROBE_SCAN").is_none())
+}
+
+/// Prototype #591: windows tallied densely up to this length.
+const DENSE_WINDOW: usize = 32;
+
 #[derive(Clone, Copy)]
 pub(in crate::factor) struct Single;
 
@@ -105,6 +115,7 @@ impl Copies for Single {
     fn draw<'a, T: Real>(
         self,
         _: &'a mut Vec<(usize, u32)>,
+        _: std::ops::Range<usize>,
         per_copy: T,
         mut draw: impl FnMut() -> usize,
     ) -> impl Iterator<Item = (usize, Self, T)> + 'a {
@@ -130,18 +141,32 @@ impl Copies for Multi {
     fn draw<'a, T: Real>(
         self,
         drawn: &'a mut Vec<(usize, u32)>,
+        window: std::ops::Range<usize>,
         per_copy: T,
         mut draw: impl FnMut() -> usize,
     ) -> impl Iterator<Item = (usize, Self, T)> + 'a {
         debug_assert!(self.0 > 0, "a capped entry keeps a copy");
         drawn.clear();
-        drawn.push((draw(), 1));
-        // Scanned, not sorted: sorting random draws mispredicts (bip_wide +26% cycles).
-        for _ in 1..self.0 {
-            let at = draw();
-            match drawn.iter_mut().find(|(seen, _)| *seen == at) {
-                Some((_, copies)) => *copies += 1,
-                None => drawn.push((at, 1)),
+        // Prototype #591: a short window tallies its draws by position, no search; yields by position.
+        // Dense only where the scan's ~k²/2 compares pass the window's m slots: at two copies the scan's one compare wins (#591, copies 2 measured 1.2–1.5× slower dense).
+        let m = window.len();
+        if m <= DENSE_WINDOW && 2 * m <= (self.0 as usize).pow(2) && dense() {
+            let mut counts = [0u32; DENSE_WINDOW];
+            for _ in 0..self.0 {
+                counts[draw() - window.start] += 1;
+            }
+            (counts[..window.len()].iter().enumerate())
+                .filter(|(_, &c)| c > 0)
+                .for_each(|(at, &c)| drawn.push((window.start + at, c)));
+        } else {
+            drawn.push((draw(), 1));
+            // Scanned, not sorted: sorting random draws mispredicts (bip_wide +26% cycles).
+            for _ in 1..self.0 {
+                let at = draw();
+                match drawn.iter_mut().find(|(seen, _)| *seen == at) {
+                    Some((_, copies)) => *copies += 1,
+                    None => drawn.push((at, 1)),
+                }
             }
         }
         drawn.iter().map(move |&(at, copies)| {
