@@ -263,7 +263,13 @@ fn main() {
         other => panic!("unknown shape {other}"),
     };
     let gram = gram_owner();
-    let (policy, config) = (ScalingPolicy::default(), Config::default());
+    let config = Config {
+        sampling: approx_chol::Sampling::CliqueTree {
+            copies: std::num::NonZeroU32::new(env("COPIES", 1u32)).expect("copies"),
+        },
+        ..Config::default()
+    };
+    let (policy, config) = (ScalingPolicy::default(), config);
 
     let (complement, reduce_s, reduce_i, reduce_peak) = phase(|| {
         pool.install(|| {

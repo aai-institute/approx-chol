@@ -1,0 +1,29 @@
+# #547 screen: within's 3-FE "difficult" panel (benchmarks/_problems.py fixest_dgp, dgp_type="difficult": firm = obs mod n_firms,
+# 10 obs per worker, 23 workers per firm), its worker–firm pair as a PANEL file (make_difficult.py), reduced onto the firms.
+# elim_probe at afb26ba1 (+ COPIES=<clique-tree copies>), release, 4 threads, load 6-11 from other sessions.
+# Firm f meets only firms f-9..f+9 around a ring: a band, not an expander.
+
+## Tail conditioning along main's elimination (PROBE_TAILCOND; graph left as a Laplacian, Jacobi-PCG on it)
+4M  (17k firms)  left 20%: lmax(D^-1 L)=1.38  pcg 1e-1/1e-2/1e-4/1e-8 = 182/576/633/652 ; left 2%: 1/39/62/72
+16M (70k)        left 20%: 1.34  1454 to 1e-2, 1e-4 not reached ; left 2%: 86/253/291/304
+40M (174k)       left 2%: 1.34  180/572/628/649
+pivot_all (the elimination loop): 0.008 s (4M), 0.024 s (16M), 0.078 s (40M)
+
+## Stop at a fraction left, the rest Jacobi (PROBE_STOP), 16M
+stop 0.2: PCG not converged in 1000 (85 s) ; stop 0.5: not converged in 1000 (73 s) ; main: 19
+
+## Setup phases, default config (copies 1), median of 3, interleaved
+       reduce   form     elim     PCG  pcg_s  elim peak B/obs
+4M     0.011    0.030    0.009    18   0.71   1.6
+16M    0.040    0.118    0.025    19   1.41   1.4
+40M    0.108    0.316    0.077    19   3.57   1.8
+
+## within's settings: COPIES=2 (within's default split_merge) and COPIES=8 (fixest_comparison's approx/exact), median of 3
+copies 2  16M: form 0.241 elim 0.041 PCG 16 ; 40M: form 0.589 elim 0.131 PCG 16
+copies 8  16M: form 0.865 elim 0.086 PCG 11 ; 40M: form 2.156 elim 0.310 PCG 12
+
+## Threads, 40M copies 8, single runs
+1 thread: reduce 0.206 form 4.395 (41.07 Ginstr) elim 0.301 (3.01 Ginstr)
+4 threads: reduce 0.115 form 2.504 (41.06 Ginstr) elim 0.321 (3.00 Ginstr)
+
+Not reconciled: #547 cites ~1.5 s for this pair's approximate Cholesky at 160M on 12 threads (within#599); 40M alone here is 2.6 s (form + elim) at 4 threads.
