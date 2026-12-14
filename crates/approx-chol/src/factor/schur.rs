@@ -71,20 +71,27 @@ impl<T: Real, I: Index> BipartiteBlock<T, I> {
         streams: Streams,
         threads: Threads,
     ) -> Sdd<T, I> {
+        let t = std::time::Instant::now();
         let inv_pivot = self.inverse_pivots();
         let kept = self.kept_ground(&inv_pivot);
         let route = self.route(config, kept.as_deref(), &inv_pivot);
+        crate::probe591::add(0, t);
         let rows = match formation(config, self.cross.n_cols()) {
             Formation::Exact => self.exact(&inv_pivot, route, threads, kept),
             Formation::Sampled(copies) => {
                 drop(inv_pivot);
+                let t = std::time::Instant::now();
                 let fill = self.sample(copies, route, streams, threads);
+                crate::probe591::add(1, t);
                 // The merge never reads `C`.
                 drop(self.cross);
                 fill.merge(kept, threads)
             }
         };
-        rows.close()
+        let t = std::time::Instant::now();
+        let s = rows.close();
+        crate::probe591::add(4, t);
+        s
     }
 
     /// The matrix that stands for `S`, by its kept side, its `ground` and its off-diagonal as formed exactly: a cover twists or grounds before any clique tree is drawn.
@@ -300,6 +307,7 @@ impl<T: Real, I: Index> Stars<'_, T, I> {
         let per_task = crate::grain(c.n_rows(), c.nnz() as u64, 14);
         let stars = self.layout.rows(c.n_rows());
         let piece = |task: usize| {
+            let t = std::time::Instant::now();
             let (mut sampler, mut buckets) =
                 (CliqueTreeSampler::new(copies), vec![Vec::new(); count]);
             for s in task * per_task..stars.min((task + 1) * per_task) {
@@ -307,11 +315,21 @@ impl<T: Real, I: Index> Stars<'_, T, I> {
                     |(lo, hi, _, w): Pair<T, I, C>| buckets[lo.index() >> shift].push((lo, hi, w));
                 self.eliminate(s, &mut sampler, push);
             }
+            crate::probe591::add(5, t);
+            let t = std::time::Instant::now();
             buckets.iter_mut().for_each(Vec::shrink_to_fit);
+            crate::probe591::add(6, t);
+            crate::probe591::NS[7].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             buckets
         };
         let tasks = stars.div_ceil(per_task);
-        threads.schedule(1).map(0..tasks, |k, _, _| piece(k))
+        let t = std::time::Instant::now();
+        let out = threads.schedule(1).map(0..tasks, |k, _, _| piece(k));
+        eprintln!(
+            "probe591 map {:.4}s tasks {tasks} per_task {per_task}",
+            t.elapsed().as_secs_f64()
+        );
+        out
     }
 }
 
@@ -354,6 +372,7 @@ impl<T: Real, I: Index> Fill<T, I> {
         for b in 0..count {
             let first = b * stride;
             let len = (n - first).min(stride);
+            let t = std::time::Instant::now();
             let places = threads.places(&pieces[..], 1, len, |_, fills, counts| {
                 // Nested loops, not `flatten()`: the flat iterator cost ~10% on both passes at 1M+ edges.
                 for fill in fills {
@@ -371,6 +390,8 @@ impl<T: Real, I: Index> Fill<T, I> {
                 }
             });
             let starts: Vec<usize> = places.offsets().collect();
+            crate::probe591::add(2, t);
+            let t = std::time::Instant::now();
             let min_len = crate::grain(len, places.total() as u64, MERGE_GRAIN_BITS)
                 .max(len.div_ceil(MERGE_RUNS_PER_TASK * threads.tasks()));
             rows.extend(len, min_len, threads, |mut sums, i| {
@@ -378,6 +399,7 @@ impl<T: Real, I: Index> Fill<T, I> {
                     sums.add(hi.index(), w);
                 }
             });
+            crate::probe591::add(3, t);
         }
         rows
     }

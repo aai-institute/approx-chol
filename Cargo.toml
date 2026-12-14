@@ -31,3 +31,7 @@ codegen-units = 1
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
+
+# Prototype #591 only: inflight's Count split fix, from ../inflight.
+[patch.crates-io]
+inflight = { path = "../inflight" }

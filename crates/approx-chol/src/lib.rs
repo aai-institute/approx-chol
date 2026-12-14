@@ -68,6 +68,21 @@ mod error;
 mod factor;
 pub mod input;
 mod order;
+/// Prototype trace (#591): nanoseconds per phase inside a complement's form; not API.
+#[doc(hidden)]
+pub mod probe591 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    /// pre, sample, sort, rows, close
+    pub static NS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+    pub(crate) fn add(i: usize, t: std::time::Instant) {
+        NS[i].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+    /// Each phase's seconds, reset.
+    pub fn take() -> [f64; 8] {
+        NS.each_ref()
+            .map(|a| a.swap(0, Ordering::Relaxed) as f64 * 1e-9)
+    }
+}
 mod sgdd;
 mod storage;
 
