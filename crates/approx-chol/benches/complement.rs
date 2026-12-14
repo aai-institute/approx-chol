@@ -51,42 +51,51 @@ fn bench_complement(c: &mut Criterion) {
                       size: &str,
                       gram: BipartiteFactorWidth2<'_, f64>,
                       (budget, threads): (&str, Threads),
-                      config: Config| {
+                      factors: &[(&str, Config)]| {
         let reduce =
             || Complement::reduce_onto(gram, Side::Right, policy, threads).expect("reduces");
         let id = |stage| BenchmarkId::new(format!("{shape}/{budget}/{stage}"), size);
         group.bench_function(id("reduce"), |b| b.iter(|| pool.install(reduce)));
-        group.bench_function(id("factor"), |b| {
-            let factor =
-                |complement: Complement| pool.install(|| complement.factor(config, threads));
-            b.iter_batched(|| pool.install(reduce), factor, BatchSize::PerIteration);
-        });
+        for &(stage, config) in factors {
+            group.bench_function(id(stage), |b| {
+                let factor =
+                    |complement: Complement| pool.install(|| complement.factor(config, threads));
+                b.iter_batched(|| pool.install(reduce), factor, BatchSize::PerIteration);
+            });
+        }
     };
+    let ac_factor = [("factor", ac)];
     for (observations, size) in [
         (1 << 20, "1M"),
         (1 << 22, "4M"),
         (1 << 24, "16M"),
         (40 << 20, "40M"),
     ] {
-        let people = observations / PER_PERSON;
-        let round_robin = Bipartite::round_robin(people, people / WORKERS_PER_FIRM, PER_PERSON);
-        for budget in [all, one] {
-            stages("round_robin", size, round_robin.view(), budget, ac);
+        // Each panel dropped before the next is drawn, so one is held at a time.
+        {
+            let people = observations / PER_PERSON;
+            let round_robin = Bipartite::round_robin(people, people / WORKERS_PER_FIRM, PER_PERSON);
+            for budget in [all, one] {
+                stages("round_robin", size, round_robin.view(), budget, &ac_factor);
+            }
         }
-        // within's difficult panel at its benchmark's copies, also under a count, as the Python
-        // binding's `threads=` passes; copies 2 where the counted draws gain least.
-        let workers = observations / YEARS;
-        let difficult = Bipartite::round_robin(workers, workers / DIFFICULT_PER_FIRM, YEARS);
-        stages("difficult_c2", size, difficult.view(), all, copies(2));
-        for budget in [all, count] {
-            stages("difficult_c8", size, difficult.view(), budget, copies(8));
+        // The count as the Python binding's `threads=` passes; copies 2 where the counted draws
+        // gain least.
+        {
+            let workers = observations / YEARS;
+            let difficult = Bipartite::round_robin(workers, workers / DIFFICULT_PER_FIRM, YEARS);
+            let both = [("factor_c2", copies(2)), ("factor_c8", copies(8))];
+            stages("difficult", size, difficult.view(), all, &both);
+            stages("difficult", size, difficult.view(), count, &both[1..]);
         }
         let workers = observations / OBSERVATIONS_PER_WORKER;
         let mut rng = SmallRng::seed_from_u64(0x539);
-        let uniform = Panel::new(workers, workers / WORKERS_PER_FIRM, &mut rng);
-        stages("uniform", size, uniform.gram(), all, ac);
+        {
+            let uniform = Panel::new(workers, workers / WORKERS_PER_FIRM, &mut rng);
+            stages("uniform", size, uniform.gram(), all, &ac_factor);
+        }
         let slope = Panel::with_slope(workers, workers / WORKERS_PER_FIRM, &mut rng);
-        stages("slope", size, slope.gram(), all, ac);
+        stages("slope", size, slope.gram(), all, &ac_factor);
     }
     group.finish();
 }
