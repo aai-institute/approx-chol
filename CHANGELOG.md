@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **BREAKING:** `Sgdd::clamps`, `Complement::clamps` and `Clamped` are `Sgdd::components`, `Complement::components` and `ReducedComponent`: one per coupled component, unclamped ones included, with its vertices, its clamp if any, its grounding and its scale vector. Upgrading: [MIGRATING.md](MIGRATING.md).
+- A complement's form counts a star's copies by the place they draw, where its window holds no more places than copies, with the same bits: 0.66–0.91× the form's time at copies 8 (0.73× at 40M observations), within spread at copies 2 and 4. ([#591])
 
 ## [0.9.0] - 2026-12-01
 
@@ -461,3 +462,4 @@ for graph Laplacians in Rust with Python bindings.
 [#538]: https://github.com/aai-institute/approx-chol/issues/538
 [#539]: https://github.com/aai-institute/approx-chol/issues/539
 [#540]: https://github.com/aai-institute/approx-chol/issues/540
+[#591]: https://github.com/aai-institute/approx-chol/issues/591
