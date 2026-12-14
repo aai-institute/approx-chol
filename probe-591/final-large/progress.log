@@ -1,0 +1,12 @@
+large run 1/3 difficult/40000000/c2 t4 scan: form/factor 0.320s pcg 16 load 3.37 | 1/12, 4s, ~42s left
+large run 1/3 difficult/40000000/c2 t4 dense: form/factor 0.325s pcg 16 load 3.26 | 2/12, 8s, ~38s left
+large run 1/3 difficult/40000000/c8 t4 scan: form/factor 1.145s pcg 12 load 3.32 | 3/12, 12s, ~35s left
+large run 1/3 difficult/40000000/c8 t4 dense: form/factor 0.817s pcg 12 load 3.21 | 4/12, 15s, ~31s left
+large run 2/3 difficult/40000000/c2 t4 scan: form/factor 0.326s pcg 16 load 3.21 | 5/12, 19s, ~27s left
+large run 2/3 difficult/40000000/c2 t4 dense: form/factor 0.348s pcg 16 load 3.12 | 6/12, 23s, ~23s left
+large run 2/3 difficult/40000000/c8 t4 scan: form/factor 1.152s pcg 11 load 3.27 | 7/12, 27s, ~19s left
+large run 2/3 difficult/40000000/c8 t4 dense: form/factor 0.818s pcg 11 load 3.33 | 8/12, 31s, ~15s left
+large run 3/3 difficult/40000000/c2 t4 scan: form/factor 0.347s pcg 16 load 3.22 | 9/12, 34s, ~11s left
+large run 3/3 difficult/40000000/c2 t4 dense: form/factor 0.349s pcg 16 load 3.22 | 10/12, 38s, ~8s left
+large run 3/3 difficult/40000000/c8 t4 scan: form/factor 1.144s pcg 12 load 3.36 | 11/12, 42s, ~4s left
+large run 3/3 difficult/40000000/c8 t4 dense: form/factor 0.827s pcg 12 load 3.25 | 12/12, 46s, ~0s left

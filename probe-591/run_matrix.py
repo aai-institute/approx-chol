@@ -19,7 +19,12 @@ for k in range(runs):
             env.pop("PROBE_SCAN", None)
             if arm == "scan":
                 env["PROBE_SCAN"] = "1"
-            cmd = ["python3", BENCH, "--log", f"{out}/runs.log", "--", f"{BIN}/{binary}", case, str(size), str(threads)]
+            # BASE_BIN: the base arm from its own build, not PROBE_SCAN in the candidate's.
+            base_bin = os.environ.get("BASE_BIN")
+            if base_bin and arm == "scan":
+                env.pop("PROBE_SCAN", None)
+            where = base_bin if (base_bin and arm == "scan") else BIN
+            cmd = ["python3", BENCH, "--log", f"{out}/runs.log", "--", f"{where}/{binary}", case, str(size), str(threads)]
             res = subprocess.run(cmd, env=env, capture_output=True, text=True)
             line = next(l for l in res.stdout.splitlines() if l.startswith("{"))
             r = json.loads(line)

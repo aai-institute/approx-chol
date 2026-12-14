@@ -1,0 +1,6 @@
+2026-12-14T12:54:36 load=4.8 elapsed=3.773s exit=0 instructions=51276801829 peak=2660321680 cmd=/tmp/p591gate/form_probe difficult 40000000 4
+2026-12-14T12:54:40 load=4.7 elapsed=3.765s exit=0 instructions=51565903339 peak=2656995728 cmd=/tmp/p591gate/form_probe difficult 40000000 4
+2026-12-14T12:54:44 load=4.5 elapsed=3.744s exit=0 instructions=51311458782 peak=2660403600 cmd=/tmp/p591gate/form_probe difficult 40000000 4
+2026-12-14T12:54:48 load=4.5 elapsed=3.580s exit=0 instructions=49937772447 peak=2660010384 cmd=/tmp/p591gate/form_probe difficult 40000000 4
+2026-12-14T12:54:52 load=5.2 elapsed=3.783s exit=0 instructions=51341141223 peak=2661550456 cmd=/tmp/p591gate/form_probe difficult 40000000 4
+2026-12-14T12:54:55 load=5.0 elapsed=3.661s exit=0 instructions=50074764464 peak=2659633552 cmd=/tmp/p591gate/form_probe difficult 40000000 4
