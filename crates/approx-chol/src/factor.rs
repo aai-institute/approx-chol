@@ -250,7 +250,7 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
             }
             OffDiagonal::Bipartite(cross) => {
                 let block = BipartiteBlock::of(cross, balance, grounding);
-                let (elimination, s) = block.eliminate(config, streams, stage.threads());
+                let (elimination, s) = block.eliminate(config, streams, stage)?;
                 let kept = tail(elimination.n_eliminated());
                 let cholesky = Cholesky::factor(s, config, draws, kept, reused, stage)?;
                 (Some(Box::new(elimination)), cholesky)
@@ -275,7 +275,7 @@ impl<T: Real, I: Index> Summand<T, I> for BlockComplement<T, I> {
         stage: Stage<'_>,
         reused: &mut Workspace<T, I>,
     ) -> Result<Block<T, I>, Interruption> {
-        (self.form(config, stage.threads())).factor(slots, config, stage, reused)
+        (self.form(config, stage)?).factor(slots, config, stage, reused)
     }
 }
 
@@ -290,21 +290,25 @@ pub(crate) struct FormedBlock<T, I> {
 }
 
 impl<T: Real, I: Index> BlockComplement<T, I> {
-    /// `S` formed under `config.complement`, keyed as a whole block keys its draws.
-    pub(crate) fn form(self, config: &Config, threads: Threads) -> FormedBlock<T, I> {
+    /// `S` formed under `config.complement`, keyed as a whole block keys its draws; the stage may stop it before each of a sampled formation's tasks and merge buckets, and inside an exact one's rows.
+    pub(crate) fn form(
+        self,
+        config: &Config,
+        stage: Stage<'_>,
+    ) -> Result<FormedBlock<T, I>, Interruption> {
         let kept = self.kept();
         let (first, congruence, cross, balance, grounding, report) = self.into_parts();
         let (grounding_unproven, clamp) = report.into_factor();
         let streams = Streams::of(first, config);
-        let s = BipartiteBlock::of(cross, balance, grounding).complement(config, streams, threads);
-        FormedBlock {
+        let s = BipartiteBlock::of(cross, balance, grounding).complement(config, streams, stage)?;
+        Ok(FormedBlock {
             s,
             congruence,
             streams,
             kept,
             grounding_unproven,
             clamp,
-        }
+        })
     }
 }
 
