@@ -1,6 +1,8 @@
 use super::normalized::{Normalized, Shifted};
 use super::{Scaling, ScalingOutcome};
-use crate::{Index, Real};
+use inflight::Interruption;
+
+use crate::{Index, Real, Stage};
 
 /// `[min_i, max_i] (Ny)_i / y_i` of a positive `y`, which brackets `ρ(N)` (Collatz 1942, Wielandt 1950).
 #[derive(Clone, Copy)]
@@ -170,17 +172,20 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
     }
 
     /// `α = 1 + tolerance/2` until a step certifies or refutes (as `M⁻¹𝟙` does: Ahmadinejad et al., arXiv:1810.02348 §3.1); unless that refuted, [Noda steps](Self::noda_step) while each lowers the top and `best` is not yet near settling; then each step from the bracket's [`shift`](Bracket::shift) until it settles, refutes, or a certified `best` proves `ρ > 1 + band`, which [`settled`](Bracket::settled) excludes and no restart can refute.
-    pub(super) fn run(mut self) -> (Vec<f64>, Scaling) {
+    pub(super) fn run(mut self, stage: Stage<'_>) -> Result<(Vec<f64>, Scaling), Interruption> {
         let (tolerance, band, ceiling) = (self.tolerance, self.band, self.ceiling);
         let polished = |b: &Bracket| b.settled(tolerance, band) || b.refutes(ceiling);
         // Hands over once the top, which bounds `ρ`, is within `64×` the band of `1` while `ρ ≤ 1 + band` is open: the polish's shift `max(1, high) + 1000ε` then sits that close to `ρ`, where main's polish is measured to settle. The approach's own measure, not `nearly_settled`'s eigen-residual; a block proven past `1 + band` keeps approaching, so its clamp falls to `ρ − 1`.
         let near = |b: &Bracket| b.open(tolerance, band) && b.high - 1.0 <= 64.0 * band;
         let unit = vec![1.0; self.n.n()];
-        self.solve(1.0 + 0.5 * tolerance, unit, |b| {
+        self.solve(1.0 + 0.5 * tolerance, unit, stage, |b| {
             b.certifies(tolerance) || b.refutes(ceiling)
-        });
+        })?;
         if !self.refuted {
-            while !polished(&self.best.1) && !near(&self.best.1) && self.noda_step(&polished) {}
+            while !polished(&self.best.1)
+                && !near(&self.best.1)
+                && self.noda_step(stage, &polished)?
+            {}
         }
         // Certified, `ρ ≤ high ≤ ceiling` cannot refute, and a floor past `1 + band` cannot settle; uncertified, a restart may still certify or refute.
         let finished =
@@ -189,7 +194,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             let (y, bracket) = &self.best;
             let peak = y.iter().copied().fold(0.0f64, f64::max);
             let rhs = y.iter().map(|&y| y / peak).collect();
-            if !self.solve(bracket.shift(), rhs, finished) {
+            if !self.solve(bracket.shift(), rhs, stage, finished)? {
                 break;
             }
             self.patience = self.patience.saturating_mul(2);
@@ -209,11 +214,17 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             iterations: self.iterations,
             settled: bracket.settled(tolerance, band),
         };
-        (y, scaling)
+        Ok((y, scaling))
     }
 
-    /// CG on `(αI − N) y = b`; each probed iterate, and a vanishing curvature's or refuting Rayleigh quotient's direction, replaces `best` when it ranks above it. Whether one did.
-    fn solve(&mut self, alpha: f64, b: Vec<f64>, goal: impl Fn(&Bracket) -> bool) -> bool {
+    /// CG on `(αI − N) y = b`, `stage` a safe point before each step; each probed iterate, and a vanishing curvature's or refuting Rayleigh quotient's direction, replaces `best` when it ranks above it. Whether one did.
+    fn solve(
+        &mut self,
+        alpha: f64,
+        b: Vec<f64>,
+        stage: Stage<'_>,
+        goal: impl Fn(&Bracket) -> bool,
+    ) -> Result<bool, Interruption> {
         let n = self.n;
         let (system, rhs) = n.shifted(alpha, &b);
         let mut adopted = false;
@@ -223,6 +234,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         let start = self.iterations;
         let mut last_adoption = start;
         while self.iterations < self.max_iterations && !goal(&self.best.1) {
+            stage.check()?;
             self.iterations += 1;
             let m = direction.len();
             let image = &mut self.work[..m];
@@ -280,11 +292,15 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
                 break;
             }
         }
-        adopted
+        Ok(adopted)
     }
 
     /// One INI 1 step from `x_k = best`, `α_k = high_k + max(g, rounding · high_k)`: CG until `‖f_k‖₂ ≤ γ min(x_k)`. `(α_k I − N)⁻¹` is nonnegative and commutes with `N`, so `y = (α_k I − N)⁻¹ (x_k + f_k)` is positive, which [`Bracket::of`] checks in rounding, and an exact solve never raises the top. A `y` that lowers the top is taken, the approach's own goal; whether one was. The approach ends at the first that is not, which still goes to [`consider`](Self::consider), at the budget, or at curvature `≤ 0`, whose iterate and `|direction|` are considered as [`solve`](Self::solve) considers them.
-    fn noda_step(&mut self, goal: &impl Fn(&Bracket) -> bool) -> bool {
+    fn noda_step(
+        &mut self,
+        stage: Stage<'_>,
+        goal: &impl Fn(&Bracket) -> bool,
+    ) -> Result<bool, Interruption> {
         let n = self.n;
         let (x, bracket) = &self.best;
         let top = bracket.high;
@@ -298,20 +314,21 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         while system.whole_residual(cg.residual_norm_squared.sqrt()) > bound {
             if self.iterations == self.max_iterations {
                 self.consider(&system.solution(&cg.solution), goal);
-                return false;
+                return Ok(false);
             }
+            stage.check()?;
             self.iterations += 1;
             let Some(rayleigh) = cg.step(&system, &mut self.work) else {
                 let witness: Vec<f64> = cg.direction.iter().map(|value| value.abs()).collect();
                 self.consider(&system.direction(&witness), goal);
                 self.consider(&system.solution(&cg.solution), goal);
-                return false;
+                return Ok(false);
             };
             // A refuting Rayleigh quotient is recorded and the step still taken, so the top keeps falling towards `ρ`.
             self.refuted |= rayleigh > self.ceiling;
         }
         let y = system.solution(&cg.solution);
-        match self.bracket(&y) {
+        Ok(match self.bracket(&y) {
             Some(next) if next.high < top => {
                 self.best = (y.into_owned(), next);
                 true
@@ -321,7 +338,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
                 false
             }
             None => false,
-        }
+        })
     }
 
     /// `y`'s bracket if positive, its floor and best's raised to the higher: what any `y` proved of `ρ` holds for every bracket, and spares the Rayleigh pass once it is past `1 + band`.

@@ -22,39 +22,48 @@ impl<T: Real, I: Index> Reduced<T, I> {
         stage: Stage<'_>,
     ) -> Result<Self, BuildError> {
         let threads = stage.threads();
-        let (cuts, components) = assemble_values::<T, J, I, S>(cells, v, threads)?.arrange()?;
+        let assembled = assemble_values::<T, J, I, S>(cells, v, threads)?;
+        stage.check()?;
+        let (cuts, components) = assembled.arrange()?;
+        stage.check()?;
         components.cut(|components| {
             // Built by whichever block first fails dominance: a dominant input pays only once a block's band fails.
             let nulls = OnceLock::<(Vec<f64>, Vec<I>)>::new();
             let live = |vertices, entries| SymmetricBlock { vertices, entries };
-            let signed = cuts.extract_then(components, stage, live, |a, threads| {
-                // `V` proves a scaling exists.
-                a.reduce(policy, |a| {
-                    // Serial: a rayon task stolen inside `get_or_init` could re-enter it.
-                    let (u, _) = nulls.get_or_init(|| null_vectors(v, components));
-                    // `NaN` where a component has no certificate.
-                    let u = (a.vertices.iter()).map(|v| u[v.index()]);
-                    let relax = || {
-                        scaling::relax(
-                            &a.entries.off_diagonal,
-                            &a.entries.rows.diagonal,
-                            policy,
-                            threads,
-                        )
-                    };
-                    (u.clone().all(f64::is_finite))
-                        .then_some(u)
-                        .and_then(|u| scaling::null_scaling(u, &a.entries.rows.diagonal))
-                        .map_or_else(relax, Ok)
-                })
-                .map(|mut block| {
-                    // Pending across the pass over `V`: its degrees are counted again in `settle`, not held.
-                    if let Settling::Pending(folded) = &mut block {
-                        folded.degrees.take();
-                    }
-                    block
-                })
-            })?;
+            let signed = cuts.extract_then(
+                components,
+                stage,
+                live,
+                |a, stage| {
+                    // `V` proves a scaling exists.
+                    a.reduce(policy, |a| {
+                        // Serial: a rayon task stolen inside `get_or_init` could re-enter it.
+                        let (u, _) = nulls.get_or_init(|| null_vectors(v, components));
+                        // `NaN` where a component has no certificate.
+                        let u = (a.vertices.iter()).map(|v| u[v.index()]);
+                        let relax = || {
+                            scaling::relax(
+                                &a.entries.off_diagonal,
+                                &a.entries.rows.diagonal,
+                                policy,
+                                stage,
+                            )
+                        };
+                        (u.clone().all(f64::is_finite))
+                            .then_some(u)
+                            .and_then(|u| scaling::null_scaling(u, &a.entries.rows.diagonal))
+                            .map_or_else(relax, Ok)
+                    })
+                    .map(|mut block| {
+                        // Pending across the pass over `V`: its degrees are counted again in `settle`, not held.
+                        if let Settling::Pending(folded) = &mut block {
+                            folded.degrees.take();
+                        }
+                        block
+                    })
+                },
+                |block| matches!(block, Settling::Settled(_)),
+            )?;
             // `u` freed before the column pass: only the certified set outlives the scaling.
             let read = nulls.into_inner().map(|(_, certified)| certified);
             let certified = LazyCell::new(|| {
@@ -62,7 +71,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
             });
             // `ρ` in `u = u*(1 + ρ)` by vertex, walked again only once a null-scaled row is past its band.
             let rho = LazyCell::new(|| null_roundings(v, components));
-            ground_or_float(v, signed, &certified, &rho)
+            ground_or_float(v, signed, &certified, &rho, stage)
         })
     }
 }
@@ -115,12 +124,13 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
     }
 }
 
-/// Each block in turn, a folded one settled by [`Folded::settle`] on one pass over `V`'s columns, which none takes when none is folded.
+/// Each block in turn, a folded one settled by [`Folded::settle`] on one pass over `V`'s columns, which none takes when none is folded. `stage` may stop it before that pass and before each settle, and counts each folded block once it settles.
 fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     settling: Cut<'p, I, T, Settling<'p, T, I>>,
     certified: &LazyCell<Vec<I>, impl FnOnce() -> Vec<I>>,
     rho: &dyn Deref<Target = Vec<f64>>,
+    stage: Stage<'_>,
 ) -> Result<Cut<'p, I, T, IrreducibleBlock<T, I>>, BuildError> {
     let blocks = settling.blocks();
     // By vertex, sized only when a block is folded: blocks are disjoint, so one slot per vertex holds its block, `f_i` and surplus.
@@ -142,6 +152,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     // `ε·1ᵀM1` and `ε·tr M` per block, a frustrated one's unused.
     let (mut ones, mut trace) = (vec![0.0f64; blocks.len()], vec![0.0f64; blocks.len()]);
     if folds {
+        stage.check()?;
         let epsilon = widen(T::epsilon());
         v.for_each_column::<I>(
             #[inline(always)]
@@ -188,7 +199,9 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
         rho,
     };
     settling.try_map(|c, block| match block {
-        Settling::Pending(folded) => folded.settle((ones[c], trace[c]), &gram),
+        Settling::Pending(folded) => stage.block(folded.m.vertices().len(), || {
+            folded.settle((ones[c], trace[c]), &gram)
+        }),
         Settling::Settled(block) => Ok(block),
     })
 }

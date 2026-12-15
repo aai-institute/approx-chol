@@ -16,6 +16,8 @@ use super::decomposition::{
 use super::forest::{Forest, Potential};
 use super::scaling::{self, Scaling, ScalingPolicy};
 use super::{Reduced, ReducedComplement};
+use inflight::Halt;
+
 use crate::diagonal_in_range;
 use crate::input::{BipartiteFactorWidth2, Canonical, FactorWidth2, Input, Lowered, Side};
 use crate::storage::OffDiagonal;
@@ -83,14 +85,14 @@ impl<T: Real, I: Index> ReducedComplement<T, I> {
 impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
     /// Scales and signs each block's `A_c`, closing its surplus from the same rows.
     fn reduce(self, policy: &ScalingPolicy, stage: Stage<'_>) -> Result<Reduced<T, I>, BuildError> {
-        self.reduced(stage, |vertices, entries, threads| {
+        self.reduced(stage, |vertices, entries, stage| {
             let a = SymmetricBlock { vertices, entries };
             let relax = |a: &SymmetricBlock<'_, T, I>| {
                 scaling::relax(
                     &a.entries.off_diagonal,
                     &a.entries.rows.diagonal,
                     policy,
-                    threads,
+                    stage,
                 )
             };
             let block = match a.reduce(policy, relax)? {
@@ -110,7 +112,7 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
     fn reduce(
         self,
         policy: &ScalingPolicy,
-        relax: impl FnOnce(&Self) -> Result<scaling::Relaxation<T>, usize>,
+        relax: impl FnOnce(&Self) -> Result<scaling::Relaxation<T>, Halt<usize>>,
     ) -> Result<Settling<'p, T, I>, BuildError> {
         let at = |i| out_of_range(self.vertices, i);
         let RowSums { diagonal, abs } = &self.entries.rows;
@@ -123,7 +125,10 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
             .all(|(&d, &s)| policy.dominates(d, s))
         {
             true => None,
-            false => Some(relax(&self).map_err(at)?),
+            false => Some(relax(&self).map_err(|halt| match halt {
+                Halt::Interruption(reason) => reason.into(),
+                Halt::Own(i) => at(i),
+            })?),
         };
         let folding = folding_signs(&self.entries.off_diagonal);
         let balance = match folding {
@@ -524,7 +529,7 @@ mod tests {
             CsrRef::new(leaves as usize + 1, &row_ptrs, &columns, &values).expect("valid shape");
         let policy = ScalingPolicy::default();
         let unscaled =
-            |_: &SymmetricBlock<'_, f64, u32>| -> Result<scaling::Relaxation<f64>, usize> {
+            |_: &SymmetricBlock<'_, f64, u32>| -> Result<scaling::Relaxation<f64>, Halt<usize>> {
                 panic!("dominant within the tolerance, so nothing scales")
             };
         let partitioned = of_csr::<f64, u32, u32>(Canonical::of(csr.0));

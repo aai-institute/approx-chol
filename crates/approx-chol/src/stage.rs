@@ -120,9 +120,25 @@ impl Stage<'_> {
         vertices: usize,
         make: impl FnOnce() -> Result<R, E>,
     ) -> Result<R, E> {
+        self.block_as(vertices, make, |_| true)
+    }
+
+    /// As [`block`](Self::block), its vertices counted only if `done` holds of what `make` made: a block left to settle later is counted by a [`block`](Self::block) of its own once it settles.
+    ///
+    /// # Errors
+    /// The call's interruption, once one has interrupted it, or `make`'s error.
+    #[inline]
+    pub(crate) fn block_as<R, E: From<Interruption>>(
+        self,
+        vertices: usize,
+        make: impl FnOnce() -> Result<R, E>,
+        done: impl FnOnce(&R) -> bool,
+    ) -> Result<R, E> {
         self.check()?;
         let made = make()?;
-        self.advance(vertices);
+        if done(&made) {
+            self.advance(vertices);
+        }
         Ok(made)
     }
 
