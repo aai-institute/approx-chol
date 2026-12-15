@@ -1,8 +1,9 @@
 use approx_chol::input::{CsrNames, CsrRef, InputError};
 use approx_chol::{
-    ApproxInverse, BuildError, Config, Control, CoverSurplus, FrustratedRoute, Header, MatrixMut,
-    Sampling, ScalingOutcome, ScalingPolicy, Sgdd, Threads,
+    ApproxInverse, Build, BuildError, Config, Control, CoverSurplus, FrustratedRoute, Header,
+    MatrixMut, Sampling, ScalingOutcome, ScalingPolicy, Sgdd, Threads,
 };
+use inflight::{interruptible, Limits};
 use num_traits::PrimInt;
 use numpy::ndarray::{ArrayRef, Dimension, Ix1, Ix2};
 use numpy::{
@@ -15,6 +16,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyBytes, PyTuple, PyType};
 use std::num::NonZeroU64;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 #[inline]
@@ -53,11 +55,12 @@ fn input_error(error: InputError) -> PyErr {
     PyErr::new::<raised::InputError, _>((error.to_string(), kind, parameter, position))
 }
 
-/// `error` as a `BuildError`; a variant added in Rust since is a plain `ValueError` until it has an arm.
+/// `error` as a `BuildError`, or the exception an interruption raises: `KeyboardInterrupt` for a signal, `TimeoutError` at the deadline; a variant added in Rust since is a plain `ValueError` until it has an arm.
 fn build_error(error: BuildError) -> PyErr {
     let (kind, vertex) = match error {
         BuildError::TooLarge { vertex } => ("too_large", vertex),
         BuildError::OutOfRange { vertex } => ("out_of_range", vertex),
+        BuildError::Interrupted(reason) => return reason.into(),
         _ => return value_error(error),
     };
     PyErr::new::<raised::BuildError, _>((error.to_string(), kind, vertex))
@@ -68,12 +71,39 @@ fn build_error(error: BuildError) -> PyErr {
 struct StoredEntries(usize);
 
 impl StoredEntries {
-    /// Measured: up to 2^15 entries, a handoff to a busy thread costs more than parallel calls gain.
+    /// Stored entries past which a call releases the GIL. Measured: up to 2^15 entries, a handoff to a busy thread costs more than parallel calls gain; the interruptible build's own thread adds 13–30 µs at 2^15, 1–2% of its build.
+    const DETACHED_ABOVE: usize = 1 << 15;
+
+    fn detaches(self) -> bool {
+        self.0 > Self::DETACHED_ABOVE
+    }
+
+    /// `work`, the GIL released past [`DETACHED_ABOVE`](Self::DETACHED_ABOVE) entries.
     fn detach<T: Ungil>(self, py: Python<'_>, work: impl Ungil + FnOnce() -> T) -> T {
-        if self.0 > 1 << 15 {
+        if self.detaches() {
             py.detach(work)
         } else {
             work()
+        }
+    }
+
+    /// As [`detach`](Self::detach), `build` under `limits`; where it releases the GIL, a signal interrupts it too.
+    fn interruptible<T: Send>(
+        self,
+        py: Python<'_>,
+        limits: &Limits,
+        build: impl FnOnce(Control<'_, Build>) -> PyResult<T> + Send,
+    ) -> PyResult<T> {
+        if self.detaches() {
+            // inflight 0.6's worker never wakes this thread once `build` panics, which would wait forever: the panic is caught on the worker and resumed here.
+            let built = interruptible(py, |signal| {
+                let interrupt = (signal, limits);
+                let control = Control::new(&interrupt, &());
+                Ok(panic::catch_unwind(AssertUnwindSafe(|| build(control))))
+            })?;
+            built.unwrap_or_else(|panic| panic::resume_unwind(panic))
+        } else {
+            build(Control::new(limits, &()))
         }
     }
 }
@@ -575,15 +605,17 @@ impl PyApproxInverse {
 }
 
 #[pyfunction]
-#[pyo3(signature = (matrix, config, scaling, threads))]
+#[pyo3(signature = (matrix, config, scaling, threads, timeout))]
 fn factorize(
     py: Python<'_>,
     matrix: &Bound<'_, PyAny>,
     config: Option<&PyConfig>,
     scaling: Option<&PyScalingPolicy>,
     threads: Option<&Bound<'_, PyAny>>,
+    timeout: Option<f64>,
 ) -> PyResult<PyApproxInverse> {
     let threads = self::threads(threads)?;
+    let limits = Limits::new(timeout)?;
     let matrix = csr(py, matrix)?;
     let (n, columns) = matrix.getattr("shape")?.extract::<(usize, usize)>()?;
     if n != columns {
@@ -604,7 +636,7 @@ fn factorize(
         np,
     };
     drop((data, matrix));
-    arrays.factorize(config, scaling, threads)
+    arrays.factorize(config, scaling, (threads, &limits))
 }
 
 /// The CSR `matrix` is read as: a scipy sparse matrix's `tocsr()`, else any object with a CSR's arrays and `shape`.
@@ -650,7 +682,7 @@ impl CsrArrays<'_> {
         self,
         config: Option<&PyConfig>,
         scaling: Option<&PyScalingPolicy>,
-        threads: Threads,
+        threads: (Threads, &Limits),
     ) -> PyResult<PyApproxInverse> {
         let dtypes = (
             self.indptr.getattr("dtype")?,
@@ -672,7 +704,7 @@ impl CsrArrays<'_> {
         self,
         config: Option<&PyConfig>,
         scaling: Option<&PyScalingPolicy>,
-        threads: Threads,
+        (threads, limits): (Threads, &Limits),
     ) -> PyResult<PyApproxInverse> {
         let (py, n) = (self.np.py(), self.n);
         let indptr = owned(&as_contiguous::<J>(&self.np, &self.indptr)?, SCIPY.row_ptrs)?;
@@ -685,17 +717,13 @@ impl CsrArrays<'_> {
         let config = config.map_or_else(Config::default, |config| config.0);
         let scaling = scaling.map_or_else(ScalingPolicy::default, |scaling| scaling.0);
         let entries = StoredEntries(data.len());
-        let inner = entries.detach(py, || {
+        let inner = entries.interruptible(py, limits, |control| {
             let sgdd = CsrRef::named(n, &indptr, &indices, &data, SCIPY)
                 .map_err(input_error)
-                .and_then(|csr| {
-                    Sgdd::reduce(csr, scaling, threads, Control::default()).map_err(build_error)
-                });
+                .and_then(|csr| Sgdd::reduce(csr, scaling, threads, control).map_err(build_error));
             // Freed before factoring: the copy never coexists with the factor's fill.
             drop((indptr, indices, data));
-            sgdd?
-                .factor(config, threads, Control::default())
-                .map_err(build_error)
+            sgdd?.factor(config, threads, control).map_err(build_error)
         })?;
         warn_on_scaling(py, &inner)?;
         Ok(PyApproxInverse::new(inner, entries, threads))

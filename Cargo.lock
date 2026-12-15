@@ -74,6 +74,7 @@ name = "approx-chol-py"
 version = "0.10.0"
 dependencies = [
  "approx-chol",
+ "inflight",
  "num-traits",
  "numpy",
  "postcard",
@@ -835,6 +836,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c5058c7bb5c23df97aa0264b0bc7a362c8fa2b7a663dc2948f337529f658de18"
 dependencies = [
  "dyn-stack",
+ "pyo3",
  "rayon",
 ]
 

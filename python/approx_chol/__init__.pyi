@@ -246,6 +246,7 @@ def factorize(
     config: Config | None = None,
     scaling: ScalingPolicy | None = None,
     threads: int | None = None,
+    timeout: float | None = None,
 ) -> ApproxInverse:
     """Factorize an SDDM matrix from a scipy sparse matrix or a CSR's arrays.
 
@@ -253,8 +254,9 @@ def factorize(
     factors its own matrix; any other object is read as the CSR its
     ``indptr``, ``indices``, ``data`` and ``shape`` state. An error's
     ``position`` is in the CSR read. Copies the arrays, then releases the
-    GIL to check and factor the copy above 32768 stored entries.
-    Both stages run at ``threads``, which the operator then holds; every budget builds to the same bits.
+    GIL to check and factor the copy above 32768 stored entries, where
+    Ctrl-C interrupts it too. Both stages run at ``threads``, which the
+    operator then holds; every budget builds to the same bits.
 
     Args:
         matrix: A 2-D scipy sparse array or matrix, or a CSR's ``indptr``,
@@ -263,6 +265,9 @@ def factorize(
         config: Optional factorization configuration.
         scaling: Optional scaling policy for blocks short of diagonal dominance.
         threads: The thread budget, ``None`` every core.
+        timeout: Seconds the call may take, ``None`` without a limit,
+            counted from the call, so reading and copying the matrix count
+            too; the build stops at its next safe point past them.
 
     Raises:
         InputError: If the matrix is not square or symmetric, has a value
@@ -271,8 +276,13 @@ def factorize(
             solving to 0.
         BuildError: If a value computed from the matrix leaves the
             representable range.
+        TimeoutError: If the build ran past ``timeout``.
+        KeyboardInterrupt: If a signal, such as Ctrl-C, interrupted a build
+            above 32768 stored entries.
         ValueError: If the matrix is not 2-D, an array has a dtype it cannot
-            carry or is not 1-D, or ``threads`` is outside ``[1, 2**64 - 1]``.
+            carry or is not 1-D, ``threads`` is outside ``[1, 2**64 - 1]``, or
+            ``timeout`` is negative, not finite, or too large to hold as a
+            duration (from about 1.8e19 seconds).
         TypeError: If ``matrix`` is neither scipy sparse nor has a CSR's
             arrays and ``shape``, or ``threads`` is not an integer, or is a
             bool.
