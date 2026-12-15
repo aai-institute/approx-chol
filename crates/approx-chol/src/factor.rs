@@ -105,7 +105,7 @@ impl<T: Real> ApproxInverse<T> {
                     .map_init(workspace, coupled, |reused, k, block, nested| {
                         let slots = order.slots(k);
                         stage.block(slots.len(), || {
-                            Ok(block.factor(slots, config, nested, reused))
+                            block.factor(slots, config, stage.on(nested), reused)
                         })
                     });
             let factored = factored.into_iter().collect::<Result<Box<[_]>, _>>()?;
@@ -209,14 +209,14 @@ impl<T: Real> ApproxInverse<T> {
 
 /// A coupled summand of the factored matrix: a block of `A`, or a block's complement onto its kept side.
 pub(crate) trait Summand<T, I>: Send + CoupledBlock {
-    /// Its factor on `slots`, its vertices in the factored matrix's numbering.
+    /// Its factor on `slots`, its vertices in the factored matrix's numbering; the stage may stop it at a safe point within.
     fn factor(
         self,
         slots: Slots<'_>,
         config: &Config,
-        threads: Threads,
+        stage: Stage<'_>,
         reused: &mut Workspace<T, I>,
-    ) -> Block<T, I>;
+    ) -> Result<Block<T, I>, Interruption>;
 }
 
 impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
@@ -224,9 +224,9 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
         self,
         slots: Slots<'_>,
         config: &Config,
-        threads: Threads,
+        stage: Stage<'_>,
         reused: &mut Workspace<T, I>,
-    ) -> Block<T, I> {
+    ) -> Result<Block<T, I>, Interruption> {
         let (congruence, off_diagonal, balance, grounding, report) = self.into_parts();
         let (grounding_unproven, clamp) = report.into_factor();
         let streams = Streams::of(slots.vertex(0), config);
@@ -243,23 +243,26 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
                     off_diagonal,
                 );
                 let m = Sdd::of(route, adjacency, grounding);
-                (None, Cholesky::factor(m, config, draws, tail(0), reused))
+                (
+                    None,
+                    Cholesky::factor(m, config, draws, tail(0), reused, stage)?,
+                )
             }
             OffDiagonal::Bipartite(cross) => {
                 let block = BipartiteBlock::of(cross, balance, grounding);
-                let (elimination, s) = block.eliminate(config, streams, threads);
+                let (elimination, s) = block.eliminate(config, streams, stage.threads());
                 let kept = tail(elimination.n_eliminated());
-                let cholesky = Cholesky::factor(s, config, draws, kept, reused);
+                let cholesky = Cholesky::factor(s, config, draws, kept, reused, stage)?;
                 (Some(Box::new(elimination)), cholesky)
             }
         };
-        Block {
+        Ok(Block {
             congruence,
             elimination,
             cholesky,
             grounding_unproven,
             clamp,
-        }
+        })
     }
 }
 
@@ -269,10 +272,10 @@ impl<T: Real, I: Index> Summand<T, I> for BlockComplement<T, I> {
         self,
         slots: Slots<'_>,
         config: &Config,
-        threads: Threads,
+        stage: Stage<'_>,
         reused: &mut Workspace<T, I>,
-    ) -> Block<T, I> {
-        (self.form(config, threads)).factor(slots, config, threads, reused)
+    ) -> Result<Block<T, I>, Interruption> {
+        (self.form(config, stage.threads())).factor(slots, config, stage, reused)
     }
 }
 
@@ -316,9 +319,9 @@ impl<T: Real, I: Index> Summand<T, I> for FormedBlock<T, I> {
         self,
         _: Slots<'_>,
         config: &Config,
-        _: Threads,
+        stage: Stage<'_>,
         reused: &mut Workspace<T, I>,
-    ) -> Block<T, I> {
+    ) -> Result<Block<T, I>, Interruption> {
         let Self {
             s,
             congruence,
@@ -328,14 +331,14 @@ impl<T: Real, I: Index> Summand<T, I> for FormedBlock<T, I> {
             ..
         } = self;
         let tail = congruence.factor_tail(0);
-        let cholesky = Cholesky::factor(s, config, streams.cholesky(), tail, reused);
-        Block {
+        let cholesky = Cholesky::factor(s, config, streams.cholesky(), tail, reused, stage)?;
+        Ok(Block {
             congruence,
             elimination: None,
             cholesky,
             grounding_unproven,
             clamp,
-        }
+        })
     }
 }
 

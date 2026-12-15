@@ -1,4 +1,4 @@
-//! A build under a control: interrupted before a block, its progress counted in vertices, its stages named.
+//! A build under a control: interrupted before a block or at a safe point inside one, its progress counted in vertices, its stages named.
 
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
@@ -15,7 +15,7 @@ use inflight::{
 };
 
 use crate::common::bipartite::Bipartite;
-use crate::common::build::none;
+use crate::common::build::{none, Counted};
 use crate::common::disjoint::Disjoint;
 use crate::common::entry::cast_all;
 use crate::common::graph::{Edge, Graph};
@@ -382,4 +382,70 @@ fn an_interrupted_reduce_ends_the_one_shot_build_interrupted() {
         *recorder.closed.lock().unwrap(),
         [("reduce", interrupted), ("factorize", interrupted)]
     );
+}
+
+/// A safe point inside a block: the `before` checks up to the block's own, the stage's first among them, pass, the next one interrupts, and the block is never counted.
+fn stops_inside_its_block<R>(
+    stage: &str,
+    before: isize,
+    build: impl FnOnce(Control<'_, Build>) -> Result<R, BuildError>,
+) {
+    let (after, recorder) = (After::new(before), Recorder::default());
+    let built = build(Control::new(&after, &recorder));
+    assert_eq!(interrupted(built), Some(Interruption::Requested), "{stage}");
+    assert_eq!(*recorder.progress.lock().unwrap(), [], "{stage}");
+}
+
+#[test]
+fn a_large_block_stops_inside_its_pivot_loop() {
+    let (ptrs, cols, vals) = {
+        let mut graph = crate::common::grid::grid(64, 64);
+        graph.ground[0] = 1.0;
+        graph.csr(false)
+    };
+    let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
+    let csr = CsrRef::new(64 * 64, &ptrs, &cols, &vals).unwrap();
+    let reduce = || Sgdd::reduce(csr, ScalingPolicy::default(), ONE, none()).unwrap();
+    stops_inside_its_block("factor", 2, |c| reduce().factor(Config::default(), ONE, c));
+}
+
+/// A block factored densely, as a raised `exact_max_dim` asks, stops inside its elimination.
+#[test]
+fn a_dense_block_stops_inside_its_elimination() {
+    let (ptrs, cols, vals) = paths(1, 600);
+    let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
+    let csr = CsrRef::new(600, &ptrs, &cols, &vals).unwrap();
+    let dense = Config {
+        exact_max_dim: 600,
+        ..Config::default()
+    };
+    let reduce = || Sgdd::reduce(csr, ScalingPolicy::default(), ONE, none()).unwrap();
+    // Past the stage's check, the block's own and the one before column 1: a check only ahead of the elimination would let it end.
+    stops_inside_its_block("factor", 3, |c| reduce().factor(dense, ONE, c));
+}
+
+/// A path of `spine` vertices, each with `leaves` leaves, grounded at its first: its leaves pivot first, as local minima, then the spine in minimum-degree order.
+fn caterpillar(spine: usize, leaves: usize) -> Graph {
+    let along = (1..spine).map(|v| Edge::negative(v - 1, v, 1.0));
+    let hanging = (0..spine * leaves).map(|k| Edge::negative(k / leaves, spine + k, 1.0));
+    let mut graph = Graph::new(spine * (1 + leaves), along.chain(hanging).collect());
+    graph.ground[0] = 1.0;
+    graph
+}
+
+#[test]
+fn both_pivot_loops_check_every_few_hundred_pivots() {
+    let graph = caterpillar(1030, 3);
+    let (ptrs, cols, vals) = graph.csr(false);
+    let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
+    let csr = CsrRef::new(graph.n, &ptrs, &cols, &vals).unwrap();
+    let reduced = Sgdd::reduce(csr, ScalingPolicy::default(), ONE, none());
+    let counted = Counted::default();
+    let control = Control::new(&counted, &());
+    reduced
+        .unwrap()
+        .factor(Config::default(), ONE, control)
+        .unwrap();
+    // The stage's check and the block's own, every 256th of 3090 leaves (12), one after their merge, every 256th of the spine's 1029 pivots (4): one more than a single loop over all 4119 pivots would make (16 + 2).
+    assert_eq!(counted.checks(), 2 + 12 + 1 + 4);
 }

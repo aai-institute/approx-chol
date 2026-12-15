@@ -8,8 +8,9 @@ use super::config::Config;
 use super::sdd::{descend, lifted, Layout, Sdd};
 use super::sign::{Signed, Unsigned};
 use crate::sgdd::FactorTail;
-use crate::{Batch, Index, MemStack, Real};
+use crate::{Batch, Index, MemStack, Real, Stage};
 use approximate::{ApproximateCholesky, CliqueTreeElimination};
+use inflight::Interruption;
 
 /// A task's buffers, reused across its blocks by either kernel.
 pub(crate) struct Workspace<T, I> {
@@ -48,28 +49,34 @@ impl<T: Real, I: Index> Cholesky<T, I> {
         draws: Xoshiro256PlusPlus,
         tail: Option<FactorTail<'_, T>>,
         reused: &mut Workspace<T, I>,
-    ) -> Self {
+        stage: Stage<'_>,
+    ) -> Result<Self, Interruption> {
         let n = m.n();
         let triangular = match m.layout() {
             Layout::Cover => {
-                let (steps, pinned) = reused.elimination.eliminate(m, Unsigned, draws, tail);
+                let (steps, pinned) = reused
+                    .elimination
+                    .eliminate(m, Unsigned, draws, tail, stage)?;
                 Triangular::Cover(Box::new(steps), pinned)
             }
             Layout::Like | Layout::Signed if config.dense(n) => {
-                let (factor, pinned) = dense::factor(&m, tail, &mut reused.dense);
+                let (factor, pinned) = dense::factor(&m, tail, &mut reused.dense, stage)?;
                 Triangular::Dense(factor.into(), pinned)
             }
             Layout::Like => {
-                let (steps, pinned) = reused.elimination.eliminate(m, Unsigned, draws, tail);
+                let (steps, pinned) = reused
+                    .elimination
+                    .eliminate(m, Unsigned, draws, tail, stage)?;
                 Triangular::Folded(Box::new(steps), pinned)
             }
             Layout::Signed => {
                 let ground = I::from_index(n);
-                let (steps, _) = (reused.elimination).eliminate(m, Signed { ground }, draws, tail);
+                let (steps, _) =
+                    (reused.elimination).eliminate(m, Signed { ground }, draws, tail, stage)?;
                 Triangular::Signed(Box::new(steps))
             }
         };
-        Self { n, triangular }
+        Ok(Self { n, triangular })
     }
 
     /// Pivots eliminated: every slot but a floating matrix's pinned one.
