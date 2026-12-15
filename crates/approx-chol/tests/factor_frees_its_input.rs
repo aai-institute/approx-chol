@@ -8,6 +8,9 @@ use approx_chol::{Complement, Config, ScalingPolicy, Sgdd, Threads};
 #[path = "integration/common/bipartite.rs"]
 #[allow(dead_code, reason = "only its `groups`")]
 mod bipartite;
+#[path = "integration/common/build.rs"]
+#[allow(dead_code)]
+mod build;
 #[path = "integration/common/disjoint.rs"]
 mod disjoint;
 #[path = "integration/common/lcg.rs"]
@@ -16,6 +19,7 @@ mod lcg;
 mod peak;
 
 use bipartite::Bipartite;
+use build::none;
 use disjoint::Disjoint;
 use peak::{live, peak_while};
 
@@ -40,23 +44,28 @@ fn factoring_many_blocks_never_holds_the_reduction_beside_the_factor() {
         .build()
         .unwrap();
     let (config, policy) = (Config::default(), ScalingPolicy::default());
+    let reduce_onto = |policy, threads| {
+        let reduced =
+            Complement::reduce_onto(bipartite.view(), Side::Right, policy, threads, none());
+        reduced.unwrap()
+    };
     for threads in [Threads::Count(NonZeroUsize::MIN), Threads::All] {
         let sgdd = pool.install(|| {
             bytes(
-                || Sgdd::reduce(gram.view(), policy, threads).unwrap(),
-                |reduced| reduced.factor(config, threads),
+                || Sgdd::reduce(gram.view(), policy, threads, none()).unwrap(),
+                |reduced| reduced.factor(config, threads, none()).unwrap(),
             )
         });
         let complement = pool.install(|| {
             bytes(
-                || Complement::reduce_onto(bipartite.view(), Side::Right, policy, threads).unwrap(),
-                |reduced| reduced.factor(config, threads),
+                || reduce_onto(policy, threads),
+                |reduced| reduced.factor(config, threads, none()).unwrap(),
             )
         });
         let formed = pool.install(|| {
             bytes(
-                || Complement::reduce_onto(bipartite.view(), Side::Right, policy, threads).unwrap(),
-                |reduced| reduced.form(config, threads),
+                || reduce_onto(policy, threads),
+                |reduced| reduced.form(config, threads, none()).unwrap(),
             )
         });
         let stages = [("sgdd", sgdd), ("complement", complement), ("form", formed)];

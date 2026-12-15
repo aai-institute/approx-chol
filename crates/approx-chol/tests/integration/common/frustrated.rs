@@ -1,7 +1,6 @@
+use crate::common::build::{factorize_complement, factorize_with};
 use approx_chol::input::Side;
-use approx_chol::{
-    factorize_complement, factorize_with, ApproxInverse, Config, Real, ScalingPolicy,
-};
+use approx_chol::{ApproxInverse, Config, Real, ScalingPolicy};
 
 use super::bipartite::Bipartite;
 use super::bits::bits;

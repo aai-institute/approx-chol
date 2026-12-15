@@ -6,6 +6,7 @@ mod apply;
 mod build;
 mod component;
 mod config;
+mod control;
 mod cover_surplus;
 mod errors;
 mod frustrated_bipartite_band;

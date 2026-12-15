@@ -1,4 +1,6 @@
-/// Why a valid input did not reduce: a block too large, or a sum computed from it outside the representable range; each `vertex` is in `A`'s numbering.
+use inflight::{Interrupting, Interruption};
+
+/// Why a build stopped short: a valid input that did not reduce, a block too large or a sum computed from it outside the representable range, each `vertex` in `A`'s numbering; or its control's interruption.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuildError {
@@ -12,6 +14,8 @@ pub enum BuildError {
         /// The offending row.
         vertex: usize,
     },
+    /// The build's control interrupted it at a safe point; it left nothing behind.
+    Interrupted(Interruption),
 }
 
 impl core::fmt::Display for BuildError {
@@ -26,8 +30,30 @@ impl core::fmt::Display for BuildError {
                     "a value at vertex {vertex} is outside the representable range"
                 )
             }
+            Self::Interrupted(reason) => match reason {
+                Interruption::Signal => f.write_str("the build was interrupted by a signal"),
+                Interruption::Deadline => f.write_str("the build ran out of time"),
+                Interruption::Requested => f.write_str("the build was interrupted on request"),
+                Interruption::Rule(rule) => write!(f, "the build was stopped by the rule {rule}"),
+                _ => write!(f, "the build was interrupted: {reason:?}"),
+            },
         }
     }
 }
 
 impl std::error::Error for BuildError {}
+
+impl From<Interruption> for BuildError {
+    fn from(reason: Interruption) -> Self {
+        Self::Interrupted(reason)
+    }
+}
+
+impl Interrupting for BuildError {
+    fn interruption(&self) -> Option<Interruption> {
+        match self {
+            Self::Interrupted(reason) => Some(*reason),
+            _ => None,
+        }
+    }
+}

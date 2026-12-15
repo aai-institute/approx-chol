@@ -1,7 +1,7 @@
 use approx_chol::input::{CsrNames, CsrRef, InputError};
 use approx_chol::{
-    ApproxInverse, BuildError, Config, CoverSurplus, FrustratedRoute, Header, MatrixMut, Sampling,
-    ScalingOutcome, ScalingPolicy, Sgdd, Threads,
+    ApproxInverse, BuildError, Config, Control, CoverSurplus, FrustratedRoute, Header, MatrixMut,
+    Sampling, ScalingOutcome, ScalingPolicy, Sgdd, Threads,
 };
 use num_traits::PrimInt;
 use numpy::ndarray::{ArrayRef, Dimension, Ix1, Ix2};
@@ -688,10 +688,14 @@ impl CsrArrays<'_> {
         let inner = entries.detach(py, || {
             let sgdd = CsrRef::named(n, &indptr, &indices, &data, SCIPY)
                 .map_err(input_error)
-                .and_then(|csr| Sgdd::reduce(csr, scaling, threads).map_err(build_error));
+                .and_then(|csr| {
+                    Sgdd::reduce(csr, scaling, threads, Control::default()).map_err(build_error)
+                });
             // Freed before factoring: the copy never coexists with the factor's fill.
             drop((indptr, indices, data));
-            sgdd.map(|sgdd| sgdd.factor(config, threads))
+            sgdd?
+                .factor(config, threads, Control::default())
+                .map_err(build_error)
         })?;
         warn_on_scaling(py, &inner)?;
         Ok(PyApproxInverse::new(inner, entries, threads))

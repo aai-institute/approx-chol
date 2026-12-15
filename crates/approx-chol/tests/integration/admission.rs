@@ -5,10 +5,9 @@ mod views;
 
 use std::fmt::Debug;
 
+use crate::common::build::factorize_with;
 use approx_chol::input::{CsrRef, TriangleCsrRef};
-use approx_chol::{
-    factorize, factorize_with, ApproxInverse, BuildError, Config, Real, ScalingPolicy,
-};
+use approx_chol::{factorize, ApproxInverse, BuildError, Config, Real, ScalingPolicy};
 
 /// `n` follows from `row_ptrs`, so no case can disagree with its own row count.
 fn reduce<T: Real>(

@@ -1,9 +1,8 @@
+use crate::common::build::{factorize_complement, factorize_with};
 use approx_chol::input::{
     BipartiteFactorWidth2, FactorWidth1, FactorWidth2, Laplacian, Sddm, Side,
 };
-use approx_chol::{
-    factorize, factorize_complement, factorize_with, ApproxInverse, Config, ScalingPolicy,
-};
+use approx_chol::{factorize, ApproxInverse, Config, ScalingPolicy};
 use rstest::rstest;
 
 use crate::common::entry::only;

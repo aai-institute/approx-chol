@@ -1,7 +1,8 @@
 #![cfg(feature = "serde")]
 
+use crate::common::build::factorize_with;
 use approx_chol::input::{BipartiteFactorWidth2, CsrRef, FactorWidth1, Laplacian, Sddm};
-use approx_chol::{factorize_with, ApproxInverse, Config, FrustratedRoute, Header, ScalingPolicy};
+use approx_chol::{ApproxInverse, Config, FrustratedRoute, Header, ScalingPolicy};
 use approx_chol::{SchurMode, Threads};
 use rstest::rstest;
 

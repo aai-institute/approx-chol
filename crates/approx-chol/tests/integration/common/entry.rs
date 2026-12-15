@@ -1,10 +1,8 @@
+use crate::common::build::{factorize_complement, factorize_with};
 use approx_chol::input::{
     BipartiteFactorWidth2, CsrRef, FactorWidth2, InputError, Laplacian, Sddm, Side, TriangleCsrRef,
 };
-use approx_chol::{
-    factorize_complement, factorize_with, ApproxInverse, BuildError, Component, Config, Real,
-    ScalingPolicy, Threads,
-};
+use approx_chol::{ApproxInverse, BuildError, Component, Config, Real, ScalingPolicy, Threads};
 use num_traits::{NumCast, PrimInt};
 
 use super::bipartite::side;

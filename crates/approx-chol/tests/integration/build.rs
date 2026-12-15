@@ -1,7 +1,8 @@
+use crate::common::build::{factorize_with, none};
 use approx_chol::input::{CsrRef, Side};
 use approx_chol::{
-    factorize_with, ApproxInverse, Clamp, Complement, Component, Config, FrustratedRoute, Real,
-    ReducedComponent, ScaleVector, ScalingPolicy, Sgdd, Threads,
+    ApproxInverse, Clamp, Complement, Component, Config, FrustratedRoute, Real, ReducedComponent,
+    ScaleVector, ScalingPolicy, Sgdd, Threads,
 };
 
 use crate::common::bipartite::Bipartite;
@@ -61,7 +62,7 @@ fn reads<'s>(components: impl Iterator<Item = ReducedComponent<'s>>) -> Vec<Read
 fn a_cloned_reduction_factors_under_each_config() {
     let (ptrs, cols, vals) = dld::<f64>(&grids(2), &mut Lcg(0x5eed), 2.0);
     let csr = CsrRef::new(ptrs.len() - 1, &ptrs, &cols, &vals).expect("valid");
-    let sgdd = Sgdd::reduce(csr, ScalingPolicy::default(), Threads::All).expect("reduces");
+    let sgdd = Sgdd::reduce(csr, ScalingPolicy::default(), Threads::All, none()).expect("reduces");
     let signed = Config {
         frustrated: FrustratedRoute::Signed,
         exact_max_dim: 0,
@@ -70,7 +71,7 @@ fn a_cloned_reduction_factors_under_each_config() {
     };
     for config in [Config::default(), signed] {
         let fresh = factorize_with(csr, config, ScalingPolicy::default()).expect("factors");
-        let factor = sgdd.clone().factor(config, Threads::All);
+        let factor = sgdd.clone().factor(config, Threads::All, none()).unwrap();
         assert_eq!(format!("{factor:?}"), format!("{fresh:?}"));
     }
 }
@@ -80,13 +81,15 @@ fn a_cloned_reduction_factors_under_each_config() {
 fn a_reductions_components_are_its_factors_components() {
     let (ptrs, cols, vals) = dld::<f64>(&grids(3), &mut Lcg(0x5eed), 2.0);
     let csr = CsrRef::new(ptrs.len() - 1, &ptrs, &cols, &vals).expect("valid");
-    let sgdd = Sgdd::reduce(csr, exhausted(), Threads::All).expect("reduces");
+    let sgdd = Sgdd::reduce(csr, exhausted(), Threads::All, none()).expect("reduces");
     let components = reads(sgdd.components());
     let clamped = components.iter().filter(|(_, clamp, _)| clamp.is_some());
     assert_eq!(clamped.count(), 3, "each grid clamped: {components:?}");
     let first: Vec<usize> = (0..64).collect();
     assert_eq!(components[0].0, first, "the first grid, in A's numbering");
-    let factor = sgdd.factor(Config::default(), Threads::All);
+    let factor = sgdd
+        .factor(Config::default(), Threads::All, none())
+        .unwrap();
     assert_eq!(components, factor_reads(&factor, components.len()));
 }
 
@@ -96,7 +99,7 @@ fn a_dominant_reduction_has_no_clamps() {
     let graph = grid(6, 6);
     let (ptrs, cols, vals) = graph.csr(false);
     let csr = CsrRef::new(graph.n, &ptrs, &cols, &vals).expect("valid");
-    let sgdd = Sgdd::reduce(csr, exhausted(), Threads::All).expect("reduces");
+    let sgdd = Sgdd::reduce(csr, exhausted(), Threads::All, none()).expect("reduces");
     let read = sgdd.components().map(|c| (c.clamp(), c.scale_vector()));
     assert!(read.eq([(None, ScaleVector::Identity)]));
 }
@@ -106,7 +109,8 @@ fn a_dominant_reduction_has_no_clamps() {
 fn a_reductions_components_name_each_blocks_vector_and_iterations() {
     let gram = Disjoint::new(&[40, 40], |k| k == 0);
     let read = |policy| -> Vec<(ScaleVector, bool)> {
-        let sgdd: Sgdd<f64> = Sgdd::reduce(gram.view(), policy, Threads::All).expect("reduces");
+        let sgdd: Sgdd<f64> =
+            Sgdd::reduce(gram.view(), policy, Threads::All, none()).expect("reduces");
         (sgdd.components())
             .map(|c| (c.scale_vector(), c.grounding_unproven()))
             .collect()
@@ -135,7 +139,7 @@ fn a_reductions_components_name_each_blocks_vector_and_iterations() {
 #[test]
 fn a_complements_components_are_on_its_kept_side() {
     let gram = Bipartite::new(31, 12, 60, true);
-    let whole = Sgdd::reduce(gram.view(), exhausted(), Threads::All).expect("reduces");
+    let whole = Sgdd::reduce(gram.view(), exhausted(), Threads::All, none()).expect("reduces");
     let [(_, Some(clamp), true)] = &reads(whole.components())[..] else {
         panic!("one clamped component, stopped at once")
     };
@@ -143,7 +147,8 @@ fn a_complements_components_are_on_its_kept_side() {
         (whole.components().map(ReducedComponent::scale_vector)).collect();
     for (kept, vertices) in [(Side::Left, 0..30), (Side::Right, 0..12)] {
         let complement =
-            Complement::reduce_onto(gram.view(), kept, exhausted(), Threads::All).expect("reduces");
+            Complement::reduce_onto(gram.view(), kept, exhausted(), Threads::All, none())
+                .expect("reduces");
         let components = reads(complement.components());
         let [(on_kept, Some(of_kept), true)] = &components[..] else {
             panic!("one clamped component, stopped at once: {components:?}")
@@ -154,7 +159,9 @@ fn a_complements_components_are_on_its_kept_side() {
         assert_eq!(of_kept, clamp, "{kept:?}");
         let vectors = complement.components().map(ReducedComponent::scale_vector);
         assert!(vectors.eq(vector.iter().copied()), "{kept:?}");
-        let factor = complement.factor(dense::dense(), Threads::All);
+        let factor = complement
+            .factor(dense::dense(), Threads::All, none())
+            .unwrap();
         assert_eq!(components, factor_reads(&factor, 1), "{kept:?}");
     }
 }

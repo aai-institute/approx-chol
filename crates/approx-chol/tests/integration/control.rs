@@ -1,0 +1,252 @@
+//! A build under a control: interrupted as a stage starts, its progress counted in vertices, its stages named.
+
+use std::num::NonZeroUsize;
+use std::sync::Mutex;
+
+use approx_chol::input::{CsrRef, Side};
+use approx_chol::{
+    factorize_complement, factorize_with, Build, BuildError, Complement, Config, Control,
+    ScalingPolicy, Sgdd, Threads,
+};
+use inflight::{
+    Closed, Ended, Flag, Interrupting, Interruption, Listen, Opened, Progress, Timings,
+};
+
+use crate::common::bipartite::Bipartite;
+use crate::common::build::none;
+use crate::common::disjoint::Disjoint;
+
+const ONE: Threads = Threads::Count(NonZeroUsize::MIN);
+
+/// Each progress report any scope of the call makes, and how each scope ended, by name.
+#[derive(Default)]
+struct Recorder {
+    progress: Mutex<Vec<(u64, Option<u64>)>>,
+    closed: Mutex<Vec<(&'static str, Ended)>>,
+}
+
+impl Listen<Build> for Recorder {
+    fn open(&self, _: &Build) -> Opened<'_, Build> {
+        Opened::Same
+    }
+
+    fn progress(&self, progress: Progress) {
+        let mut seen = self.progress.lock().unwrap();
+        seen.push((progress.done, progress.total));
+    }
+
+    fn closed(&self, closed: Closed) {
+        let mut seen = self.closed.lock().unwrap();
+        seen.push((closed.name, closed.ended));
+    }
+}
+
+fn interrupted<R>(built: Result<R, BuildError>) -> Option<Interruption> {
+    built.err().as_ref().and_then(Interrupting::interruption)
+}
+
+#[test]
+fn a_raised_flag_stops_a_reduce_before_its_first_block() {
+    let gram = Disjoint::new(&[50; 8], |_| false);
+    let flag = Flag::new();
+    flag.raise(Interruption::Deadline);
+    let reduced = Sgdd::reduce(
+        gram.view(),
+        ScalingPolicy::default(),
+        Threads::All,
+        Control::new(&flag, &()),
+    );
+    assert_eq!(interrupted(reduced), Some(Interruption::Deadline));
+}
+
+/// A stage checks as it starts, blocks or none: a raised flag stops it although every vertex is isolated.
+#[test]
+fn a_raised_flag_stops_a_stage_of_isolated_vertices() {
+    let (n, ptrs, cols, vals) = (4, [0u32, 1, 2, 3, 4], [0u32, 1, 2, 3], [1.0; 4]);
+    let csr = CsrRef::new(n, &ptrs, &cols, &vals).unwrap();
+    let flag = Flag::new();
+    flag.raise(Interruption::Deadline);
+    let control = Control::new(&flag, &());
+    let reduced = Sgdd::reduce(csr, ScalingPolicy::default(), ONE, control);
+    assert_eq!(interrupted(reduced), Some(Interruption::Deadline));
+    let reduced = Sgdd::reduce(csr, ScalingPolicy::default(), ONE, none());
+    let factored = reduced.unwrap().factor(Config::default(), ONE, control);
+    assert_eq!(interrupted(factored), Some(Interruption::Deadline));
+}
+
+#[test]
+fn progress_runs_to_every_vertex_isolated_ones_included() {
+    let gram = Disjoint::new(&[50, 1, 30, 1, 20], |_| false);
+    let recorder = Recorder::default();
+    let reduced = Sgdd::reduce(
+        gram.view(),
+        ScalingPolicy::default(),
+        Threads::All,
+        Control::new(&(), &recorder),
+    );
+    let reduced = reduced.unwrap();
+    let n = gram.n as u64;
+    let last = *recorder.progress.lock().unwrap().last().unwrap();
+    assert_eq!(last, (n, Some(n)));
+
+    let recorder = Recorder::default();
+    reduced
+        .factor(
+            Config::default(),
+            Threads::All,
+            Control::new(&(), &recorder),
+        )
+        .unwrap();
+    let progress = recorder.progress.lock().unwrap();
+    assert!(
+        progress.windows(2).all(|w| w[0].0 <= w[1].0),
+        "{progress:?}"
+    );
+    assert_eq!(progress.last(), Some(&(n, Some(n))));
+}
+
+#[test]
+fn a_complement_forms_and_factors_under_its_control() {
+    let graph = Bipartite::three_groups();
+    let reduce = || {
+        Complement::reduce_onto(
+            graph.view(),
+            Side::Left,
+            ScalingPolicy::default(),
+            ONE,
+            none(),
+        )
+        .unwrap()
+    };
+    let n = graph.n_left as u64;
+
+    let recorder = Recorder::default();
+    let formed = reduce().form(Config::default(), ONE, Control::new(&(), &recorder));
+    let formed = formed.unwrap();
+    assert_eq!(
+        recorder.progress.lock().unwrap().last(),
+        Some(&(n, Some(n)))
+    );
+    assert_eq!(
+        *recorder.closed.lock().unwrap(),
+        [("form", Ended::Completed)]
+    );
+    formed.factor(ONE, none()).unwrap();
+}
+
+#[test]
+fn a_one_shot_build_names_its_two_stages_inside_it() {
+    let gram = Disjoint::new(&[50; 4], |_| false);
+    let recorder = Recorder::default();
+    let built = factorize_with(
+        gram.view(),
+        Config::default(),
+        ScalingPolicy::default(),
+        Control::new(&(), &recorder),
+    );
+    built.unwrap();
+    let closed = recorder.closed.lock().unwrap();
+    let names: Vec<_> = closed.iter().map(|&(name, _)| name).collect();
+    assert_eq!(names, ["reduce", "factor", "factorize"]);
+
+    let graph = Bipartite::three_groups();
+    let timings = Timings::default();
+    let built = factorize_complement(
+        graph.view(),
+        Side::Left,
+        Config::default(),
+        ScalingPolicy::default(),
+        Control::new(&(), &timings),
+    );
+    built.unwrap();
+    let names: Vec<_> = timings.totals().into_keys().collect();
+    assert_eq!(names, ["factor", "factorize", "reduce"]);
+}
+
+/// How each scope ended, raising `flag` once the reduce has closed.
+#[derive(Default)]
+struct AfterReduce {
+    flag: Flag,
+    closed: Mutex<Vec<(&'static str, Ended)>>,
+}
+
+impl Listen<Build> for AfterReduce {
+    fn open(&self, _: &Build) -> Opened<'_, Build> {
+        Opened::Same
+    }
+
+    fn closed(&self, closed: Closed) {
+        if closed.name == "reduce" {
+            self.flag.raise(Interruption::Requested);
+        }
+        self.closed
+            .lock()
+            .unwrap()
+            .push((closed.name, closed.ended));
+    }
+}
+
+/// The reduce completes and the factor is interrupted: each stage ends as it ran, the one-shot build as its factor.
+#[test]
+fn an_interrupted_factor_ends_the_one_shot_build_interrupted() {
+    let gram = Disjoint::new(&[50; 4], |_| false);
+    let listener = AfterReduce::default();
+    let built = factorize_with(
+        gram.view(),
+        Config::default(),
+        ScalingPolicy::default(),
+        Control::new(&listener.flag, &listener),
+    );
+    assert_eq!(interrupted(built), Some(Interruption::Requested));
+    let interrupted = Ended::Interrupted(Interruption::Requested);
+    assert_eq!(
+        *listener.closed.lock().unwrap(),
+        [
+            ("reduce", Ended::Completed),
+            ("factor", interrupted),
+            ("factorize", interrupted)
+        ]
+    );
+}
+
+/// Rows 1 and 2 at diagonal `2^-960` share an edge of `2^1000`, which no scaling brings into range: the reduce fails, and the one-shot build with it, neither interrupted.
+#[test]
+fn a_failed_reduce_ends_the_one_shot_build_failed() {
+    let (tiny, huge) = (2f64.powi(-960), 2f64.powi(1000));
+    let (ptrs, cols) = ([0u32, 2, 5, 7], [0u32, 1, 0, 1, 2, 1, 2]);
+    let vals = [1.0, -1.0, -1.0, tiny, -huge, -huge, tiny];
+    let csr = CsrRef::new(3, &ptrs, &cols, &vals).unwrap();
+    let recorder = Recorder::default();
+    let built = factorize_with(
+        csr,
+        Config::default(),
+        ScalingPolicy::default(),
+        Control::new(&(), &recorder),
+    );
+    let error = built.unwrap_err();
+    assert!(matches!(error, BuildError::OutOfRange { .. }), "{error:?}");
+    assert_eq!(error.interruption(), None);
+    assert_eq!(
+        *recorder.closed.lock().unwrap(),
+        [("reduce", Ended::Failed), ("factorize", Ended::Failed)]
+    );
+}
+
+#[test]
+fn an_interrupted_reduce_ends_the_one_shot_build_interrupted() {
+    let gram = Disjoint::new(&[50; 4], |_| false);
+    let (flag, recorder) = (Flag::new(), Recorder::default());
+    flag.raise(Interruption::Requested);
+    let built = factorize_with(
+        gram.view(),
+        Config::default(),
+        ScalingPolicy::default(),
+        Control::new(&flag, &recorder),
+    );
+    assert_eq!(interrupted(built), Some(Interruption::Requested));
+    let interrupted = Ended::Interrupted(Interruption::Requested);
+    assert_eq!(
+        *recorder.closed.lock().unwrap(),
+        [("reduce", interrupted), ("factorize", interrupted)]
+    );
+}

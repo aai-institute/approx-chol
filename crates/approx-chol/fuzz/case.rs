@@ -4,7 +4,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use approx_chol::input::{
     BipartiteFactorWidth2, CsrRef, FactorWidth1, FactorWidth2, Laplacian, Sddm, TriangleCsrRef,
 };
-use approx_chol::{factorize_with, ApproxInverse, Config, MemStack, Threads};
+use approx_chol::{factorize_with, ApproxInverse, Config, Control, MemStack, Threads};
 use approx_chol::{FrustratedRoute, Real, Sampling, ScalingPolicy, SchurMode};
 use serde::{Deserialize, Serialize};
 
@@ -141,19 +141,27 @@ impl<T: Real> Case<T> {
         Ok(match &self.view {
             View::Csr(r) => {
                 let csr = CsrRef::new(r.n.into(), &r.row_ptrs, &r.columns, &r.values)?;
-                factorize_with(csr, config, policy)?
+                factorize_with(csr, config, policy, Control::default())?
             }
             View::UpperCsr(r) => {
                 let csr = TriangleCsrRef::upper(r.n.into(), &r.row_ptrs, &r.columns, &r.values)?;
-                factorize_with(csr, config, policy)?
+                factorize_with(csr, config, policy, Control::default())?
             }
-            View::Laplacian(edges) => factorize_with(edges.laplacian()?, config, policy)?,
-            View::Sddm(edges, surplus) => {
-                factorize_with(Sddm::new(edges.laplacian()?, surplus)?, config, policy)?
-            }
+            View::Laplacian(edges) => factorize_with(
+                edges.laplacian()?,
+                config,
+                policy,
+                Control::default(),
+            )?,
+            View::Sddm(edges, surplus) => factorize_with(
+                Sddm::new(edges.laplacian()?, surplus)?,
+                config,
+                policy,
+                Control::default(),
+            )?,
             View::FactorWidth2 { n, a, b, x, y } => {
                 let gram = FactorWidth2::new((*n).into(), (a, x), (b, y))?;
-                factorize_with(gram, config, policy)?
+                factorize_with(gram, config, policy, Control::default())?
             }
             View::BipartiteFactorWidth2 { left, right, scale } => {
                 let (left, right) = (left.factor()?, right.factor()?);
@@ -161,7 +169,7 @@ impl<T: Real> Case<T> {
                     Some(s) => BipartiteFactorWidth2::scaled(left, right, s)?,
                     None => BipartiteFactorWidth2::new(left, right)?,
                 };
-                factorize_with(gram, config, policy)?
+                factorize_with(gram, config, policy, Control::default())?
             }
         })
     }

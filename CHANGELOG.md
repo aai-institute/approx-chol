@@ -9,11 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Builds take an inflight `Control`, so a caller's deadline or flag stops them and a listener hears them: each stage checks as it starts and counts its vertices once it completes. The stages are scopes `Build::Reduce`, `Build::Form` and `Build::Factor`, the one-shot `factorize_with` and `factorize_complement` a `Build::Factorize` around a reduce and a factor; `Control` and `Interruption` are re-exported; an interrupted build returns `BuildError::Interrupted`, and a `BuildError` is inflight's `Interrupting`. ([#526])
 - `ApproxInverse::nnz` counts the entries of `L` the factor stores over every component, its diagonal included, as scipy's `nnz` counts stored values, so a dense factor's explicit zeros count.
 - `ReducedComponent::scale_vector` names the vector a component's scales came from, a `ScaleVector`: none, a certified null vector, or a Perron vector with the iterations it took, the count 0.7's `ScalingReport::iterations` gave and 0.8 dropped; `ReducedComponent::grounding_unproven` reads, before factoring, what `Component::grounding_unproven` will.
 
 ### Changed
 
+- **BREAKING:** `factorize_with`, `factorize_complement`, `Sgdd::reduce` and `factor`, `Complement::reduce_onto`, `form` and `factor`, and `FormedComplement::factor` take a `Control` last, and an interrupted build returns `BuildError::Interrupted`: `Sgdd::factor`, `Complement::form` and `factor`, and `FormedComplement::factor` return a `Result` where they had no error. `factorize(input)` is unchanged. Upgrading: [MIGRATING.md](MIGRATING.md). ([#526])
 - **BREAKING:** `Sgdd::clamps`, `Complement::clamps` and `Clamped` are `Sgdd::components`, `Complement::components` and `ReducedComponent`: one per coupled component, unclamped ones included, with its vertices, its clamp if any, its grounding and its scale vector. Upgrading: [MIGRATING.md](MIGRATING.md).
 - **BREAKING:** `Threads` is inflight 0.6's `parallel::Threads`, re-exported. Upgrading: [MIGRATING.md](MIGRATING.md). Under `Threads::Count(n)`, every split loop runs as many tasks at once as `n` allows, where a length `n` doesn't divide had stopped it at fewer (two of four for 2441 items): a complement's form at 40M observations, copies 8, `Count(4)` takes 0.59× the time. ([#591])
 - A complement's form counts a star's copies by the place they draw, where its window holds no more places than copies, with the same bits: 0.66–0.91× the form's time at copies 8 (0.73× at 40M observations), within spread at copies 2 and 4. ([#591])
@@ -454,6 +456,7 @@ for graph Laplacians in Rust with Python bindings.
 [#522]: https://github.com/aai-institute/approx-chol/issues/522
 [#523]: https://github.com/aai-institute/approx-chol/issues/523
 [#524]: https://github.com/aai-institute/approx-chol/issues/524
+[#526]: https://github.com/aai-institute/approx-chol/issues/526
 [#527]: https://github.com/aai-institute/approx-chol/issues/527
 [#528]: https://github.com/aai-institute/approx-chol/issues/528
 [#529]: https://github.com/aai-institute/approx-chol/issues/529

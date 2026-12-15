@@ -1,9 +1,8 @@
+use crate::common::build::factorize_with;
 use approx_chol::input::{
     BipartiteFactorWidth2, CsrRef, FactorWidth1, FactorWidth2, InputError, Laplacian, Sddm,
 };
-use approx_chol::{
-    factorize, factorize_with, ApproxInverse, BuildError, Config, Real, ScalingPolicy,
-};
+use approx_chol::{factorize, ApproxInverse, BuildError, Config, Real, ScalingPolicy};
 use rstest::rstest;
 
 use crate::common::bits::bits;

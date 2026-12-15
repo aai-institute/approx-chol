@@ -3,7 +3,9 @@
 use std::num::NonZeroU32;
 
 use approx_chol::input::Laplacian;
-use approx_chol::{factorize_with, ApproxInverse, Config, Sampling, ScalingPolicy, Threads};
+use approx_chol::{
+    factorize_with, ApproxInverse, Config, Control, Sampling, ScalingPolicy, Threads,
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let grid = Grid::new(10, 10);
@@ -20,7 +22,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Config::default()
     };
     for (name, config) in [("AC", Config::default()), ("AC2 (k=2)", ac2)] {
-        let factor = factorize_with(laplacian, config, ScalingPolicy::default())?;
+        let factor = factorize_with(
+            laplacian,
+            config,
+            ScalingPolicy::default(),
+            Control::default(),
+        )?;
         let (x, iterations) = grid.pcg(&factor, &b, 1e-10);
         let mean = x.iter().sum::<f64>() / grid.n as f64;
         let blocks = factor.components().len();

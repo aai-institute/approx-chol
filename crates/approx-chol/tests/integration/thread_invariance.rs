@@ -10,6 +10,7 @@ use rstest::rstest;
 
 use crate::common::bipartite::Bipartite;
 use crate::common::bits::bits;
+use crate::common::build::none;
 use crate::common::disjoint::Disjoint;
 use crate::common::graph::{Edge, Graph};
 use crate::common::grid::grid;
@@ -23,10 +24,12 @@ use crate::common::threads;
 fn solve_bits(g: &Bipartite, config: Config, kept: Option<Side>) -> (String, Vec<u64>) {
     let (gram, policy) = (g.view(), ScalingPolicy::default());
     let build = |threads| match kept {
-        None => (Sgdd::reduce(gram, policy, threads).unwrap()).factor(config, threads),
-        Some(side) => {
-            (Complement::reduce_onto(gram, side, policy, threads).unwrap()).factor(config, threads)
-        }
+        None => (Sgdd::reduce(gram, policy, threads, none()).unwrap())
+            .factor(config, threads, none())
+            .unwrap(),
+        Some(side) => (Complement::reduce_onto(gram, side, policy, threads, none()).unwrap())
+            .factor(config, threads, none())
+            .unwrap(),
     };
     let [factor, rest @ ..] = threads::BUDGETS.map(build);
     let shown = format!("{factor:?}");
@@ -90,9 +93,12 @@ fn scaled_grid<T: Real>() -> String {
     let csr = CsrRef::new(graph.n, &ptrs, &columns, &scaled).unwrap();
     let factor = |policy| {
         let build = |threads| {
-            let sgdd = Sgdd::reduce(csr, policy, threads).unwrap();
+            let sgdd = Sgdd::reduce(csr, policy, threads, none()).unwrap();
             let components: Vec<String> = sgdd.components().map(|c| format!("{c:?}")).collect();
-            (components, sgdd.factor(Config::default(), threads))
+            (
+                components,
+                sgdd.factor(Config::default(), threads, none()).unwrap(),
+            )
         };
         let [(components, factor), rest @ ..] = threads::BUDGETS.map(build);
         for (threads, (at, built)) in threads::BUDGETS[1..].iter().zip(rest) {
@@ -122,7 +128,9 @@ fn gram_blocks(sizes: &[usize], policy: ScalingPolicy, stops: bool) -> (String, 
     let gram = Disjoint::new(sizes, |k| k % 2 == 0);
     let six = Threads::Count(NonZeroUsize::new(6).unwrap());
     let build = |threads| {
-        (Sgdd::reduce(gram.view(), policy, threads).unwrap()).factor(Config::default(), threads)
+        (Sgdd::reduce(gram.view(), policy, threads, none()).unwrap())
+            .factor(Config::default(), threads, none())
+            .unwrap()
     };
     let factor = build(six);
     let shown = format!("{factor:?}");
@@ -162,7 +170,7 @@ fn a_gram_fails_at_its_first_failing_block_across_thread_counts() {
     let first = BuildError::OutOfRange { vertex: 70 };
     threads::across_pools(|| {
         for threads in threads::BUDGETS {
-            let error = Sgdd::reduce(gram, ScalingPolicy::default(), threads).err();
+            let error = Sgdd::reduce(gram, ScalingPolicy::default(), threads, none()).err();
             assert_eq!(error, Some(first), "{threads:?}");
         }
     });
@@ -254,8 +262,9 @@ fn phased_blocks_are_bit_identical_across_thread_counts() {
         .map(|i| ((i * 7919) % 101) as f64 / 50.0 - 1.0)
         .collect();
     let build = |threads| {
-        (Sgdd::reduce(csr, ScalingPolicy::default(), threads).unwrap())
-            .factor(Config::default(), threads)
+        (Sgdd::reduce(csr, ScalingPolicy::default(), threads, none()).unwrap())
+            .factor(Config::default(), threads, none())
+            .unwrap()
     };
     threads::across_pools(|| {
         let factor = build(threads::ONE);
@@ -277,8 +286,11 @@ fn a_panels_complement_is_bit_identical_across_thread_counts() {
     threads::across_pools(|| {
         let policy = ScalingPolicy::default();
         let build = |threads| {
-            let complement = Complement::reduce_onto(g.view(), Side::Right, policy, threads);
-            complement.unwrap().factor(Config::default(), threads)
+            let complement =
+                Complement::reduce_onto(g.view(), Side::Right, policy, threads, none());
+            (complement.unwrap())
+                .factor(Config::default(), threads, none())
+                .unwrap()
         };
         let [factor, rest @ ..] = threads::BUDGETS.map(build);
         let shown = format!("{factor:?}");
@@ -300,14 +312,20 @@ fn a_complement_formed_then_factored_is_the_one_call(
 ) {
     let g = Bipartite::three_groups();
     let policy = ScalingPolicy::default();
-    let reduce = |threads| Complement::reduce_onto(g.view(), kept, policy, threads).unwrap();
+    let reduce =
+        |threads| Complement::reduce_onto(g.view(), kept, policy, threads, none()).unwrap();
     threads::across_pools(|| {
-        let whole = format!("{:?}", reduce(threads::ONE).factor(config, threads::ONE));
+        let whole = reduce(threads::ONE)
+            .factor(config, threads::ONE, none())
+            .unwrap();
+        let whole = format!("{whole:?}");
         for form_at in threads::BUDGETS {
             for factor_at in threads::BUDGETS {
                 let split = format!(
                     "{:?}",
-                    reduce(form_at).form(config, form_at).factor(factor_at)
+                    (reduce(form_at).form(config, form_at, none()).unwrap())
+                        .factor(factor_at, none())
+                        .unwrap()
                 );
                 assert_eq!(
                     split, whole,

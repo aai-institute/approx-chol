@@ -5,12 +5,13 @@ mod rounding;
 mod surplus_grounds;
 
 use crate::common::bipartite::side;
+use crate::common::build::factorize_with;
 use crate::common::clamps::Clamps;
 use crate::common::scaling::exhausted;
 use approx_chol::input::{
     BipartiteFactorWidth2, CsrRef, FactorWidth2, Laplacian, Sddm, TriangleCsrRef,
 };
-use approx_chol::{factorize_with, ApproxInverse, Config, ScalingPolicy};
+use approx_chol::{ApproxInverse, Config, ScalingPolicy};
 
 use crate::common::bits::bits;
 use crate::common::dense::dense;

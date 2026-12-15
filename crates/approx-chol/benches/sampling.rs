@@ -9,7 +9,7 @@ mod stars;
 
 use std::num::NonZeroU32;
 
-use approx_chol::{factorize_with, Config, Sampling, ScalingPolicy};
+use approx_chol::{factorize_with, Config, Control, Sampling, ScalingPolicy};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use csr::build;
 use grid::grid_laplacian;
@@ -78,7 +78,10 @@ fn bench_bipartite_stars(c: &mut Criterion) {
                 ..Config::default()
             };
             group.bench_with_input(BenchmarkId::new(label, degree), &gram, |b, &gram| {
-                b.iter(|| factorize_with(gram, config, ScalingPolicy::default()).expect("factors"));
+                let scaling = ScalingPolicy::default();
+                b.iter(|| {
+                    factorize_with(gram, config, scaling, Control::default()).expect("factors")
+                });
             });
         }
     }

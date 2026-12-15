@@ -1,5 +1,5 @@
 use approx_chol::input::InputError;
-use approx_chol::BuildError;
+use approx_chol::{BuildError, Interruption};
 use rstest::rstest;
 
 #[rstest]
@@ -62,4 +62,16 @@ fn each_input_error_displays_every_field(#[case] error: InputError, #[case] expe
 )]
 fn each_build_error_displays_its_vertex(#[case] error: BuildError, #[case] expected: &str) {
     assert_eq!(error.to_string(), expected);
+}
+
+#[rstest]
+#[case::signal(Interruption::Signal, "the build was interrupted by a signal")]
+#[case::deadline(Interruption::Deadline, "the build ran out of time")]
+#[case::requested(Interruption::Requested, "the build was interrupted on request")]
+#[case::rule(
+    Interruption::Rule("budget"),
+    "the build was stopped by the rule budget"
+)]
+fn each_interruption_displays_its_reason(#[case] reason: Interruption, #[case] expected: &str) {
+    assert_eq!(BuildError::Interrupted(reason).to_string(), expected);
 }

@@ -1,6 +1,7 @@
+use crate::common::build::{factorize_complement, factorize_with};
 use crate::common::clamps::{Clamped, Clamps};
 use approx_chol::input::Side;
-use approx_chol::{factorize_complement, factorize_with, Config, ScalingPolicy};
+use approx_chol::{Config, ScalingPolicy};
 use rstest::rstest;
 
 use crate::common::bipartite::Bipartite;
