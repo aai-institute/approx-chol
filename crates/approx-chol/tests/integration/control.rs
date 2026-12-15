@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::sync::Mutex;
 
-use approx_chol::input::{CsrRef, Side};
+use approx_chol::input::{CsrRef, Input, Laplacian, Side};
 use approx_chol::{
     factorize_complement, factorize_with, Build, BuildError, Complement, Config, Control,
     ScalingPolicy, Sgdd, Threads,
@@ -95,7 +95,7 @@ fn a_raised_flag_stops_a_reduce_before_its_first_block() {
     assert_eq!(interrupted(reduced), Some(Interruption::Deadline));
 }
 
-/// A stage checks as it starts, blocks or none: a raised flag stops it although every vertex is isolated.
+/// A stage with no block to check before still checks once: a raised flag stops it although every vertex is isolated.
 #[test]
 fn a_raised_flag_stops_a_stage_of_isolated_vertices() {
     let (n, ptrs, cols, vals) = (4, [0u32, 1, 2, 3, 4], [0u32, 1, 2, 3], [1.0; 4]);
@@ -108,6 +108,34 @@ fn a_raised_flag_stops_a_stage_of_isolated_vertices() {
     let reduced = Sgdd::reduce(csr, ScalingPolicy::default(), ONE, none());
     let factored = reduced.unwrap().factor(Config::default(), ONE, control);
     assert_eq!(interrupted(factored), Some(Interruption::Deadline));
+}
+
+/// Reduces `input` on one thread under a control that lets the stage's check, the `cuts` a two-pass path makes before copying each block, and three blocks' pass: it stops before its fourth block, each of the three counted once it was made.
+fn stops_at_the_fourth_block<'a>(path: &str, cuts: isize, input: impl Into<Input<'a, f64, u32>>) {
+    let (after, recorder) = (After::new(4 + cuts), Recorder::default());
+    let control = Control::new(&after, &recorder);
+    let reduced = Sgdd::reduce(input, ScalingPolicy::default(), ONE, control);
+    assert_eq!(
+        interrupted(reduced),
+        Some(Interruption::Requested),
+        "{path}"
+    );
+    let progress = recorder.progress.lock().unwrap();
+    assert_eq!(progress.len(), 3, "{path}: {progress:?}");
+    assert!(progress.iter().all(|&(_, total)| total.is_some()), "{path}");
+}
+
+#[test]
+fn each_reduction_path_stops_at_the_next_block() {
+    let (ptrs, cols, vals) = paths(8, 40);
+    let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
+    stops_at_the_fourth_block("csr", 0, CsrRef::new(8 * 40, &ptrs, &cols, &vals).unwrap());
+    stops_at_the_fourth_block("values", 8, Disjoint::new(&[40; 8], |_| false).view());
+    let (a, b): (Vec<u32>, Vec<u32>) = (0..8 * 40u32)
+        .filter(|v| v % 40 != 39)
+        .map(|v| (v, v + 1))
+        .unzip();
+    stops_at_the_fourth_block("incidence", 0, Laplacian::new(8 * 40, &a, &b).unwrap());
 }
 
 #[test]
@@ -158,7 +186,7 @@ fn progress_runs_to_every_vertex_isolated_ones_included() {
     assert_eq!(progress.last(), Some(&(n, Some(n))));
 }
 
-/// Many small blocks: a factor reports a thousandth of its vertices at a time, not a report a block, so a listener hears about a thousand reports however many blocks there are. On four threads, as each thread's last vertices short of a step wait for the stage's end.
+/// Many small blocks: each stage reports a thousandth of its vertices at a time, not a report a block, so a listener hears about a thousand reports however many blocks there are. On four threads, as each thread's last vertices short of a step wait for the stage's end.
 #[test]
 fn progress_comes_a_thousandth_of_the_vertices_at_a_time() {
     let pool = rayon::ThreadPoolBuilder::new()
@@ -186,7 +214,14 @@ fn progress_comes_a_thousandth_of_the_vertices_on_this_pool() {
         );
         assert_eq!(progress.last(), Some(&(n, Some(n))));
     };
-    let reduced = Sgdd::reduce(csr, ScalingPolicy::default(), Threads::All, none());
+    let recorder = Recorder::default();
+    let reduced = Sgdd::reduce(
+        csr,
+        ScalingPolicy::default(),
+        Threads::All,
+        Control::new(&(), &recorder),
+    );
+    heard(&recorder.progress.lock().unwrap());
     let recorder = Recorder::default();
     let factored = reduced.unwrap().factor(
         Config::default(),
@@ -225,6 +260,9 @@ fn a_complement_forms_and_factors_under_its_control() {
     );
     formed.factor(ONE, none()).unwrap();
 
+    let after = After::new(1);
+    let formed = reduce().form(Config::default(), ONE, Control::new(&after, &()));
+    assert_eq!(interrupted(formed), Some(Interruption::Requested));
     let after = After::new(1);
     let factored = reduce().factor(Config::default(), ONE, Control::new(&after, &()));
     assert_eq!(interrupted(factored), Some(Interruption::Requested));
@@ -331,13 +369,12 @@ fn a_failed_reduce_ends_the_one_shot_build_failed() {
 #[test]
 fn an_interrupted_reduce_ends_the_one_shot_build_interrupted() {
     let gram = Disjoint::new(&[50; 4], |_| false);
-    let (flag, recorder) = (Flag::new(), Recorder::default());
-    flag.raise(Interruption::Requested);
+    let (after, recorder) = (After::new(1), Recorder::default());
     let built = factorize_with(
         gram.view(),
         Config::default(),
         ScalingPolicy::default(),
-        Control::new(&flag, &recorder),
+        Control::new(&after, &recorder),
     );
     assert_eq!(interrupted(built), Some(Interruption::Requested));
     let interrupted = Ended::Interrupted(Interruption::Requested);

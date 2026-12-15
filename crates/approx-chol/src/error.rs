@@ -14,7 +14,7 @@ pub enum BuildError {
         /// The offending row.
         vertex: usize,
     },
-    /// The build's control interrupted it at a safe point; it left nothing behind.
+    /// The build's control interrupted it at a safe point; it left nothing behind. A reduce on several threads returns the first error in block order, so a block's own error can win over an interruption another block met at the same time.
     Interrupted(Interruption),
 }
 

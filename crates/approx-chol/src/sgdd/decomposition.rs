@@ -11,11 +11,12 @@ use super::forest::Forest;
 use crate::input::Canonical;
 use crate::order::{Order, Sets};
 use crate::storage::{tally_abs, OffDiagonal, Rows, UpperAdjacency};
-use crate::{BuildError, Index, Real, Threads};
+use crate::{BuildError, Index, Real, Stage, Threads};
 pub(super) use assembly::{
     assemble_incidence, assemble_values, AdjacencyLayout, Biadjacency, StrictUpperTriangle,
 };
 use inflight::parallel::Schedule;
+use inflight::Interruption;
 use partition::Partition;
 
 /// An assembled `A` and its connected components, found from the same cells.
@@ -139,7 +140,7 @@ impl<A, I: Index> Partitioned<A, I> {
     /// The reduction `block` makes of each coupled component under the budget its task leaves it, the assembly freed.
     pub(super) fn reduced<T: Real, B: Send>(
         self,
-        threads: Threads,
+        stage: Stage<'_>,
         block: impl Fn(&[I], <A as PrincipalBlocks<T, I>>::Block, Threads) -> Result<B, BuildError>
             + Sync,
     ) -> Result<Summands<B, I, T>, BuildError>
@@ -147,52 +148,67 @@ impl<A, I: Index> Partitioned<A, I> {
         A: PrincipalBlocks<T, I> + LonePivot<T> + Sync,
     {
         let (cuts, components) = self.arrange()?;
-        components.cut(|components| cuts.extract(components, threads, block))
+        components.cut(|components| cuts.extract(components, stage, block))
     }
 }
 
 impl<A, I: Index> Cuts<A, I> {
-    /// Each coupled component as `block` makes it, in component order, the assembly freed; a connected input moves its assembly in whole.
+    /// Each coupled component as `block` makes it, in component order, the assembly freed; a connected input moves its assembly in whole. `stage` may stop it before each block and counts each block's vertices once it is made.
     pub(super) fn extract<'p, T: Real, B: Send>(
         self,
         components: &'p Components<I, T>,
-        threads: Threads,
+        stage: Stage<'_>,
         block: impl Fn(&'p [I], <A as PrincipalBlocks<T, I>>::Block, Threads) -> Result<B, BuildError>
             + Sync,
     ) -> Result<Cut<'p, I, T, B>, BuildError>
     where
         A: PrincipalBlocks<T, I> + Sync,
     {
-        self.blocks(components, threads, &block, |assembly, split| {
+        let threads = stage.threads();
+        let whole = |vertices: &'p [I], entries, threads| {
+            stage.block(vertices.len(), || block(vertices, entries, threads))
+        };
+        self.blocks(components, threads, whole, |assembly, split| {
             let blocks = split.map(0..components.coupled.len(), |k, _, threads| {
-                let (vertices, entries) = assembly.cut(k);
-                block(vertices, entries, threads)
+                // Checked before the cut: once stopped, no further block is copied.
+                stage.block(components.component(k).len(), || {
+                    let (vertices, entries) = assembly.cut(k);
+                    block(vertices, entries, threads)
+                })
             });
             drop(assembly);
             blocks
         })
     }
 
-    /// As [`extract`](Self::extract), each block `cut` from the assembly and, once every block is cut and the assembly freed, as `then` makes it under the same budgets.
+    /// As [`extract`](Self::extract), each block `cut` from the assembly after a safe point and, once every block is cut and the assembly freed, as `then` makes it under the same budgets.
     pub(super) fn extract_then<'p, T: Real, X: Send, B: Send>(
         self,
         components: &'p Components<I, T>,
-        threads: Threads,
+        stage: Stage<'_>,
         cut: impl Fn(&'p [I], <A as PrincipalBlocks<T, I>>::Block) -> X + Sync,
         then: impl Fn(X, Threads) -> Result<B, BuildError> + Sync,
     ) -> Result<Cut<'p, I, T, B>, BuildError>
     where
         A: PrincipalBlocks<T, I> + Sync,
     {
+        let threads = stage.threads();
+        let cut = |vertices: &'p [I], entries| (vertices.len(), cut(vertices, entries));
+        let then = |(vertices, x), threads| stage.block(vertices, || then(x, threads));
         let whole = |vertices, entries, threads| then(cut(vertices, entries), threads);
         self.blocks(components, threads, whole, |assembly, split| {
             let live = split.map(0..components.coupled.len(), |k, _, _| {
+                // A safe point before each cut as well: the second pass checks only once every block is copied.
+                stage.check()?;
                 let (vertices, entries) = assembly.cut(k);
-                cut(vertices, entries)
+                Ok::<_, BuildError>(cut(vertices, entries))
             });
             // Kept past extraction, an owned assembly raised the Gram peak 11–22%.
             drop(assembly);
-            split.map(live, |_, x, threads| then(x, threads))
+            match first_error(live) {
+                Ok(live) => split.map(live, |_, x, threads| then(x, threads)),
+                Err(stop) => vec![Err(stop)],
+            }
         })
     }
 
@@ -254,7 +270,7 @@ where
     }
 }
 
-/// The first error in component order, else every block.
+/// The first error in component order, else every block. An interruption counts as an error: which blocks it stops depends on the schedule, so an input with a failing block may end interrupted or failed, as the interruption lands before that block or after it.
 fn first_error<B>(blocks: Vec<Result<B, BuildError>>) -> Result<Vec<B>, BuildError> {
     if let Some(&error) = blocks.iter().find_map(|b| b.as_ref().err()) {
         return Err(error);
@@ -360,23 +376,27 @@ pub(crate) struct Packed<B, T> {
 }
 
 impl<B: Send, T> Packed<B, T> {
-    /// Each block as `f` makes it, a block a task within `threads`, each under the budget its task leaves it.
+    /// Each block as `f` makes it, a block a task within the stage's threads, each on the budget its task leaves it; `stage` may stop it before each block and counts each block's vertices once it is made.
     pub(crate) fn map<C: Send>(
         self,
-        threads: Threads,
+        stage: Stage<'_>,
         f: impl Fn(B, Threads) -> C + Sync,
-    ) -> Packed<C, T> {
+    ) -> Result<Packed<C, T>, Interruption> {
+        let threads = stage.threads();
         let Self {
             order,
             coupled,
             pivots,
         } = self;
-        let coupled = (threads.schedule(1)).map(coupled, |_, block, nested| f(block, nested));
-        Packed {
+        let coupled = (threads.schedule(1)).map(coupled, |k, block, nested| {
+            stage.block(order.slots(k).len(), || Ok(f(block, nested)))
+        });
+        let coupled = coupled.into_iter().collect::<Result<_, _>>()?;
+        Ok(Packed {
             order,
             coupled,
             pivots,
-        }
+        })
     }
 }
 

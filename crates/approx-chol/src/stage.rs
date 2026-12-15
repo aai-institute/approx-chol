@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use inflight::{parallel::Threads, Interruption, Reports, Scope};
 
-/// Which part of a build a scope is: the root of each staged call, and the one-shot call above its two stages. A stage counts every vertex once it completes, and a factor each block's vertices once the block is made, heard about a thousandth of them at a time however many blocks there are.
+/// Which part of a build a scope is: the root of each staged call, and the one-shot call above its two stages. A stage counts each block's vertices once the block is made, heard about a thousandth of them at a time however many blocks there are, and every vertex once it completes.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Build {
@@ -36,10 +36,11 @@ impl Reports for Build {
     }
 }
 
-/// A stage of a build under way: its scope, where it may be interrupted, and its count of `vertices`, which its progress runs to.
+/// A stage of a build under way: its scope, where it may be interrupted, its count of `vertices`, which its progress runs to, and the threads its work may use, which a nested task narrows.
 #[derive(Clone, Copy)]
 pub(crate) struct Stage<'s> {
     scope: &'s Scope<'s, Build>,
+    threads: Threads,
     vertices: u64,
     /// Vertices the scope hears at a time, so many small blocks take its lock about [`REPORTS`] times, not once a block.
     step: u64,
@@ -63,24 +64,8 @@ fn slots(threads: Threads) -> usize {
 /// Reports a stage makes of its progress, about: a thread's last vertices short of a step wait for the stage's end.
 const REPORTS: u64 = 1 << 10;
 
-/// Runs `body` as a stage of `vertices` in `scope`, after a safe point of its own; then counts every vertex done.
-///
-/// # Errors
-/// The call's interruption, once one has interrupted it, or `body`'s error.
-pub(crate) fn counting<R, E: From<Interruption>>(
-    scope: &Scope<'_, Build>,
-    vertices: usize,
-    body: impl FnOnce() -> Result<R, E>,
-) -> Result<R, E> {
-    scope.check()?;
-    let made = body()?;
-    let vertices = vertices as u64;
-    scope.progress(vertices, Some(vertices));
-    Ok(made)
-}
-
 impl Stage<'_> {
-    /// Runs `body` as [`counting`] runs it, handing it the stage, which counts each block it makes on a tally for `threads`; the stage's end counts every vertex, isolated ones included, which no block counts.
+    /// Runs `body` as a stage of `vertices` in `scope` under `threads`, after a safe point of its own, which a stage of isolated vertices, checking before no block, would otherwise lack; then counts every vertex done, isolated ones included, which no block counts.
     ///
     /// # Errors
     /// The call's interruption, once one has interrupted it, or `body`'s error.
@@ -90,21 +75,30 @@ impl Stage<'_> {
         vertices: usize,
         body: impl FnOnce(Stage<'_>) -> Result<R, E>,
     ) -> Result<R, E> {
+        scope.check()?;
+        let vertices = vertices as u64;
         let unheard: Box<[Slot]> = (0..slots(threads)).map(|_| Slot::default()).collect();
-        let stage = Stage {
+        let made = body(Stage {
             scope,
-            vertices: vertices as u64,
-            step: (vertices as u64 / REPORTS).max(1),
+            threads,
+            vertices,
+            step: (vertices / REPORTS).max(1),
             unheard: &unheard,
-        };
-        counting(scope, vertices, || body(stage))
+        })?;
+        scope.progress(vertices, Some(vertices));
+        Ok(made)
+    }
+
+    /// The threads its work may use.
+    pub(crate) fn threads(self) -> Threads {
+        self.threads
     }
 
     /// A safe point.
     ///
     /// # Errors
     /// The call's interruption, once one has interrupted it.
-    fn check(self) -> Result<(), Interruption> {
+    pub(crate) fn check(self) -> Result<(), Interruption> {
         self.scope.check()
     }
 
@@ -148,4 +142,14 @@ pub(crate) fn unheard<R, E: inflight::Interrupting>(
     Ok(outcome
         .completed()
         .expect("a default control never interrupts"))
+}
+
+/// Runs `body` as a stage of `vertices` under `threads` and a default control: for tests of a stage's parts.
+#[cfg(test)]
+pub(crate) fn unheard_stage<R, E: inflight::Interrupting + From<Interruption>>(
+    threads: Threads,
+    vertices: usize,
+    body: impl FnOnce(Stage<'_>) -> Result<R, E>,
+) -> Result<R, E> {
+    unheard(|scope| Stage::counting(scope, threads, vertices, body))
 }
