@@ -191,7 +191,8 @@ impl<'s> Stage<'s> {
         }
     }
 
-    /// A safe point at every [`PIVOTS_PER_CHECK`]-th of a loop's pivots, `pivot` counting them, but never at its first, which follows the safe points before its block or the one after a first phase's merge: a block of fewer pivots has none inside. Each counts its [`PIVOTS_PER_CHECK`] pivots' share of the block's vertices as done, so one large block moves its stage's progress as it goes.
+    /// Checks before every [`PIVOTS_PER_CHECK`]-th pivot. The zero-based index
+    /// counts the pivots already completed in this loop.
     ///
     /// # Errors
     /// The call's interruption, once one has interrupted it.
@@ -201,8 +202,9 @@ impl<'s> Stage<'s> {
             return Ok(());
         }
         if let Some(block) = self.block {
-            let passed =
-                block.passed.fetch_add(PIVOTS_PER_CHECK as u64, Relaxed) + PIVOTS_PER_CHECK as u64;
+            // The first check in each loop follows 255 pivots, later checks follow 256.
+            let completed = pivot.min(PIVOTS_PER_CHECK) as u64;
+            let passed = block.passed.fetch_add(completed, Relaxed) + completed;
             let pivots = match block.pivots.load(Relaxed) {
                 0 => block.vertices,
                 pivots => pivots,
