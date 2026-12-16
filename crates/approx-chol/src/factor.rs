@@ -30,7 +30,7 @@ use crate::order::Segment;
 use crate::order::{on_claimed, Order, Slots};
 use crate::sgdd::{BlockComplement, Congruence, CoupledBlock, IrreducibleBlock, Packed};
 use crate::storage::OffDiagonal;
-use crate::{Batch, Index, MemStack, Real, StackReq, Threads};
+use crate::{Batch, Build, Index, MemStack, Real, StackReq, Stage, Threads};
 use crate::{Clamp, Indexed};
 pub(crate) use apply::Kernel;
 #[cfg(any(feature = "faer", feature = "ndarray"))]
@@ -38,6 +38,7 @@ pub(crate) use apply::Slices;
 use apply::{rows_error, Stack};
 use block_elimination::BlockElimination;
 use cholesky::{Cholesky, Workspace};
+use inflight::{Interruption, Scope};
 use schur::BipartiteBlock;
 use sdd::{Route, Sdd};
 
@@ -77,11 +78,14 @@ impl<T: Real> ApproxInverse<T> {
     /// Factors every coupled summand in parallel, each keyed by its vertices once they are `order`'s.
     ///
     /// It takes `packed` for memory, as LAPACK's `DPOTRF` gives up `A` to its factor ("On exit, … the factor U or L", LAPACK 3.12 reference documentation), though not in place: each summand is moved into its task, and what its factor does not keep (all but its congruence) is freed once it is factored, so no factored block's input is held beside the factor. With many blocks the peak stays near the larger of the reduction's bytes and the factor's: `tests/factor_frees_its_input.rs` holds it within a quarter of the smaller for [`Sgdd`] and [`Complement`], whose blocks factor through the same path a [`FormedComplement`](build::FormedComplement)'s do, where inputs held to the end would add all of it. One large block's peak is its elimination's.
+    ///
+    /// `scope` may stop it before each block, and counts each block's vertices once it is factored, which the scope hears a step at a time; an interrupted build frees what it factored.
     pub(crate) fn build<I: Index, B: Summand<T, I>>(
         packed: Packed<B, T>,
         config: &Config,
         threads: Threads,
-    ) -> Self
+        scope: &Scope<'_, Build>,
+    ) -> Result<Self, Interruption>
     where
         Blocks<T>: From<Box<[Block<T, I>]>>,
     {
@@ -90,16 +94,35 @@ impl<T: Real> ApproxInverse<T> {
             coupled,
             pivots,
         } = packed;
-        let inverse_pivots = pivots.iter().map(|&pivot| T::one() / pivot).collect();
-        let workspace = || Workspace::new(config.sampling.copies());
-        let factored =
-            threads
-                .schedule(1)
-                .map_init(workspace, coupled, |reused, k, block, nested| {
-                    block.factor(order.slots(k), config, nested, reused)
-                });
-        let blocks = Blocks::from(factored.into_boxed_slice());
-        Self::new(order, blocks, inverse_pivots)
+        Stage::counting(scope, threads, order.n(), |stage| {
+            let inverse_pivots = pivots.iter().map(|&pivot| T::one() / pivot).collect();
+            let workspace = || Workspace::new(config.sampling.copies());
+            let factored =
+                threads
+                    .schedule(1)
+                    .map_init(workspace, coupled, |reused, k, block, nested| {
+                        let slots = order.slots(k);
+                        stage.block(slots.len(), || {
+                            Ok(block.factor(slots, config, nested, reused))
+                        })
+                    });
+            let factored = factored.into_iter().collect::<Result<Box<[_]>, _>>()?;
+            Ok(Self::new(order, Blocks::from(factored), inverse_pivots))
+        })
+    }
+
+    /// [`build`](Self::build) under a default control.
+    #[cfg(test)]
+    pub(crate) fn build_unheard<I: Index, B: Summand<T, I>>(
+        packed: Packed<B, T>,
+        config: &Config,
+        threads: Threads,
+    ) -> Self
+    where
+        Blocks<T>: From<Box<[Block<T, I>]>>,
+    {
+        let built = crate::stage::unheard(|scope| Self::build(packed, config, threads, scope));
+        built.expect("a default control never interrupts")
     }
 
     fn new(order: Order, blocks: Blocks<T>, inverse_pivots: Box<[T]>) -> Self {
@@ -596,7 +619,7 @@ mod tests {
         let summands =
             Reduced::<f64, u32>::reduce(csr.into(), ScalingPolicy::default(), Threads::All)
                 .expect("reduces");
-        ApproxInverse::build(summands.pack(), &Config::default(), Threads::All)
+        ApproxInverse::build_unheard(summands.pack(), &Config::default(), Threads::All)
     }
 
     fn grounded() -> ApproxInverse {
@@ -621,7 +644,8 @@ mod tests {
         let summands =
             Reduced::<f64, u32>::reduce(gram.into(), ScalingPolicy::default(), Threads::All)
                 .expect("reduces");
-        let mut factor = ApproxInverse::build(summands.pack(), &Config::default(), Threads::All);
+        let mut factor =
+            ApproxInverse::build_unheard(summands.pack(), &Config::default(), Threads::All);
         assert!(only_block_mut(&mut factor).elimination.is_some());
         factor
     }
@@ -703,14 +727,14 @@ mod storage {
         let policy = ScalingPolicy::default();
         let b = rhs(input.n());
         for config in configs() {
-            let narrow = ApproxInverse::build(
+            let narrow = ApproxInverse::build_unheard(
                 Reduced::<f64, u32>::reduce(input, policy, Threads::All)
                     .expect("reduces")
                     .pack(),
                 &config,
                 Threads::All,
             );
-            let wide = ApproxInverse::build(
+            let wide = ApproxInverse::build_unheard(
                 Reduced::<f64, u64>::reduce(input, policy, Threads::All)
                     .expect("reduces")
                     .pack(),
@@ -729,7 +753,7 @@ mod storage {
             let reduced =
                 Reduced::<f64, u32>::reduce(input, ScalingPolicy::default(), Threads::All)
                     .expect("reduces");
-            let factor = ApproxInverse::build(reduced.pack(), &config, Threads::All);
+            let factor = ApproxInverse::build_unheard(reduced.pack(), &config, Threads::All);
             let Blocks::U32(blocks) = &factor.blocks else {
                 unreachable!("built in u32")
             };
@@ -904,7 +928,7 @@ mod budget {
         for iterations in [0, 8] {
             let policy = ScalingPolicy::new(1e-9, iterations).expect("valid policy");
             check(&|threads| {
-                fingerprint(ApproxInverse::build(
+                fingerprint(ApproxInverse::build_unheard(
                     Reduced::<_, u32>::reduce(gram.into(), policy, threads)
                         .expect("reduces")
                         .pack(),
@@ -958,14 +982,14 @@ mod budget {
             for kept in [None, Some(Side::Left), Some(Side::Right)] {
                 check(&|threads| {
                     fingerprint(match kept {
-                        None => ApproxInverse::build(
+                        None => ApproxInverse::build_unheard(
                             Reduced::<_, u32>::reduce(gram.into(), policy, threads)
                                 .expect("reduces")
                                 .pack(),
                             &config,
                             threads,
                         ),
-                        Some(side) => ApproxInverse::build(
+                        Some(side) => ApproxInverse::build_unheard(
                             ReducedComplement::<_, u32>::reduce_onto(gram, side, policy, threads)
                                 .expect("reduces")
                                 .pack(),
@@ -1002,7 +1026,7 @@ mod budget {
         for iterations in [0, 8, 100] {
             let policy = ScalingPolicy::new(1e-9, iterations).expect("valid policy");
             check(&|threads| {
-                fingerprint(ApproxInverse::build(
+                fingerprint(ApproxInverse::build_unheard(
                     Reduced::<_, u32>::reduce(csr.into(), policy, threads)
                         .expect("reduces")
                         .pack(),

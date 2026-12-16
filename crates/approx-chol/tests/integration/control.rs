@@ -1,6 +1,8 @@
-//! A build under a control: interrupted as a stage starts, its progress counted in vertices, its stages named.
+//! A build under a control: interrupted before a block, its progress counted in vertices, its stages named.
 
 use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::sync::Mutex;
 
 use approx_chol::input::{CsrRef, Side};
@@ -9,14 +11,34 @@ use approx_chol::{
     ScalingPolicy, Sgdd, Threads,
 };
 use inflight::{
-    Closed, Ended, Flag, Interrupting, Interruption, Listen, Opened, Progress, Timings,
+    Closed, Ended, Flag, Interrupt, Interrupting, Interruption, Listen, Opened, Progress, Timings,
 };
 
 use crate::common::bipartite::Bipartite;
 use crate::common::build::none;
 use crate::common::disjoint::Disjoint;
+use crate::common::entry::cast_all;
+use crate::common::graph::{Edge, Graph};
 
 const ONE: Threads = Threads::Count(NonZeroUsize::MIN);
+
+/// Lets `left` checks pass, then interrupts every one after.
+struct After(AtomicIsize);
+
+impl After {
+    fn new(left: isize) -> Self {
+        Self(AtomicIsize::new(left))
+    }
+}
+
+impl Interrupt for After {
+    fn check(&self) -> ControlFlow<Interruption> {
+        match self.0.fetch_sub(1, Relaxed) > 0 {
+            true => ControlFlow::Continue(()),
+            false => ControlFlow::Break(Interruption::Requested),
+        }
+    }
+}
 
 /// Each progress report any scope of the call makes, and how each scope ended, by name.
 #[derive(Default)]
@@ -39,6 +61,20 @@ impl Listen<Build> for Recorder {
         let mut seen = self.closed.lock().unwrap();
         seen.push((closed.name, closed.ended));
     }
+}
+
+/// `count` disjoint paths of `len` vertices, each grounded at its first: a CSR of `count` blocks.
+fn paths(count: usize, len: usize) -> (Vec<usize>, Vec<usize>, Vec<f64>) {
+    let mut graph = Graph::new(
+        count * len,
+        (0..count)
+            .flat_map(|p| {
+                (0..len - 1).map(move |i| Edge::negative(p * len + i, p * len + i + 1, 1.0))
+            })
+            .collect(),
+    );
+    (0..count).for_each(|p| graph.ground[p * len] = 1.0);
+    graph.csr(false)
 }
 
 fn interrupted<R>(built: Result<R, BuildError>) -> Option<Interruption> {
@@ -75,6 +111,23 @@ fn a_raised_flag_stops_a_stage_of_isolated_vertices() {
 }
 
 #[test]
+fn a_factor_stops_at_the_next_block_and_counts_the_blocks_before() {
+    let gram = Disjoint::new(&[50; 8], |_| false);
+    let reduced = Sgdd::reduce(gram.view(), ScalingPolicy::default(), ONE, none()).unwrap();
+    // The stage's check and two blocks'.
+    let (after, recorder) = (After::new(3), Recorder::default());
+    let factored = reduced.factor(Config::default(), ONE, Control::new(&after, &recorder));
+    assert_eq!(interrupted(factored), Some(Interruption::Requested));
+    let progress = recorder.progress.lock().unwrap();
+    assert_eq!(*progress, [(50, Some(400)), (100, Some(400))]);
+    let closed = recorder.closed.lock().unwrap();
+    assert_eq!(
+        *closed,
+        [("factor", Ended::Interrupted(Interruption::Requested))]
+    );
+}
+
+#[test]
 fn progress_runs_to_every_vertex_isolated_ones_included() {
     let gram = Disjoint::new(&[50, 1, 30, 1, 20], |_| false);
     let recorder = Recorder::default();
@@ -105,6 +158,45 @@ fn progress_runs_to_every_vertex_isolated_ones_included() {
     assert_eq!(progress.last(), Some(&(n, Some(n))));
 }
 
+/// Many small blocks: a factor reports a thousandth of its vertices at a time, not a report a block, so a listener hears about a thousand reports however many blocks there are. On four threads, as each thread's last vertices short of a step wait for the stage's end.
+#[test]
+fn progress_comes_a_thousandth_of_the_vertices_at_a_time() {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    pool.install(progress_comes_a_thousandth_of_the_vertices_on_this_pool);
+}
+
+fn progress_comes_a_thousandth_of_the_vertices_on_this_pool() {
+    let (count, len) = (1 << 12, 2);
+    let (ptrs, cols, vals) = paths(count, len);
+    let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
+    let csr = CsrRef::new(count * len, &ptrs, &cols, &vals).unwrap();
+    let n = (count * len) as u64;
+    let heard = |progress: &[(u64, Option<u64>)]| {
+        assert!(
+            (1000..=1025).contains(&progress.len()),
+            "{}",
+            progress.len()
+        );
+        assert!(
+            progress.windows(2).all(|w| w[0].0 <= w[1].0),
+            "{progress:?}"
+        );
+        assert_eq!(progress.last(), Some(&(n, Some(n))));
+    };
+    let reduced = Sgdd::reduce(csr, ScalingPolicy::default(), Threads::All, none());
+    let recorder = Recorder::default();
+    let factored = reduced.unwrap().factor(
+        Config::default(),
+        Threads::All,
+        Control::new(&(), &recorder),
+    );
+    factored.unwrap();
+    heard(&recorder.progress.lock().unwrap());
+}
+
 #[test]
 fn a_complement_forms_and_factors_under_its_control() {
     let graph = Bipartite::three_groups();
@@ -132,6 +224,10 @@ fn a_complement_forms_and_factors_under_its_control() {
         [("form", Ended::Completed)]
     );
     formed.factor(ONE, none()).unwrap();
+
+    let after = After::new(1);
+    let factored = reduce().factor(Config::default(), ONE, Control::new(&after, &()));
+    assert_eq!(interrupted(factored), Some(Interruption::Requested));
 }
 
 #[test]

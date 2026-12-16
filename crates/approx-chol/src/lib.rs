@@ -90,6 +90,7 @@ use inflight::parallel::Blocks;
 pub use inflight::parallel::Threads;
 pub use inflight::{Control, Interruption};
 pub use sgdd::{Clamp, ScaleVector, ScalingOutcome, ScalingPolicy};
+use stage::Stage;
 pub use stage::{Build, BuildEvent};
 
 /// The scalar every stage computes in: `f32` or `f64`, each summed in `f64`, which holds it exactly.

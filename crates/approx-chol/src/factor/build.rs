@@ -122,10 +122,7 @@ impl<T: Real, B: Summand<T, u32>, C: Summand<T, u64>> Indexed<Packed<B, T>, Pack
         threads: Threads,
         scope: &Scope<'_, Build>,
     ) -> Result<ApproxInverse<T>, BuildError> {
-        let n = on!(&self, packed => packed.order.n());
-        counting(scope, n, || {
-            Ok(on!(self, packed => ApproxInverse::build(packed, config, threads)))
-        })
+        Ok(on!(self, packed => ApproxInverse::build(packed, config, threads, scope))?)
     }
 }
 
@@ -241,7 +238,7 @@ impl<T: Real> Complement<T> {
 
     /// Forms each block's complement under [`Config::complement`] and factors it under `threads`, each block's input freed once that block is factored, as [`Sgdd::factor`] frees it; the factor's vertex `k` is the kept side's `k`-th. Bit for bit [`form`](Self::form) then [`FormedComplement::factor`], whose peak holds every block's formed complement at once.
     ///
-    /// Under `control`, a [`Build::Factor`], checked as it starts; clone first to keep the reduction past an interruption.
+    /// Under `control`, a [`Build::Factor`]; an interrupted factor frees what it formed and factored; clone first to keep the reduction past an interruption.
     ///
     /// # Errors
     /// [`BuildError::Interrupted`], its only error.
@@ -260,7 +257,7 @@ impl<T: Real> Complement<T> {
 impl<T: Real> FormedComplement<T> {
     /// Factors each formed complement under the [`Config`] it was formed under, as [`Complement::factor`] would have: a block a task under `threads`, each block's Cholesky on its task's thread.
     ///
-    /// Under `control`, a [`Build::Factor`], checked as it starts; an interruption drops the formed complement.
+    /// Under `control`, a [`Build::Factor`]; an interrupted factor frees what it factored.
     ///
     /// # Errors
     /// [`BuildError::Interrupted`], its only error.

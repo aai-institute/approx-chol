@@ -1,8 +1,10 @@
 //! What a build reports to inflight, and where it may be interrupted.
 
-use inflight::{Interruption, Reports, Scope};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-/// Which part of a build a scope is: the root of each staged call, and the one-shot call above its two stages. A stage counts every vertex once it completes.
+use inflight::{parallel::Threads, Interruption, Reports, Scope};
+
+/// Which part of a build a scope is: the root of each staged call, and the one-shot call above its two stages. A stage counts every vertex once it completes, and a factor each block's vertices once the block is made, heard about a thousandth of them at a time however many blocks there are.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Build {
@@ -34,6 +36,33 @@ impl Reports for Build {
     }
 }
 
+/// A stage of a build under way: its scope, where it may be interrupted, and its count of `vertices`, which its progress runs to.
+#[derive(Clone, Copy)]
+pub(crate) struct Stage<'s> {
+    scope: &'s Scope<'s, Build>,
+    vertices: u64,
+    /// Vertices the scope hears at a time, so many small blocks take its lock about [`REPORTS`] times, not once a block.
+    step: u64,
+    /// Vertices done that the scope has not heard, a slot a pool thread.
+    unheard: &'s [Slot],
+}
+
+/// One thread's unheard vertices, on a cache line of its own: on one shared counter, 2¹⁸ blocks of 4 vertices built 31% slower on four threads.
+#[derive(Default)]
+#[repr(align(128))]
+struct Slot(AtomicU64);
+
+/// A slot for each thread of the pool a stage under `threads` runs in, or one for the calling thread alone, which asks no pool: outside one, rayon would build its global pool.
+fn slots(threads: Threads) -> usize {
+    match threads {
+        Threads::ONE => 1,
+        _ => rayon::current_num_threads(),
+    }
+}
+
+/// Reports a stage makes of its progress, about: a thread's last vertices short of a step wait for the stage's end.
+const REPORTS: u64 = 1 << 10;
+
 /// Runs `body` as a stage of `vertices` in `scope`, after a safe point of its own; then counts every vertex done.
 ///
 /// # Errors
@@ -48,4 +77,75 @@ pub(crate) fn counting<R, E: From<Interruption>>(
     let vertices = vertices as u64;
     scope.progress(vertices, Some(vertices));
     Ok(made)
+}
+
+impl Stage<'_> {
+    /// Runs `body` as [`counting`] runs it, handing it the stage, which counts each block it makes on a tally for `threads`; the stage's end counts every vertex, isolated ones included, which no block counts.
+    ///
+    /// # Errors
+    /// The call's interruption, once one has interrupted it, or `body`'s error.
+    pub(crate) fn counting<R, E: From<Interruption>>(
+        scope: &Scope<'_, Build>,
+        threads: Threads,
+        vertices: usize,
+        body: impl FnOnce(Stage<'_>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let unheard: Box<[Slot]> = (0..slots(threads)).map(|_| Slot::default()).collect();
+        let stage = Stage {
+            scope,
+            vertices: vertices as u64,
+            step: (vertices as u64 / REPORTS).max(1),
+            unheard: &unheard,
+        };
+        counting(scope, vertices, || body(stage))
+    }
+
+    /// A safe point.
+    ///
+    /// # Errors
+    /// The call's interruption, once one has interrupted it.
+    fn check(self) -> Result<(), Interruption> {
+        self.scope.check()
+    }
+
+    /// One block of `vertices`, as `make` makes it after a safe point, counted once it is made.
+    ///
+    /// # Errors
+    /// The call's interruption, once one has interrupted it, or `make`'s error.
+    #[inline]
+    pub(crate) fn block<R, E: From<Interruption>>(
+        self,
+        vertices: usize,
+        make: impl FnOnce() -> Result<R, E>,
+    ) -> Result<R, E> {
+        self.check()?;
+        let made = make()?;
+        self.advance(vertices);
+        Ok(made)
+    }
+
+    /// Counts `vertices` more done, which the scope hears once a step of them is.
+    fn advance(self, vertices: usize) {
+        // A thread of another pool, or none, shares a slot.
+        let at = rayon::current_thread_index().unwrap_or(0) % self.unheard.len();
+        let Slot(slot) = &self.unheard[at];
+        if slot.fetch_add(vertices as u64, Relaxed) + vertices as u64 >= self.step {
+            // A thread sharing the slot may have taken them since.
+            match slot.swap(0, Relaxed) {
+                0 => {}
+                by => self.scope.advance(by, Some(self.vertices)),
+            }
+        }
+    }
+}
+
+/// Runs `body` under a default control, which never interrupts and which nothing hears: for tests of a build's parts.
+#[cfg(test)]
+pub(crate) fn unheard<R, E: inflight::Interrupting>(
+    body: impl FnOnce(&Scope<'_, Build>) -> Result<R, E>,
+) -> Result<R, E> {
+    let outcome = inflight::try_run(inflight::Control::default(), Build::Factorize, body)?;
+    Ok(outcome
+        .completed()
+        .expect("a default control never interrupts"))
 }
