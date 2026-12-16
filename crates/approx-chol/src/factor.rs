@@ -145,23 +145,16 @@ impl<T: Real> ApproxInverse<T> {
 
     /// What [`apply_with`](Self::apply_with) takes from its stack for any block of `columns` columns at `threads`, whichever its layout; a copied block takes one pack's scratch whatever its columns. It serves every block of fewer columns; one thread's serves every budget, solving fewer blocks at once to the same bits.
     pub fn scratch(&self, columns: usize, threads: Threads) -> StackReq {
-        // An empty system solves nothing, as an apply returns before it takes a cell; inflight's
-        // bound would still ask `T`'s alignment of an empty stack.
-        if self.n() == 0 {
-            return StackReq::EMPTY;
-        }
         let room = Room::of(self, threads);
         inflight::pack::scratch_bound::<T>(self.n(), columns, PACKING, |width| room.pack(width))
     }
 
     /// What solving one pack of `width` columns takes from its stack at `threads`: up to 8 columns,
     /// solved in place, the part of [`scratch`](Self::scratch) a caller holding its own packs
-    /// needs; wider, copied in packs of 8, `scratch`'s.
+    /// needs; wider, copied in packs of 8 straight from its rows.
     pub fn pack_scratch(&self, width: usize, threads: Threads) -> StackReq {
-        if width > PACKING.max_width() {
-            return self.scratch(width, threads);
-        }
-        Room::of(self, threads).pack(width)
+        let room = Room::of(self, threads);
+        inflight::pack::pack_scratch::<T>(self.n(), width, PACKING, |width| room.pack(width))
     }
 
     /// Applies the approximate inverse to every column of `block` at once, each bit for bit as it would be alone, a NaN's sign and payload aside, through scratch allocated for this call, what `block`'s layout takes at `threads`; [`ApplyError::Scratch`] if it cannot be. Its rows and errors are [`apply_with`](Self::apply_with)'s.

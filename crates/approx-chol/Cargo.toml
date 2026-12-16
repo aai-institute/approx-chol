@@ -23,7 +23,7 @@ chunks_exact_to_as_chunks = "allow"
 
 [dependencies]
 dyn-stack = { version = "0.13.2", default-features = false, features = ["alloc"] }
-inflight = { version = "0.7", features = ["rayon", "pack"] }
+inflight = { version = "0.7.1", features = ["rayon", "pack"] }
 num-traits = "0.2.18"
 rand = "0.10.0"
 rayon = "1.6"
@@ -42,7 +42,7 @@ nalgebra = ["dep:nalgebra", "dep:nalgebra-sparse", "inflight/nalgebra"]
 ndarray = ["dep:ndarray", "inflight/ndarray"]
 
 [dev-dependencies]
-inflight = { version = "0.7", features = ["testing"] }
+inflight = { version = "0.7.1", features = ["testing"] }
 criterion = { version = "0.8.2", features = ["html_reports"] }
 faer = { version = "0.24", default-features = false, features = ["rayon"] }
 postcard = { version = "1", features = ["use-std"] }

@@ -247,7 +247,7 @@ fn a_block_of_more_columns_than_memory_errs_on_a_short_stack() {
     );
 }
 
-/// A copied block's stack stops growing at a pack: 45 columns take no more than 17, and `scratch` for them is the most any layout takes; `[T; 45]`, wider than a pack, is copied too.
+/// A copied block's stack stops growing at a pack: 45 columns take no more than 17, and `scratch` for them is the most any layout takes; `[T; 45]`, wider than a pack, is copied too, in row chunks without `Apart`'s staging column.
 #[test]
 fn a_copied_block_takes_one_packs_stack_whatever_its_width() {
     let interleaved = Laplacian::new(6, &[0u32, 2, 1, 3], &[2, 4, 3, 5]).unwrap();
@@ -263,6 +263,7 @@ fn a_copied_block_takes_one_packs_stack_whatever_its_width() {
         .collect();
     let scratch = factor.scratch(45, threads::ONE).size_bytes() / size_of::<f64>();
     let copied = [
+        Layout::Interleaved,
         Layout::Apart,
         Layout::ColumnMajor,
         Layout::Columns,
@@ -290,7 +291,7 @@ fn a_copied_block_takes_one_packs_stack_whatever_its_width() {
         }
     }
     let interleaved = wide.least(&factor, Layout::Interleaved);
-    assert_eq!(interleaved, wide.least(&factor, Layout::Apart));
+    assert!(interleaved < wide.least(&factor, Layout::Apart));
 }
 
 /// Fifteen columns take a pack of eight, then seven in a pack of eight with a zero spare column: NaN or inf in column 7 leaves columns 8 to 14 as they solve alone.
