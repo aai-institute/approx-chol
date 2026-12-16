@@ -832,7 +832,7 @@ dependencies = [
 [[package]]
 name = "inflight"
 version = "0.7.2"
-source = "git+https://github.com/aai-institute/inflight?branch=land%2F620-1-tally#491ac3b3142c926774a3e00888c12cb5a1f74ef8"
+source = "git+https://github.com/aai-institute/inflight?branch=land%2F620-1-tally#d84bb98c1e1d626b125766fa8c01fff749f9474f"
 dependencies = [
  "dyn-stack",
  "faer",
