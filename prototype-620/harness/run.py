@@ -7,7 +7,19 @@ H = "/tmp/p620"
 sys.path.insert(0, "/Users/kristof/Projects/numfaber/scripts")
 sys.path.insert(0, H + "/harness")
 case, arm, out = sys.argv[1:4]
-sys.path.insert(0, H + ("/arm-base" if arm.startswith("base") else "/arm-head"))
+sys.path.insert(
+    0,
+    H
+    + (
+        "/arm-base"
+        if arm.startswith("base")
+        else "/arm-land"
+        if arm.startswith("land")
+        else "/arm-pr1"
+        if arm.startswith("pr1")
+        else "/arm-head"
+    ),
+)
 import numpy as np
 import approx_chol
 from measure import Run
