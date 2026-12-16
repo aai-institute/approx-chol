@@ -8,7 +8,7 @@ resolver = "2"
 [workspace.package]
 version = "0.10.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 authors = ["Kristof Schröder <k.schroeder@appliedai-institute.de>"]
 license = "MIT"
 repository = "https://github.com/aai-institute/approx-chol"

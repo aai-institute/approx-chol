@@ -207,7 +207,7 @@ impl<'a, T> ColumnMajor<'a, T> {
     pub fn new(data: &'a mut [T], rows: usize) -> Result<Self, LayoutError> {
         let whole = match rows {
             0 => data.is_empty(),
-            rows => data.len() % rows == 0,
+            rows => data.len().is_multiple_of(rows),
         };
         match whole {
             true => Ok(Self { data, rows }),

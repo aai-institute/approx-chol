@@ -283,7 +283,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             // A probe costs one more pass: past the cheap early exits, a stride of `k/8` sees a goal within 12.5% more steps.
             let k = self.iterations - start;
             let last = exhausted || self.iterations == self.max_iterations;
-            let on_stride = k % (k / 8).max(4) == 0;
+            let on_stride = k.is_multiple_of((k / 8).max(4));
             if (last || k <= 8 || on_stride) && self.consider(&system.solution(&solution), &goal) {
                 adopted = true;
                 last_adoption = self.iterations;

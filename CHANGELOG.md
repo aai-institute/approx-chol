@@ -24,6 +24,7 @@ Breaking: builds take an inflight `Control`, reductions list components, and `Th
 - **Breaking:** `Sgdd::clamps`, `Complement::clamps` and `Clamped` are `components()` and `ReducedComponent`, one per coupled component, unclamped ones included.
 - **Breaking:** `Threads` is inflight 0.6's. ([#591])
 - Faster complement formation at high copy counts. ([#591])
+- The minimum Rust is 1.88.
 
 ### Fixed
 

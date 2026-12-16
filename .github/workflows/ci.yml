@@ -83,7 +83,7 @@ jobs:
       matrix:
         include:
           # The crate's MSRV; nalgebra 0.35 needs 1.89.
-          - rust: 1.85.0
+          - rust: 1.88.0
             exclude: '["nalgebra"]'
           - rust: 1.89.0
             exclude: "[]"

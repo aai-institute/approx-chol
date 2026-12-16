@@ -213,7 +213,10 @@ fn grain(units: usize, work: u64, bits: u32) -> usize {
 /// Terms a task of [`chunked_sum`] sums alone; fixed, so no sum's bits depend on the threads.
 const SUM_CHUNK: usize = 1 << 15;
 // Each task's `Sum2` restarts at lane 0, so term `i` of a pass stays in lane `i % SUM2_LANES`.
-const _: () = assert!(SUM_CHUNK % SUM2_LANES == 0, "a chunk starts mid-lane");
+const _: () = assert!(
+    SUM_CHUNK.is_multiple_of(SUM2_LANES),
+    "a chunk starts mid-lane"
+);
 
 /// Values, terms times right-hand sides, a pass over `x` splits into tasks from: below, 100k-row single sums lost 8–13% to the split.
 const SPLIT_VALUES: usize = 1 << 19;
@@ -439,7 +442,7 @@ mod tests {
     #[test]
     fn lane_sum_pins_its_eight_lanes_bits() {
         let u = f64::EPSILON / 2.0;
-        let sign = |i: usize| if i % 2 == 0 { 1.0 } else { -1.0 };
+        let sign = |i: usize| if i.is_multiple_of(2) { 1.0 } else { -1.0 };
         let mut x: Vec<f64> = (0..17).map(|i| sign(i) * (1 + i % 3) as f64 * u).collect();
         (x[1], x[5]) = (1.0, -1.0);
         let plain = x.iter().fold(0.0, |sum, &x| sum + 3.0 * x.abs());
@@ -487,7 +490,12 @@ mod tests {
             true => i + BLOCK / 2,
             false => i - BLOCK / 2,
         };
-        const { assert!(BLOCK / 2 % SUM2_LANES != 0, "a couple shares a lane") };
+        const {
+            assert!(
+                !(BLOCK / 2).is_multiple_of(SUM2_LANES),
+                "a couple shares a lane"
+            )
+        };
         let small = |i: usize, c: usize| {
             let bits = mix(couple(i) * 8 + c);
             let sign = if (bits >> 63 == 0) == (i % BLOCK < BLOCK / 2) {

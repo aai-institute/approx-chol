@@ -26,7 +26,7 @@ fn random(n: usize, seed: u64, epsilon: f64) -> Graph {
         );
         if a != b {
             let w = weight(&mut lcg);
-            let positive = lcg.next_u64() % 3 == 0;
+            let positive = lcg.next_u64().is_multiple_of(3);
             let w = if positive { epsilon * w } else { w };
             edges.push(Edge {
                 positive,

@@ -226,7 +226,10 @@ impl<T: Real, I: Index> RowSums<T, I> {
         at: usize,
         add: impl FnOnce(ColumnSums<'_, T, I>),
     ) {
-        if let Some(t) = ground.filter(|_| at % 2 == 0).map(|g| twist(g[at / 2])) {
+        if let Some(t) = ground
+            .filter(|_| at.is_multiple_of(2))
+            .map(|g| twist(g[at / 2]))
+        {
             sums.add(at + 1, t);
         }
         add(sums.by_ref());

@@ -171,7 +171,7 @@ fn as_contiguous<'py, E: Element>(
 
 /// Whether rust-numpy reads the array right: it neither checks alignment nor strides that split an `f64`.
 fn viewable(array: &Bound<'_, PyUntypedArray>) -> bool {
-    let whole = |stride: &isize| stride.unsigned_abs() % size_of::<f64>() == 0;
+    let whole = |stride: &isize| stride.unsigned_abs().is_multiple_of(size_of::<f64>());
     array.is_aligned() && array.strides().iter().all(whole)
 }
 

@@ -64,7 +64,7 @@ impl Landings {
     /// While three times its misses stay within its finds plus eight, about three in four found, the first two misses free; and every eighth pivot, so a closed record still gathers evidence.
     /// Thresholds 1/2-4/5 and periods 4-16 measured alike; probing only each pivot's first push, the record closed on fixest, whose first pushes land half as often as the rest (5M 41 PCG iterations instead of 17).
     fn open(&self, remaining: usize) -> bool {
-        3 * self.missed <= self.found + 8 || remaining % 8 == 0
+        3 * self.missed <= self.found + 8 || remaining.is_multiple_of(8)
     }
 
     /// The search for the fill of a pivot holding `entries`, `neighbors` distinct, with `remaining` pivots left after it.

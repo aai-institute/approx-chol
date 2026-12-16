@@ -59,7 +59,7 @@ fn frustrated_random(n: usize, seed: u64) -> Graph {
         if a != b {
             let w = weight(&mut lcg);
             edges.push(Edge {
-                positive: lcg.next_u64() % 3 == 0,
+                positive: lcg.next_u64().is_multiple_of(3),
                 ..Edge::negative(a, b, w)
             });
         }
