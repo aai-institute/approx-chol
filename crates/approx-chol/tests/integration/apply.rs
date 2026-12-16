@@ -224,13 +224,13 @@ impl MatrixMut<f64> for Endless {
     }
 }
 
-/// Scratch for more columns than memory holds overflows; a copied block of that many takes one pack's, so it errs on a stack short of that, before it reads a column.
+/// No block takes more than a pack's scratch, however many columns it claims: one of more columns than memory holds errs on a stack short of that, before it reads a column.
 #[test]
 fn a_block_of_more_columns_than_memory_errs_on_a_short_stack() {
     let interleaved = Laplacian::new(6, &[0u32, 2, 1, 3], &[2, 4, 3, 5]).unwrap();
     let factor: ApproxInverse = factorize(interleaved).unwrap();
     let past = factor.scratch(usize::MAX, Threads::All);
-    assert_eq!(past.align_bytes(), 0, "the requirement overflows");
+    assert_eq!(past, factor.scratch(8, Threads::All), "one pack's");
     let mut cells = nan_cells::<f64>(1);
     for len in [0, 1] {
         let short = MemStack::new_any(&mut cells[..len]);
@@ -247,7 +247,7 @@ fn a_block_of_more_columns_than_memory_errs_on_a_short_stack() {
     );
 }
 
-/// A copied block's stack stops growing at a pack: 45 columns take no more than 17, where `scratch` for them is larger and `[T; K]` takes all `K` at once.
+/// A copied block's stack stops growing at a pack: 45 columns take no more than 17, and `scratch` for them is the most any layout takes; `[T; 45]`, wider than a pack, is copied too.
 #[test]
 fn a_copied_block_takes_one_packs_stack_whatever_its_width() {
     let interleaved = Laplacian::new(6, &[0u32, 2, 1, 3], &[2, 4, 3, 5]).unwrap();
@@ -276,7 +276,7 @@ fn a_copied_block_takes_one_packs_stack_whatever_its_width() {
     for layout in copied {
         let least = wide.least(&factor, layout);
         assert!(least <= narrow.least(&factor, layout), "{layout:?}");
-        assert!(least < scratch, "{layout:?}");
+        assert!(least <= scratch, "{layout:?}");
         for threads in threads::BUDGETS {
             let mut block = wide.clone();
             let mut cells = nan_cells::<f64>(least);
@@ -290,12 +290,10 @@ fn a_copied_block_takes_one_packs_stack_whatever_its_width() {
         }
     }
     let interleaved = wide.least(&factor, Layout::Interleaved);
-    for layout in copied {
-        assert!(interleaved > wide.least(&factor, layout), "{layout:?}");
-    }
+    assert_eq!(interleaved, wide.least(&factor, Layout::Apart));
 }
 
-/// Fifteen columns take a pack of eight, then seven in a pack of eight whose spare column keeps column 7's solution: NaN or inf there leaves columns 8 to 14 as they solve alone.
+/// Fifteen columns take a pack of eight, then seven in a pack of eight with a zero spare column: NaN or inf in column 7 leaves columns 8 to 14 as they solve alone.
 #[test]
 fn a_column_solved_to_nan_reaches_no_column_of_the_next_pack() {
     let interleaved = Laplacian::new(6, &[0u32, 2, 1, 3], &[2, 4, 3, 5]).unwrap();
@@ -326,6 +324,20 @@ fn a_column_solved_to_nan_reaches_no_column_of_the_next_pack() {
                 assert_eq!(after, alone, "{layout:?} {poison} at {threads:?}");
             }
         }
+    }
+}
+
+/// A caller's own pack of any width, on the stack `pack_scratch` asks, solves each column as it would alone: up to 8 in place, wider copied in packs of 8.
+#[test]
+fn a_pack_on_pack_scratch_solves_each_column_alone() {
+    let interleaved = Laplacian::new(6, &[0u32, 2, 1, 3], &[2, 4, 3, 5]).unwrap();
+    let factor: ApproxInverse = factorize(interleaved).unwrap();
+    for k in 1..=17 {
+        let scratch = |width| factor.pack_scratch(width, threads::ONE);
+        inflight::pack::assert_columns_alone(k, 6, 6, scratch, |x, mut y, stack| {
+            y.rb_mut().into_flat().copy_from_slice(x.as_flat());
+            factor.apply_with(&mut y, threads::ONE, stack)
+        });
     }
 }
 

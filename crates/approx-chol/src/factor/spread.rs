@@ -20,10 +20,8 @@ fn cells<V>(count: usize) -> StackReq {
     }
 }
 
-/// What a solve at a budget takes from the stack, from which each path's need follows.
+/// What a solve at a budget takes from the stack, per pack width.
 pub(super) struct Room {
-    /// A column of the operator's rows.
-    pub(super) column: StackReq,
     /// Per right-hand side, the most a block past the budget's share takes alone.
     alone: StackReq,
     /// Per right-hand side, the most one of the others takes, on each thread solving them at once.
@@ -37,8 +35,8 @@ impl Room {
         Spread::of(inverse, threads).room(inverse)
     }
 
-    /// Rows `width` right-hand sides wide, solved where they are.
-    pub(super) fn in_place(&self, width: usize) -> StackReq {
+    /// A pack of `width` right-hand sides, solved where it is.
+    pub(super) fn pack(&self, width: usize) -> StackReq {
         let regions = self.region.array(width).array(self.regions);
         self.alone.array(width).or(regions)
     }
@@ -117,7 +115,6 @@ impl Spread {
             false => 1,
         };
         Room {
-            column: cells::<T>(inverse.n()),
             alone: cells::<T>(alone),
             region: cells::<T>(small.cells),
             regions,

@@ -16,7 +16,7 @@ use super::threads;
 /// How a block stores its columns.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Layout {
-    /// Rows of every column, solved where they are.
+    /// Rows of every column, solved where they are up to 8 columns, copied in packs of 8 beyond.
     Interleaved,
     /// A block of the caller's own type, reached through `read_column` and `write_column`.
     Apart,

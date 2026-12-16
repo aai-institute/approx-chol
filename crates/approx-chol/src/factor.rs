@@ -17,13 +17,14 @@ use std::ops::Range;
 use rand::rngs::Xoshiro256PlusPlus;
 use rand::SeedableRng;
 
-pub use apply::{ApplyError, ColumnMajor, Columns, LayoutError, MatrixMut};
+pub use apply::ApplyError;
 pub use build::{
     factorize, factorize_complement, factorize_with, Complement, FormedComplement,
     ReducedComponent, Sgdd,
 };
 pub use config::{Config, CoverSurplus, FrustratedRoute, Sampling, SchurMode};
 pub use header::{Header, HeaderMismatch, Scalar};
+pub use inflight::pack::{ColumnMajor, Columns, LayoutError, MatrixMut};
 
 #[cfg(feature = "serde")]
 use crate::order::Segment;
@@ -32,10 +33,7 @@ use crate::sgdd::{BlockComplement, Congruence, CoupledBlock, IrreducibleBlock, P
 use crate::storage::OffDiagonal;
 use crate::{Batch, Build, Index, MemStack, Real, StackReq, Stage, Threads};
 use crate::{Clamp, Indexed};
-pub(crate) use apply::Kernel;
-#[cfg(any(feature = "faer", feature = "ndarray"))]
-pub(crate) use apply::Slices;
-use apply::{rows_error, Stack};
+use apply::{Stack, PACKING};
 use block_elimination::BlockElimination;
 use cholesky::{Cholesky, Workspace};
 use inflight::{Interruption, Scope};
@@ -147,11 +145,23 @@ impl<T: Real> ApproxInverse<T> {
 
     /// What [`apply_with`](Self::apply_with) takes from its stack for any block of `columns` columns at `threads`, whichever its layout; a copied block takes one pack's scratch whatever its columns. It serves every block of fewer columns; one thread's serves every budget, solving fewer blocks at once to the same bits.
     pub fn scratch(&self, columns: usize, threads: Threads) -> StackReq {
-        if columns == 0 {
+        // An empty system solves nothing, as an apply returns before it takes a cell; inflight's
+        // bound would still ask `T`'s alignment of an empty stack.
+        if self.n() == 0 {
             return StackReq::EMPTY;
         }
         let room = Room::of(self, threads);
-        room.in_place(columns).or(room.staged(columns))
+        inflight::pack::scratch_bound::<T>(self.n(), columns, PACKING, |width| room.pack(width))
+    }
+
+    /// What solving one pack of `width` columns takes from its stack at `threads`: up to 8 columns,
+    /// solved in place, the part of [`scratch`](Self::scratch) a caller holding its own packs
+    /// needs; wider, copied in packs of 8, `scratch`'s.
+    pub fn pack_scratch(&self, width: usize, threads: Threads) -> StackReq {
+        if width > PACKING.max_width() {
+            return self.scratch(width, threads);
+        }
+        Room::of(self, threads).pack(width)
     }
 
     /// Applies the approximate inverse to every column of `block` at once, each bit for bit as it would be alone, a NaN's sign and payload aside, through scratch allocated for this call, what `block`'s layout takes at `threads`; [`ApplyError::Scratch`] if it cannot be. Its rows and errors are [`apply_with`](Self::apply_with)'s.
@@ -171,29 +181,6 @@ impl<T: Real> ApproxInverse<T> {
         stack: &mut MemStack,
     ) -> Result<(), ApplyError> {
         self.apply_on(block, threads, Stack::Holds(stack))
-    }
-
-    fn apply_on<M: MatrixMut<T> + ?Sized>(
-        &self,
-        block: &mut M,
-        threads: Threads,
-        stack: Stack<'_>,
-    ) -> Result<(), ApplyError> {
-        if block.columns() == 0 {
-            return Ok(());
-        }
-        if block.rows() != self.n() {
-            return Err(rows_error(block.rows(), self.n()));
-        }
-        // An empty system has nothing to solve, and a stack that holds nothing may not be aligned to carve from.
-        if self.n() == 0 {
-            return Ok(());
-        }
-        block.solve_by(Kernel {
-            inverse: self,
-            threads,
-            stack,
-        })
     }
 
     /// Solves `x`, of `n` rows, in place through `stack`, which holds every block's scratch for `V`.

@@ -94,7 +94,7 @@ use stage::Stage;
 pub use stage::{Build, BuildEvent};
 
 /// The scalar every stage computes in: `f32` or `f64`, each summed in `f64`, which holds it exactly.
-pub trait Real: Float + TotalOrder + Debug + Send + Sync + 'static + seal::Real {}
+pub trait Real: Float + TotalOrder + Default + Debug + Send + Sync + 'static + seal::Real {}
 
 impl Real for f32 {}
 impl Real for f64 {}

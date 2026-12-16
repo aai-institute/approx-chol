@@ -1,18 +1,16 @@
-//! faer's row-major sparse matrices as [`CsrRef`] views, its dense ones as blocks of right-hand sides, and an [`ApproxInverse`] as faer's operator, which reads the `Par` each of its methods takes as a [`Threads`] budget.
+//! faer's row-major sparse matrices as [`CsrRef`] views and an [`ApproxInverse`] as faer's operator, which reads the `Par` each of its methods takes as a [`Threads`] budget. Its dense matrices are blocks through inflight's `faer` feature.
 
 use std::num::NonZeroUsize;
 
 use faer::matrix_free::{BiLinOp, BiPrecond, LinOp, Precond};
-use faer::reborrow::{Reborrow, ReborrowMut};
 use faer::sparse::SparseRowMatRef;
 use faer::traits::ComplexField;
-use faer::{Col, ColMut, ContiguousFwd, Mat, MatMut, MatRef, Par};
+use faer::{MatMut, MatRef, Par};
 use num_traits::PrimInt;
 
 use super::square;
-use crate::factor::{Kernel, Slices};
 use crate::input::{CsrNames, CsrRef, InputError};
-use crate::{ApplyError, ApproxInverse, MatrixMut, MemStack, Real, StackReq, Threads};
+use crate::{ApplyError, ApproxInverse, MemStack, Real, StackReq, Threads};
 
 /// faer's names of a `SparseRowMatRef`'s arrays.
 const NAMES: CsrNames = CsrNames {
@@ -44,132 +42,6 @@ impl<'a, T: Real, I: faer::Index + PrimInt> TryFrom<SparseRowMatRef<'a, I, T>>
 /// faer's `Par::Seq` is `Count(1)`, `Par::Rayon(n)` is `Count(n)`.
 fn threads(par: Par) -> Threads {
     Threads::Count(NonZeroUsize::new(par.degree()).unwrap_or(NonZeroUsize::MIN))
-}
-
-fn read_column<T: Real>(block: MatRef<'_, T>, column: usize, into: &mut [T]) {
-    assert_eq!(into.len(), block.nrows(), "one entry per row");
-    (into.iter_mut().zip(block.col(column).iter())).for_each(|(to, &from)| *to = from);
-}
-
-/// faer's `MatMut`, and through it `Mat`, `Col` and `ColMut`, at any strides: columns of row stride 1 are solved as [`ColumnMajor`](crate::ColumnMajor)'s are, others through `read_column` and `write_column`; a typed faer view converts with `as_dyn_mut().as_dyn_stride_mut()`.
-impl<T: Real> MatrixMut<T> for MatMut<'_, T> {
-    fn rows(&self) -> usize {
-        self.nrows()
-    }
-
-    fn columns(&self) -> usize {
-        self.ncols()
-    }
-
-    fn read_column(&self, column: usize, into: &mut [T]) {
-        read_column(self.rb(), column, into);
-    }
-
-    fn write_column(&mut self, column: usize, from: &[T]) {
-        assert_eq!(from.len(), self.nrows(), "one entry per row");
-        (self.rb_mut().col_mut(column).iter_mut().zip(from)).for_each(|(to, &from)| *to = from);
-    }
-
-    /// The path [`MatrixMut`] states for a faer block, by its row stride.
-    fn solve_by(&mut self, kernel: Kernel<'_, T>) -> Result<(), ApplyError> {
-        match self.rb_mut().try_as_col_major_mut() {
-            Some(columns) => kernel.by_slices(&mut Contiguous(columns)),
-            None => kernel.by_columns(self),
-        }
-    }
-}
-
-/// A faer block of contiguous columns, each a slice.
-struct Contiguous<'a, T>(MatMut<'a, T, usize, usize, ContiguousFwd>);
-
-impl<T: Real> MatrixMut<T> for Contiguous<'_, T> {
-    fn rows(&self) -> usize {
-        self.0.nrows()
-    }
-
-    fn columns(&self) -> usize {
-        self.0.ncols()
-    }
-
-    fn read_column(&self, column: usize, into: &mut [T]) {
-        into.copy_from_slice(self.0.rb().col(column).as_slice());
-    }
-
-    fn write_column(&mut self, column: usize, from: &[T]) {
-        self.column_mut(column).copy_from_slice(from);
-    }
-}
-
-impl<T: Real> Slices<T> for Contiguous<'_, T> {
-    fn column_mut(&mut self, column: usize) -> &mut [T] {
-        self.0.rb_mut().col_mut(column).as_slice_mut()
-    }
-}
-
-impl<T: Real> MatrixMut<T> for Mat<T> {
-    fn rows(&self) -> usize {
-        self.nrows()
-    }
-
-    fn columns(&self) -> usize {
-        self.ncols()
-    }
-
-    fn read_column(&self, column: usize, into: &mut [T]) {
-        read_column(self.as_ref(), column, into);
-    }
-
-    fn write_column(&mut self, column: usize, from: &[T]) {
-        self.as_mut().write_column(column, from);
-    }
-
-    fn solve_by(&mut self, kernel: Kernel<'_, T>) -> Result<(), ApplyError> {
-        self.as_mut().solve_by(kernel)
-    }
-}
-
-impl<T: Real> MatrixMut<T> for ColMut<'_, T> {
-    fn rows(&self) -> usize {
-        self.nrows()
-    }
-
-    fn columns(&self) -> usize {
-        1
-    }
-
-    fn read_column(&self, column: usize, into: &mut [T]) {
-        read_column(self.rb().as_mat(), column, into);
-    }
-
-    fn write_column(&mut self, column: usize, from: &[T]) {
-        self.rb_mut().as_mat_mut().write_column(column, from);
-    }
-
-    fn solve_by(&mut self, kernel: Kernel<'_, T>) -> Result<(), ApplyError> {
-        self.rb_mut().as_mat_mut().solve_by(kernel)
-    }
-}
-
-impl<T: Real> MatrixMut<T> for Col<T> {
-    fn rows(&self) -> usize {
-        self.nrows()
-    }
-
-    fn columns(&self) -> usize {
-        1
-    }
-
-    fn read_column(&self, column: usize, into: &mut [T]) {
-        read_column(self.as_mat(), column, into);
-    }
-
-    fn write_column(&mut self, column: usize, from: &[T]) {
-        self.as_mat_mut().write_column(column, from);
-    }
-
-    fn solve_by(&mut self, kernel: Kernel<'_, T>) -> Result<(), ApplyError> {
-        self.as_mat_mut().solve_by(kernel)
-    }
 }
 
 /// faer's operators return nothing, so an error panics, as faer's own do.
