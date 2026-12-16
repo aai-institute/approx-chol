@@ -1,0 +1,27 @@
+[package]
+name = "harness-head"
+version = "0.0.0"
+edition = "2021"
+
+[[bin]]
+name = "harness"
+path = "src/main.rs"
+
+[dependencies]
+approx-chol = { path = "/tmp/p620/head/crates/approx-chol" }
+libc = "0.2"
+rayon = "1"
+
+[features]
+default = ["tally"]
+tally = []
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+[workspace]
+
+[patch.crates-io]
+inflight = { git = "https://github.com/aai-institute/inflight", branch = "prototype/620-tally" }
