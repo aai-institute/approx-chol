@@ -176,8 +176,9 @@ fn narrow<T: Real>(sum: f64) -> T {
 
 /// `scale · Σ|x|` in eight fixed lanes, a count of its own apart from [`SUM2_LANES`] and part of its bits, uncompensated: it vectorizes and sums alike at any thread count, for nonnegative sums nothing cancels in.
 fn lane_sum<T: Real>(x: &[T], scale: f64) -> f64 {
-    let mut lanes = [0.0f64; 8];
-    let (chunks, rest) = x.as_chunks::<8>();
+    const LANES: usize = 8;
+    let mut lanes = [0.0f64; LANES];
+    let (chunks, rest) = x.as_chunks::<LANES>();
     for chunk in chunks {
         (lanes.iter_mut().zip(chunk)).for_each(|(lane, &x)| *lane += scale * widen(x.abs()));
     }

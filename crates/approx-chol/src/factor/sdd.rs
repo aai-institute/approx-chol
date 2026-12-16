@@ -472,7 +472,7 @@ pub(super) fn lifted<T: Real, V: Batch<T>>(x: &[V], i: usize) -> V {
 /// Half the sheets' difference back into `x`, undoing [`lifted`].
 pub(super) fn descend<T: Real, V: Batch<T>>(rows: &[V], x: &mut [V]) {
     let two = T::one() + T::one();
-    (x.iter_mut().zip(rows.as_chunks::<2>().0)).for_each(|(x, [a, b])| *x = a.sub(*b).div(two));
+    (x.iter_mut().zip(rows.as_chunks::<2>().0)).for_each(|(x, &[a, b])| *x = a.sub(b).div(two));
 }
 
 #[cfg(test)]
