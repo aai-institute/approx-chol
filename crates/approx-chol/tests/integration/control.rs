@@ -424,6 +424,23 @@ fn a_dense_block_stops_inside_its_elimination() {
     stops_inside_its_block("factor", 3, |c| reduce().factor(dense, ONE, c));
 }
 
+#[test]
+fn a_sampled_complement_stops_inside_its_form() {
+    let graph = Bipartite::groups(48, &[(3200, 700, false)]);
+    let reduce = || {
+        let reduced = Complement::reduce_onto(
+            graph.view(),
+            Side::Left,
+            ScalingPolicy::default(),
+            ONE,
+            none(),
+        );
+        reduced.unwrap()
+    };
+    stops_inside_its_block("form", 2, |c| reduce().form(Config::default(), ONE, c));
+    stops_inside_its_block("factor", 2, |c| reduce().factor(Config::default(), ONE, c));
+}
+
 /// A path of `spine` vertices, each with `leaves` leaves, grounded at its first: its leaves pivot first, as local minima, then the spine in minimum-degree order.
 fn caterpillar(spine: usize, leaves: usize) -> Graph {
     let along = (1..spine).map(|v| Edge::negative(v - 1, v, 1.0));
@@ -440,12 +457,64 @@ fn both_pivot_loops_check_every_few_hundred_pivots() {
     let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
     let csr = CsrRef::new(graph.n, &ptrs, &cols, &vals).unwrap();
     let reduced = Sgdd::reduce(csr, ScalingPolicy::default(), ONE, none());
-    let counted = Counted::default();
-    let control = Control::new(&counted, &());
-    reduced
-        .unwrap()
-        .factor(Config::default(), ONE, control)
-        .unwrap();
+    let reduced = reduced.unwrap();
+    let checks = checks(|c| reduced.factor(Config::default(), ONE, c));
     // The stage's check and the block's own, every 256th of 3090 leaves (12), one after their merge, every 256th of the spine's 1029 pivots (4): one more than a single loop over all 4119 pivots would make (16 + 2).
-    assert_eq!(counted.checks(), 2 + 12 + 1 + 4);
+    assert_eq!(checks, 2 + 12 + 1 + 4);
+}
+
+/// The checks `build` asks under a control that never interrupts.
+fn checks<R>(build: impl FnOnce(Control<'_, Build>) -> Result<R, BuildError>) -> usize {
+    let counted = Counted::default();
+    build(Control::new(&counted, &())).unwrap();
+    counted.checks()
+}
+
+#[test]
+fn an_exact_form_checks_every_few_thousand_eliminated_rows() {
+    let reduced = exactly_formed();
+    let checks = checks(|c| reduced.form(Config::default(), ONE, c));
+    // The stage's, the block's, the first kept row's, then one per 4096 eliminated rows a kept row meets.
+    assert!((3 + 8 * 2..=3 + 8 * 3).contains(&checks), "{checks}");
+}
+
+/// 8 kept vertices, which form densely, so exactly; each meets about 10⁴ of the 2·10⁴ eliminated.
+fn exactly_formed() -> Complement {
+    let graph = Bipartite::groups(4, &[(20_000, 8, false)]);
+    let reduced = Complement::reduce_onto(
+        graph.view(),
+        Side::Right,
+        ScalingPolicy::default(),
+        ONE,
+        none(),
+    );
+    reduced.unwrap()
+}
+
+#[test]
+fn an_exact_form_stops_before_a_kept_row_and_inside_one() {
+    for before in [2, 3] {
+        stops_inside_its_block("form", before, |c| {
+            exactly_formed().form(Config::default(), ONE, c)
+        });
+        stops_inside_its_block("factor", before, |c| {
+            exactly_formed().factor(Config::default(), ONE, c)
+        });
+    }
+}
+
+#[test]
+fn a_sampled_merge_checks_before_each_bucket() {
+    let graph = Bipartite::groups(4, &[(3200, 20, false)]);
+    let reduced = Complement::reduce_onto(
+        graph.view(),
+        Side::Left,
+        ScalingPolicy::default(),
+        ONE,
+        none(),
+    );
+    let reduced = reduced.unwrap();
+    let checks = checks(|c| reduced.form(Config::default(), ONE, c));
+    // The stage's, the block's, a sampling task's, and 9 to 16 buckets of 3200 kept rows.
+    assert!((3 + 9..=3 + 16).contains(&checks), "{checks}");
 }

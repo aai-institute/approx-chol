@@ -2,7 +2,9 @@
 
 use num_traits::PrimInt;
 
-use super::{ApproxInverse, Block, Blocks, Config, Summand};
+use super::schur::BipartiteBlock;
+use super::sdd::Sdd;
+use super::{ApproxInverse, Block, Blocks, Config, Streams, Summand};
 use crate::input::{BipartiteFactorWidth2, Input, Side};
 use crate::sgdd::{Packed, Reduced, ReducedComplement};
 use crate::stage::{unheard, unheard_stage};
@@ -57,4 +59,16 @@ pub(crate) fn factored_onto<T: Real, J: PrimInt + Sync>(
     })
     .expect("reduces");
     built(complement.pack(), config, threads)
+}
+
+/// `block`'s complement, formed on one thread.
+pub(super) fn complemented<T: Real, I: Index>(
+    block: BipartiteBlock<T, I>,
+    config: &Config,
+    streams: Streams,
+) -> Sdd<T, I> {
+    unheard_stage(Threads::ONE, 0, |stage| {
+        block.complement(config, streams, stage)
+    })
+    .expect("a default control never interrupts")
 }

@@ -7,8 +7,29 @@ use super::sdd::{cover_vertex, crosses, Layout, Route, Sdd, SddRows};
 use super::sign::{Signed, Unsigned};
 use super::{Streams, MULTIPLY_ADD_GRAIN_BITS};
 use crate::sgdd::{Balance, Grounding};
-use crate::storage::Rows;
-use crate::{narrow, widen, Index, Real, Threads};
+use crate::storage::{ColumnSums, Rows};
+use crate::{narrow, widen, Index, Real, Stage};
+use inflight::Interruption;
+use std::sync::OnceLock;
+
+/// Whether `stage` stops here, the reason kept in `halted`. Outlined: inlined, the check slowed an exact formation's rows 1.5%.
+#[cold]
+#[inline(never)]
+fn stops(stage: Stage<'_>, halted: &OnceLock<Interruption>) -> bool {
+    match stage.check() {
+        Ok(()) => false,
+        Err(reason) => {
+            let _ = halted.set(reason);
+            true
+        }
+    }
+}
+
+/// Kept rows of an exact formation between two safe points: each costs a pass over the eliminated rows it meets.
+const KEPT_ROWS_PER_CHECK: usize = 1 << 10;
+
+/// Eliminated rows a kept row of an exact formation meets between two safe points, for few kept rows over many eliminated.
+const ELIMINATED_PER_CHECK: usize = 1 << 12;
 
 /// How one block's Schur complement is formed, resolved from [`Config`] and its kept side's size.
 enum Formation {
@@ -28,6 +49,9 @@ fn formation(config: &Config, n: usize) -> Formation {
     }
 }
 
+/// A bipartite block's elimination of its eliminated side, and `S` on its kept side.
+pub(super) type Eliminated<T, I> = (BlockElimination<T, I>, Sdd<T, I>);
+
 /// The bipartite block `M = [D_e C; Cᵀ D_k]`: `C` by eliminated row, and every row's surplus, eliminated rows first.
 pub(super) struct BipartiteBlock<T, I> {
     cross: Rows<T, I>,
@@ -44,47 +68,47 @@ impl<T: Real, I: Index> BipartiteBlock<T, I> {
         }
     }
 
-    /// `L` and `S` over one pivot vector; σ dies before either is returned.
+    /// `L` and `S` over one pivot vector; σ dies before either is returned. `stage` may stop a sampled formation before each of its tasks and merge buckets, an exact one inside its rows.
     pub(super) fn eliminate(
         self,
         config: &Config,
         streams: Streams,
-        threads: Threads,
-    ) -> (BlockElimination<T, I>, Sdd<T, I>) {
+        stage: Stage<'_>,
+    ) -> Result<Eliminated<T, I>, Interruption> {
         let inv_pivot = self.inverse_pivots();
         let kept = self.kept_ground(&inv_pivot);
         let route = self.route(config, kept.as_deref(), &inv_pivot);
         let rows = match formation(config, self.cross.n_cols()) {
-            Formation::Exact => self.exact(&inv_pivot, route, threads, kept),
+            Formation::Exact => self.exact(&inv_pivot, route, stage, kept)?,
             Formation::Sampled(copies) => {
-                (self.sample(copies, route, streams, threads)).merge(kept, threads)
+                (self.sample(copies, route, streams, stage)?).merge(kept, stage)?
             }
         };
         let s = rows.close();
-        (BlockElimination::new(self.cross, inv_pivot), s)
+        Ok((BlockElimination::new(self.cross, inv_pivot), s))
     }
 
-    /// `S` alone, a complement's summand: `C` is freed before the sampled merge.
+    /// `S` alone, a complement's summand: `C` is freed before the sampled merge. `stage` may stop a sampled formation before each of its tasks and merge buckets, an exact one inside its rows.
     pub(super) fn complement(
         self,
         config: &Config,
         streams: Streams,
-        threads: Threads,
-    ) -> Sdd<T, I> {
+        stage: Stage<'_>,
+    ) -> Result<Sdd<T, I>, Interruption> {
         let inv_pivot = self.inverse_pivots();
         let kept = self.kept_ground(&inv_pivot);
         let route = self.route(config, kept.as_deref(), &inv_pivot);
         let rows = match formation(config, self.cross.n_cols()) {
-            Formation::Exact => self.exact(&inv_pivot, route, threads, kept),
+            Formation::Exact => self.exact(&inv_pivot, route, stage, kept)?,
             Formation::Sampled(copies) => {
                 drop(inv_pivot);
-                let fill = self.sample(copies, route, streams, threads);
+                let fill = self.sample(copies, route, streams, stage)?;
                 // The merge never reads `C`.
                 drop(self.cross);
-                fill.merge(kept, threads)
+                fill.merge(kept, stage)?
             }
         };
-        rows.close()
+        Ok(rows.close())
     }
 
     /// The matrix that stands for `S`, by its kept side, its `ground` and its off-diagonal as formed exactly: a cover twists or grounds before any clique tree is drawn.
@@ -147,47 +171,58 @@ impl<T: Real, I: Index> BipartiteBlock<T, I> {
         &self,
         inv_pivot: &[T],
         route: Route,
-        threads: Threads,
+        stage: Stage<'_>,
         ground: Option<Vec<T>>,
-    ) -> SddRows<T, I> {
+    ) -> Result<SddRows<T, I>, Interruption> {
         match route.layout() {
-            Layout::Like => self.exact_rows(inv_pivot, route, threads, ground, |j, _, _| j),
+            Layout::Like => self.exact_rows(inv_pivot, route, stage, ground, |j, _, _| j),
             Layout::Cover | Layout::Signed => {
-                self.exact_rows(inv_pivot, route, threads, ground, |j, c_ek, c_ej| {
+                self.exact_rows(inv_pivot, route, stage, ground, |j, c_ek, c_ej| {
                     cover_vertex(j, usize::from(crosses(c_ek) != crosses(c_ej)))
                 })
             }
         }
     }
 
-    /// `|c_ke||c_je|/d_e` to `j`'s `vertex`, each row summing only `j > k` (a cover's `k⁻` mirrors `k⁺`).
+    /// `|c_ke||c_je|/d_e` to `j`'s `vertex`, each row summing only `j > k` (a cover's `k⁻` mirrors `k⁺`). `stage` may stop it every [`KEPT_ROWS_PER_CHECK`] kept rows and every [`ELIMINATED_PER_CHECK`] eliminated rows inside one, the rows after it then left partial or empty, as only the interruption is returned.
     fn exact_rows(
         &self,
         inv_pivot: &[T],
         route: Route,
-        threads: Threads,
+        stage: Stage<'_>,
         ground: Option<Vec<T>>,
         vertex: impl Fn(usize, T, T) -> usize + Sync,
-    ) -> SddRows<T, I> {
+    ) -> Result<SddRows<T, I>, Interruption> {
+        let threads = stage.threads();
         let c = &self.cross;
         let ct = c.transpose();
         // Each task carries one grain of the complement's `nnz·(nnz/n_e)/2` multiply-adds.
         let work = c.nnz() as u64 * (c.nnz() / c.n_rows().max(1)) as u64 / 2;
-        SddRows::split(
+        let halted = OnceLock::new();
+        let rows = SddRows::split(
             route,
             c.n_cols(),
             crate::grain(c.n_cols(), work, MULTIPLY_ADD_GRAIN_BITS),
             threads,
             ground,
             |mut sums, k| {
-                for (e, &c_ek) in ct.row(k) {
-                    for (j, &c_ej) in c.row(e).skip_while(|&(j, _)| j <= k) {
-                        let w = share(c_ek.abs(), c_ej.abs(), inv_pivot[e]);
-                        sums.add(vertex(j, c_ek, c_ej), w);
+                if halted.get().is_some() || (k % KEPT_ROWS_PER_CHECK == 0 && stops(stage, &halted))
+                {
+                    return;
+                }
+                for first in (0..ct.row_len(k)).step_by(ELIMINATED_PER_CHECK) {
+                    if first > 0 && stops(stage, &halted) {
+                        return;
                     }
+                    let part = ct.row_part(k, first, ELIMINATED_PER_CHECK);
+                    add_shares(c, inv_pivot, k, part, &mut sums, &vertex);
                 }
             },
-        )
+        );
+        match halted.into_inner() {
+            Some(reason) => Err(reason),
+            None => Ok(rows),
+        }
     }
 
     /// Clique trees need no pivots, so sampling reads only `C`, σ and the streams.
@@ -196,8 +231,8 @@ impl<T: Real, I: Index> BipartiteBlock<T, I> {
         copies: Option<Multi>,
         route: Route,
         streams: Streams,
-        threads: Threads,
-    ) -> Fill<T, I> {
+        stage: Stage<'_>,
+    ) -> Result<Fill<T, I>, Interruption> {
         let layout = route.layout();
         let ground = match route {
             Route::TwistedCover => None,
@@ -210,14 +245,14 @@ impl<T: Real, I: Index> BipartiteBlock<T, I> {
             ground,
         };
         let pieces = match copies {
-            None => stars.sample_with(Single, threads),
-            Some(copies) => stars.sample_with(copies, threads),
+            None => stars.sample_with(Single, stage)?,
+            Some(copies) => stars.sample_with(copies, stage)?,
         };
-        Fill {
+        Ok(Fill {
             route,
             kept: self.cross.n_cols(),
             pieces,
-        }
+        })
     }
 }
 
@@ -291,8 +326,13 @@ impl<T: Real, I: Index> Stars<'_, T, I> {
         }
     }
 
-    /// Each star's clique tree, chunked in star order so merged duplicates sum alike at any thread count.
-    fn sample_with<C: Copies>(&self, copies: C, threads: Threads) -> Vec<Buckets<T, I>> {
+    /// Each star's clique tree, chunked in star order so merged duplicates sum alike at any thread count; `stage` may stop it before each chunk.
+    fn sample_with<C: Copies>(
+        &self,
+        copies: C,
+        stage: Stage<'_>,
+    ) -> Result<Vec<Buckets<T, I>>, Interruption> {
+        let threads = stage.threads();
         let c = &self.block.cross;
         let n = self.layout.rows(c.n_cols());
         let shift = bucket_shift(n);
@@ -311,7 +351,11 @@ impl<T: Real, I: Index> Stars<'_, T, I> {
             buckets
         };
         let tasks = stars.div_ceil(per_task);
-        threads.schedule(1).map(0..tasks, |k, _, _| piece(k))
+        let pieces = threads.schedule(1).map(0..tasks, |k, _, _| {
+            stage.check()?;
+            Ok(piece(k))
+        });
+        pieces.into_iter().collect()
     }
 }
 
@@ -338,7 +382,12 @@ const MERGE_RUNS_PER_TASK: usize = 4;
 
 impl<T: Real, I: Index> Fill<T, I> {
     /// Bucket by bucket: the sampling tasks' fill counting-sorted unflattened, a run of their pieces a task, each row's fill in piece order; then each row merges its duplicates and stores `−w`, a run of rows a task, so the bits match one thread's at any count. Each row's ground is its vertex's `ground`.
-    fn merge(self, ground: Option<Vec<T>>, threads: Threads) -> SddRows<T, I> {
+    fn merge(
+        self,
+        ground: Option<Vec<T>>,
+        stage: Stage<'_>,
+    ) -> Result<SddRows<T, I>, Interruption> {
+        let threads = stage.threads();
         let Self {
             route,
             kept,
@@ -352,6 +401,7 @@ impl<T: Real, I: Index> Fill<T, I> {
         let mut sorted = vec![(I::zero(), T::zero()); most];
         let mut rows = SddRows::new(route, kept, ground);
         for b in 0..count {
+            stage.check()?;
             let first = b * stride;
             let len = (n - first).min(stride);
             let places = threads.places(&pieces[..], 1, len, |_, fills, counts| {
@@ -379,7 +429,25 @@ impl<T: Real, I: Index> Fill<T, I> {
                 }
             });
         }
-        rows
+        Ok(rows)
+    }
+}
+
+/// Each share `|c_ke||c_je|/d_e` of kept row `k`'s eliminated rows `part`, to `j`'s `vertex`. Outlined, so it compiles the same under every caller: inlined, the same rows ran 1.6% to 12.6% slower as the stages around them changed.
+#[inline(never)]
+fn add_shares<'c, T: Real + 'c, I: Index>(
+    c: &Rows<T, I>,
+    inv_pivot: &[T],
+    k: usize,
+    part: impl Iterator<Item = (usize, &'c T)>,
+    sums: &mut ColumnSums<'_, T, I>,
+    vertex: &impl Fn(usize, T, T) -> usize,
+) {
+    for (e, &c_ek) in part {
+        for (j, &c_ej) in c.row(e).skip_while(|&(j, _)| j <= k) {
+            let w = share(c_ek.abs(), c_ej.abs(), inv_pivot[e]);
+            sums.add(vertex(j, c_ek, c_ej), w);
+        }
     }
 }
 
@@ -393,6 +461,7 @@ mod tests {
 
     use super::*;
     use crate::factor::config::{CoverSurplus, FrustratedRoute, Sampling};
+    use crate::factor::testing::complemented;
 
     /// Kept `0` and `1` joined through eliminated `e₀` by `c = (−a₀, −b₀)` and `e₁` by `(a₁, −b₁)`, kept surplus `s`: two degree-two stars of opposite sign onto one pair.
     fn opposed([a0, b0, a1, b1]: [f64; 4], s: [f64; 2]) -> (Rows<f64, u32>, Grounding<f64>) {
@@ -435,7 +504,7 @@ mod tests {
                 };
                 let (cross, grounding) = opposed(weights, s);
                 let block = BipartiteBlock::of(cross, Balance::Frustrated, grounding);
-                let m = block.complement(&config, Streams::of(0, &config), Threads::ONE);
+                let m = complemented(block, &config, Streams::of(0, &config));
                 let signed = m.layout() == Layout::Signed;
                 assert!(signed, "a frustrated complement is signed under Signed");
                 let mut got = [0.0; 3];
@@ -505,7 +574,7 @@ mod tests {
             let grounds = |complement| {
                 let config = config(complement);
                 let block = grounded_stars::<T>(balanced);
-                ground_bits(block.complement(&config, Streams::of(0, &config), Threads::ONE))
+                ground_bits(complemented(block, &config, Streams::of(0, &config)))
             };
             let exact = grounds(SchurMode::Exact);
             assert_eq!(exact.len(), if balanced { 3 } else { 6 }, "{exact:?}");
@@ -546,7 +615,7 @@ mod tests {
             let ground = stars.grounding.surplus().expect("a ground");
             let grounding = Grounding::of(ground.iter().map(|s| s * scale).collect());
             let block = BipartiteBlock::of(stars.cross, stars.balance, grounding);
-            let m = block.complement(&config, Streams::of(0, &config), Threads::ONE);
+            let m = complemented(block, &config, Streams::of(0, &config));
             assert_eq!(m.layout(), Layout::Cover, "a cover is an SDDM");
             let mut edges = Vec::new();
             m.grounded_edges(|i, j, w: f64| edges.push((i, j, w.to_bits())));

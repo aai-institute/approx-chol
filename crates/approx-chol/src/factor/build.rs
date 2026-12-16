@@ -221,10 +221,10 @@ impl<T: Real> Complement<T> {
             let n = on!(&self.0, packed => packed.order.n());
             let blocks = Stage::counting(scope, threads, n, |stage| match self.0 {
                 Indexed::U32(packed) => packed
-                    .map(stage, |b, t| b.form(&config, t))
+                    .map(stage, |b, s| b.form(&config, s))
                     .map(Indexed::U32),
                 Indexed::U64(packed) => packed
-                    .map(stage, |b, t| b.form(&config, t))
+                    .map(stage, |b, s| b.form(&config, s))
                     .map(Indexed::U64),
             })?;
             Ok(FormedComplement { blocks, config })

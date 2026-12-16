@@ -82,6 +82,18 @@ impl<T: Real, I: Index> Rows<T, I> {
         (self.indices[span.clone()].iter().map(|&j| j.index())).zip(&self.values[span])
     }
 
+    /// Row `i`'s entries from its `first` on, at most `len`.
+    pub(crate) fn row_part(
+        &self,
+        i: usize,
+        first: usize,
+        len: usize,
+    ) -> impl Iterator<Item = (usize, &T)> {
+        let end = self.ptrs[i + 1];
+        let span = (self.ptrs[i] + first).min(end)..(self.ptrs[i] + first + len).min(end);
+        (self.indices[span.clone()].iter().map(|&j| j.index())).zip(&self.values[span])
+    }
+
     fn row_values(&self, i: usize) -> &[T] {
         &self.values[self.ptrs[i]..self.ptrs[i + 1]]
     }

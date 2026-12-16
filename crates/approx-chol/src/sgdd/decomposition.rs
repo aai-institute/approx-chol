@@ -380,7 +380,7 @@ impl<B: Send, T> Packed<B, T> {
     pub(crate) fn map<C: Send>(
         self,
         stage: Stage<'_>,
-        f: impl Fn(B, Threads) -> C + Sync,
+        f: impl Fn(B, Stage<'_>) -> Result<C, Interruption> + Sync,
     ) -> Result<Packed<C, T>, Interruption> {
         let threads = stage.threads();
         let Self {
@@ -389,7 +389,7 @@ impl<B: Send, T> Packed<B, T> {
             pivots,
         } = self;
         let coupled = (threads.schedule(1)).map(coupled, |k, block, nested| {
-            stage.block(order.slots(k).len(), || Ok(f(block, nested)))
+            stage.block(order.slots(k).len(), || f(block, stage.on(nested)))
         });
         let coupled = coupled.into_iter().collect::<Result<_, _>>()?;
         Ok(Packed {
