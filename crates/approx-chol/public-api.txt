@@ -1,6 +1,10 @@
 pub mod approx_chol
+pub use approx_chol::ColumnMajor
+pub use approx_chol::Columns
 pub use approx_chol::Control
 pub use approx_chol::Interruption
+pub use approx_chol::LayoutError
+pub use approx_chol::MatrixMut
 pub use approx_chol::MemBuffer
 pub use approx_chol::MemStack
 pub use approx_chol::StackReq
@@ -289,26 +293,6 @@ impl serde_core::ser::Serialize for approx_chol::FrustratedRoute
 pub fn approx_chol::FrustratedRoute::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for approx_chol::FrustratedRoute
 pub fn approx_chol::FrustratedRoute::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-#[non_exhaustive] pub enum approx_chol::LayoutError
-pub approx_chol::LayoutError::Column
-pub approx_chol::LayoutError::Column::column: usize
-pub approx_chol::LayoutError::Column::expected: usize
-pub approx_chol::LayoutError::Column::found: usize
-pub approx_chol::LayoutError::Length
-pub approx_chol::LayoutError::Length::found: usize
-pub approx_chol::LayoutError::Length::rows: usize
-impl core::clone::Clone for approx_chol::LayoutError
-pub fn approx_chol::LayoutError::clone(&self) -> Self
-impl core::cmp::Eq for approx_chol::LayoutError
-impl core::cmp::PartialEq for approx_chol::LayoutError
-pub fn approx_chol::LayoutError::eq(&self, &Self) -> bool
-impl core::error::Error for approx_chol::LayoutError
-impl core::fmt::Debug for approx_chol::LayoutError
-pub fn approx_chol::LayoutError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for approx_chol::LayoutError
-pub fn approx_chol::LayoutError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for approx_chol::LayoutError
-impl core::marker::StructuralPartialEq for approx_chol::LayoutError
 #[non_exhaustive] pub enum approx_chol::Sampling
 pub approx_chol::Sampling::CliqueTree
 pub approx_chol::Sampling::CliqueTree::copies: core::num::nonzero::NonZeroU32
@@ -398,12 +382,13 @@ impl<'de> serde_core::de::Deserialize<'de> for approx_chol::SchurMode
 pub fn approx_chol::SchurMode::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct approx_chol::ApproxInverse<T>
 impl<T: approx_chol::Real> approx_chol::ApproxInverse<T>
-pub fn approx_chol::ApproxInverse<T>::apply<M: approx_chol::MatrixMut<T> + ?core::marker::Sized>(&self, &mut M, inflight::parallel::budget::Threads) -> core::result::Result<(), approx_chol::ApplyError>
-pub fn approx_chol::ApproxInverse<T>::apply_with<M: approx_chol::MatrixMut<T> + ?core::marker::Sized>(&self, &mut M, inflight::parallel::budget::Threads, &mut dyn_stack::MemStack) -> core::result::Result<(), approx_chol::ApplyError>
+pub fn approx_chol::ApproxInverse<T>::apply<M: inflight::pack::MatrixMut<T> + ?core::marker::Sized>(&self, &mut M, inflight::parallel::budget::Threads) -> core::result::Result<(), approx_chol::ApplyError>
+pub fn approx_chol::ApproxInverse<T>::apply_with<M: inflight::pack::MatrixMut<T> + ?core::marker::Sized>(&self, &mut M, inflight::parallel::budget::Threads, &mut dyn_stack::MemStack) -> core::result::Result<(), approx_chol::ApplyError>
 pub fn approx_chol::ApproxInverse<T>::components(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = approx_chol::Component<'_, T>>
 pub fn approx_chol::ApproxInverse<T>::n(&self) -> usize
 pub fn approx_chol::ApproxInverse<T>::n_steps(&self) -> usize
 pub fn approx_chol::ApproxInverse<T>::nnz(&self) -> usize
+pub fn approx_chol::ApproxInverse<T>::pack_scratch(&self, usize, inflight::parallel::budget::Threads) -> dyn_stack::stack_req::StackReq
 pub fn approx_chol::ApproxInverse<T>::scratch(&self, usize, inflight::parallel::budget::Threads) -> dyn_stack::stack_req::StackReq
 impl<'de, T: approx_chol::Real + serde_core::de::Deserialize<'de>> serde_core::de::Deserialize<'de> for approx_chol::ApproxInverse<T>
 pub fn approx_chol::ApproxInverse<T>::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
@@ -445,26 +430,6 @@ impl serde_core::ser::Serialize for approx_chol::Clamp
 pub fn approx_chol::Clamp::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for approx_chol::Clamp
 pub fn approx_chol::Clamp::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-pub struct approx_chol::ColumnMajor<'a, T>
-impl<'a, T> approx_chol::ColumnMajor<'a, T>
-pub fn approx_chol::ColumnMajor<'a, T>::new(&'a mut [T], usize) -> core::result::Result<Self, approx_chol::LayoutError>
-impl<'a, T: core::fmt::Debug> core::fmt::Debug for approx_chol::ColumnMajor<'a, T>
-pub fn approx_chol::ColumnMajor<'a, T>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<T: approx_chol::Real> approx_chol::MatrixMut<T> for approx_chol::ColumnMajor<'_, T>
-pub fn approx_chol::ColumnMajor<'_, T>::columns(&self) -> usize
-pub fn approx_chol::ColumnMajor<'_, T>::read_column(&self, usize, &mut [T])
-pub fn approx_chol::ColumnMajor<'_, T>::rows(&self) -> usize
-pub fn approx_chol::ColumnMajor<'_, T>::write_column(&mut self, usize, &[T])
-pub struct approx_chol::Columns<'s, C>
-impl<'s, C> approx_chol::Columns<'s, C>
-pub fn approx_chol::Columns<'s, C>::new<T>(&'s mut [C]) -> core::result::Result<Self, approx_chol::LayoutError> where C: core::convert::AsRef<[T]>
-impl<'s, C: core::fmt::Debug> core::fmt::Debug for approx_chol::Columns<'s, C>
-pub fn approx_chol::Columns<'s, C>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<T: approx_chol::Real, C: core::convert::AsRef<[T]> + core::convert::AsMut<[T]>> approx_chol::MatrixMut<T> for approx_chol::Columns<'_, C>
-pub fn approx_chol::Columns<'_, C>::columns(&self) -> usize
-pub fn approx_chol::Columns<'_, C>::read_column(&self, usize, &mut [T])
-pub fn approx_chol::Columns<'_, C>::rows(&self) -> usize
-pub fn approx_chol::Columns<'_, C>::write_column(&mut self, usize, &[T])
 pub struct approx_chol::Complement<T>(_)
 impl<T: approx_chol::Real> approx_chol::Complement<T>
 pub fn approx_chol::Complement<T>::components(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = approx_chol::ReducedComponent<'_>>
@@ -587,72 +552,7 @@ impl<T: core::clone::Clone> core::clone::Clone for approx_chol::Sgdd<T>
 pub fn approx_chol::Sgdd<T>::clone(&self) -> Self
 impl<T: core::fmt::Debug> core::fmt::Debug for approx_chol::Sgdd<T>
 pub fn approx_chol::Sgdd<T>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub trait approx_chol::MatrixMut<T: approx_chol::Real>
-pub fn approx_chol::MatrixMut::columns(&self) -> usize
-pub fn approx_chol::MatrixMut::read_column(&self, usize, &mut [T])
-pub fn approx_chol::MatrixMut::rows(&self) -> usize
-pub fn approx_chol::MatrixMut::write_column(&mut self, usize, &[T])
-impl<T, R, C, S> approx_chol::MatrixMut<T> for nalgebra::base::matrix::Matrix<T, R, C, S> where T: approx_chol::Real, R: nalgebra::base::dimension::Dim, C: nalgebra::base::dimension::Dim, S: nalgebra::base::storage::RawStorageMut<T, R, C>
-pub fn nalgebra::base::matrix::Matrix<T, R, C, S>::columns(&self) -> usize
-pub fn nalgebra::base::matrix::Matrix<T, R, C, S>::read_column(&self, usize, &mut [T])
-pub fn nalgebra::base::matrix::Matrix<T, R, C, S>::rows(&self) -> usize
-pub fn nalgebra::base::matrix::Matrix<T, R, C, S>::write_column(&mut self, usize, &[T])
-impl<T: approx_chol::Real, C: core::convert::AsRef<[T]> + core::convert::AsMut<[T]>> approx_chol::MatrixMut<T> for approx_chol::Columns<'_, C>
-pub fn approx_chol::Columns<'_, C>::columns(&self) -> usize
-pub fn approx_chol::Columns<'_, C>::read_column(&self, usize, &mut [T])
-pub fn approx_chol::Columns<'_, C>::rows(&self) -> usize
-pub fn approx_chol::Columns<'_, C>::write_column(&mut self, usize, &[T])
-impl<T: approx_chol::Real, E> approx_chol::MatrixMut<T> for alloc::vec::Vec<E> where [E]: approx_chol::MatrixMut<T>
-pub fn alloc::vec::Vec<E>::columns(&self) -> usize
-pub fn alloc::vec::Vec<E>::read_column(&self, usize, &mut [T])
-pub fn alloc::vec::Vec<E>::rows(&self) -> usize
-pub fn alloc::vec::Vec<E>::write_column(&mut self, usize, &[T])
-impl<T: approx_chol::Real, const K: usize> approx_chol::MatrixMut<T> for [[T; K]]
-pub fn [[T; K]]::columns(&self) -> usize
-pub fn [[T; K]]::read_column(&self, usize, &mut [T])
-pub fn [[T; K]]::rows(&self) -> usize
-pub fn [[T; K]]::write_column(&mut self, usize, &[T])
-impl<T: approx_chol::Real> approx_chol::MatrixMut<T> for [T]
-pub fn [T]::columns(&self) -> usize
-pub fn [T]::read_column(&self, usize, &mut [T])
-pub fn [T]::rows(&self) -> usize
-pub fn [T]::write_column(&mut self, usize, &[T])
-impl<T: approx_chol::Real> approx_chol::MatrixMut<T> for approx_chol::ColumnMajor<'_, T>
-pub fn approx_chol::ColumnMajor<'_, T>::columns(&self) -> usize
-pub fn approx_chol::ColumnMajor<'_, T>::read_column(&self, usize, &mut [T])
-pub fn approx_chol::ColumnMajor<'_, T>::rows(&self) -> usize
-pub fn approx_chol::ColumnMajor<'_, T>::write_column(&mut self, usize, &[T])
-impl<T: approx_chol::Real> approx_chol::MatrixMut<T> for faer::col::Col<T>
-pub fn faer::col::Col<T>::columns(&self) -> usize
-pub fn faer::col::Col<T>::read_column(&self, usize, &mut [T])
-pub fn faer::col::Col<T>::rows(&self) -> usize
-pub fn faer::col::Col<T>::write_column(&mut self, usize, &[T])
-impl<T: approx_chol::Real> approx_chol::MatrixMut<T> for faer::col::ColMut<'_, T>
-pub fn faer::col::ColMut<'_, T>::columns(&self) -> usize
-pub fn faer::col::ColMut<'_, T>::read_column(&self, usize, &mut [T])
-pub fn faer::col::ColMut<'_, T>::rows(&self) -> usize
-pub fn faer::col::ColMut<'_, T>::write_column(&mut self, usize, &[T])
-impl<T: approx_chol::Real> approx_chol::MatrixMut<T> for faer::mat::Mat<T>
-pub fn faer::mat::Mat<T>::columns(&self) -> usize
-pub fn faer::mat::Mat<T>::read_column(&self, usize, &mut [T])
-pub fn faer::mat::Mat<T>::rows(&self) -> usize
-pub fn faer::mat::Mat<T>::write_column(&mut self, usize, &[T])
-impl<T: approx_chol::Real> approx_chol::MatrixMut<T> for faer::mat::MatMut<'_, T>
-pub fn faer::mat::MatMut<'_, T>::columns(&self) -> usize
-pub fn faer::mat::MatMut<'_, T>::read_column(&self, usize, &mut [T])
-pub fn faer::mat::MatMut<'_, T>::rows(&self) -> usize
-pub fn faer::mat::MatMut<'_, T>::write_column(&mut self, usize, &[T])
-impl<T: approx_chol::Real> approx_chol::MatrixMut<T> for ndarray::aliases::ArrayRef1<T>
-pub fn ndarray::aliases::ArrayRef1<T>::columns(&self) -> usize
-pub fn ndarray::aliases::ArrayRef1<T>::read_column(&self, usize, &mut [T])
-pub fn ndarray::aliases::ArrayRef1<T>::rows(&self) -> usize
-pub fn ndarray::aliases::ArrayRef1<T>::write_column(&mut self, usize, &[T])
-impl<T: approx_chol::Real> approx_chol::MatrixMut<T> for ndarray::aliases::ArrayRef2<T>
-pub fn ndarray::aliases::ArrayRef2<T>::columns(&self) -> usize
-pub fn ndarray::aliases::ArrayRef2<T>::read_column(&self, usize, &mut [T])
-pub fn ndarray::aliases::ArrayRef2<T>::rows(&self) -> usize
-pub fn ndarray::aliases::ArrayRef2<T>::write_column(&mut self, usize, &[T])
-pub trait approx_chol::Real: num_traits::float::Float + num_traits::float::TotalOrder + core::fmt::Debug + core::marker::Send + core::marker::Sync + 'static + approx_chol::seal::Real
+pub trait approx_chol::Real: num_traits::float::Float + num_traits::float::TotalOrder + core::default::Default + core::fmt::Debug + core::marker::Send + core::marker::Sync + 'static + approx_chol::seal::Real
 impl approx_chol::Real for f32
 impl approx_chol::Real for f64
 pub fn approx_chol::factorize<'a, T, I, M>(M) -> core::result::Result<approx_chol::ApproxInverse<T>, approx_chol::BuildError> where T: approx_chol::Real, I: num_traits::int::PrimInt + core::marker::Sync + 'a, M: core::convert::Into<approx_chol::input::Input<'a, T, I>>

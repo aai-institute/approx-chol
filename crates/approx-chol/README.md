@@ -41,7 +41,7 @@ factor.apply(&mut x, Threads::All)?;
 assert!(x.iter().all(|v| f64::is_finite(*v)));
 ```
 
-`apply` solves a block of right-hand sides at once: a `Vec<[f64; K]>` holds `K` interleaved columns, solved in place, each bit for bit as it solves alone, a NaN's sign and payload aside; `apply_with` takes the caller's `MemStack` sized by `scratch(columns, threads)` and allocates nothing at `Threads::Count(1)`; a budget above one runs on rayon's pool, which builds itself on first use.
+`apply` solves a block of right-hand sides at once: a `Vec<[f64; K]>` holds `K` interleaved columns, solved in place up to 8 and copied in packs of 8 beyond, each bit for bit as it solves alone, a NaN's sign and payload aside; `apply_with` takes the caller's `MemStack` sized by `scratch(columns, threads)` and allocates nothing at `Threads::Count(1)`; a budget above one runs on rayon's pool, which builds itself on first use.
 
 A `Laplacian` or `Sddm`, a `FactorWidth2` or a `BipartiteFactorWidth2` also factors from its edges or columns through `approx_chol::input`; see [`examples/basic_solve.rs`](examples/basic_solve.rs). A signed or signless graph factors as a `CsrRef` whose diagonal is `Σ|w|` over each vertex's edges; repeated entries in a row sum.
 
@@ -52,7 +52,7 @@ A `Laplacian` or `Sddm`, a `FactorWidth2` or a `BipartiteFactorWidth2` also fact
 | `sprs`  | Zero-copy `CsrRef` conversion from a `sprs` CSR view via `TryFrom`, a CSC view an `InputError::StoredByColumns` (convert with `to_csr()`); enables `ndarray`. |
 | `faer`  | Zero-copy `CsrRef` conversion from a `faer` `SparseRowMatRef` via `TryFrom`; a `SparseColMatRef` converts with `to_row_major()` first. |
 | `nalgebra` | Zero-copy `CsrRef` conversion from a `nalgebra-sparse` 0.12 `CsrMatrix` via `TryFrom`, a `CscMatrix` through `CsrMatrix::from(&csc)` first; every `nalgebra` 0.35 matrix, owned or a view, is a `MatrixMut` block for `apply`, a contiguous one copied less through `ColumnMajor::new(m.as_mut_slice(), m.nrows())`. Needs Rust 1.89, nalgebra's MSRV, above the crate's 1.88. |
-| `ndarray` | `ndarray` 0.17's `ArrayRef2` and `ArrayRef1` are `MatrixMut` blocks for `apply`: an `Array2`, an `Array1` or a view of either, passed as `&mut *a`; an `ArrayD` converts with `into_dimensionality::<Ix2>()`. Columns of row stride 1, as in a Fortran-order array, are solved where they are. |
+| `ndarray` | `ndarray` 0.17's `ArrayRef2` and `ArrayRef1` are `MatrixMut` blocks for `apply`: an `Array2`, an `Array1` or a view of either, passed as `&mut *a`; an `ArrayD` converts with `into_dimensionality::<Ix2>()`. A C-order array of up to 8 columns is solved where it is; wider ones, and the columns of a Fortran-order array, are copied in packs of 8. |
 | `serde` | Serialize and deserialize `ApproxInverse`, led by its `Header`: format version and scalar type. |
 
 ## Attribution
