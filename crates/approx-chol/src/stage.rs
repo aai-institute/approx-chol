@@ -39,6 +39,9 @@ impl Reports for Build {
 /// Pivots between two safe points of a pivot loop. `wallclock_banded` (160k vertices, one block): a check at every pivot retires 0.70% more instructions than none, at every 2⁸th 0.02%, within the 0.2% spread, and its pivots take about 0.3 µs each, so a stop lands within about 0.1 ms.
 const PIVOTS_PER_CHECK: usize = 1 << 8;
 
+/// Vertices a thread makes between two safe points before blocks: a block this large or larger checks before itself, smaller ones once those since the thread's last check reach it. `pairs1m` (500k two-vertex blocks, one thread) under a deadline: a check before every block, its clock read, cost 18 ns a block in reduce and 9 in factor; 32 vertices are 1–4 µs of work.
+const VERTICES_PER_CHECK: u64 = 32;
+
 /// A stage of a build under way: its scope, where it may be interrupted, its count of `vertices`, which its progress runs to, and the threads its work may use, which a nested task narrows.
 #[derive(Clone, Copy)]
 pub(crate) struct Stage<'s> {
@@ -47,14 +50,19 @@ pub(crate) struct Stage<'s> {
     vertices: u64,
     /// Vertices the scope hears at a time, so many small blocks take its lock about [`REPORTS`] times, not once a block.
     step: u64,
-    /// Vertices done that the scope has not heard, a slot a pool thread.
-    unheard: &'s [Slot],
+    /// Each pool thread's counts.
+    slots: &'s [Slot],
 }
 
-/// One thread's unheard vertices, on a cache line of its own: on one shared counter, 2¹⁸ blocks of 4 vertices built 31% slower on four threads.
+/// One thread's counts, on a cache line of its own: on one shared counter, 2¹⁸ blocks of 4 vertices built 31% slower on four threads.
 #[derive(Default)]
 #[repr(align(128))]
-struct Slot(AtomicU64);
+struct Slot {
+    /// Vertices done that the scope has not heard.
+    unheard: AtomicU64,
+    /// Vertices made since the thread's last safe point before a block; a thread of another pool sharing the slot may lose a count, which only moves a check.
+    unchecked: AtomicU64,
+}
 
 /// A slot for each thread of the pool a stage under `threads` runs in, or one for the calling thread alone, which asks no pool: outside one, rayon would build its global pool.
 fn slots(threads: Threads) -> usize {
@@ -67,7 +75,7 @@ fn slots(threads: Threads) -> usize {
 /// Reports a stage makes of its progress, about: a thread's last vertices short of a step wait for the stage's end.
 const REPORTS: u64 = 1 << 10;
 
-impl Stage<'_> {
+impl<'s> Stage<'s> {
     /// Runs `body` as a stage of `vertices` in `scope` under `threads`, after a safe point of its own, which a stage of isolated vertices, checking before no block, would otherwise lack; then counts every vertex done, isolated ones included, which no block counts.
     ///
     /// # Errors
@@ -80,13 +88,13 @@ impl Stage<'_> {
     ) -> Result<R, E> {
         scope.check()?;
         let vertices = vertices as u64;
-        let unheard: Box<[Slot]> = (0..slots(threads)).map(|_| Slot::default()).collect();
+        let slots: Box<[Slot]> = (0..slots(threads)).map(|_| Slot::default()).collect();
         let made = body(Stage {
             scope,
             threads,
             vertices,
             step: (vertices / REPORTS).max(1),
-            unheard: &unheard,
+            slots: &slots,
         })?;
         scope.progress(vertices, Some(vertices));
         Ok(made)
@@ -110,7 +118,7 @@ impl Stage<'_> {
         self.scope.check()
     }
 
-    /// One block of `vertices`, as `make` makes it after a safe point, counted once it is made.
+    /// One block of `vertices`, as `make` makes it after a safe point if one is due ([`VERTICES_PER_CHECK`]), counted once it is made.
     ///
     /// # Errors
     /// The call's interruption, once one has interrupted it, or `make`'s error.
@@ -134,10 +142,17 @@ impl Stage<'_> {
         make: impl FnOnce() -> Result<R, E>,
         done: impl FnOnce(&R) -> bool,
     ) -> Result<R, E> {
-        self.check()?;
+        let slot = self.slot();
+        let unchecked = slot.unchecked.load(Relaxed) + vertices as u64;
+        if unchecked >= VERTICES_PER_CHECK {
+            slot.unchecked.store(0, Relaxed);
+            self.check()?;
+        } else {
+            slot.unchecked.store(unchecked, Relaxed);
+        }
         let made = make()?;
         if done(&made) {
-            self.advance(vertices);
+            self.advance(slot, vertices);
         }
         Ok(made)
     }
@@ -154,14 +169,17 @@ impl Stage<'_> {
         }
     }
 
-    /// Counts `vertices` more done, which the scope hears once a step of them is.
-    fn advance(self, vertices: usize) {
-        // A thread of another pool, or none, shares a slot.
-        let at = rayon::current_thread_index().unwrap_or(0) % self.unheard.len();
-        let Slot(slot) = &self.unheard[at];
-        if slot.fetch_add(vertices as u64, Relaxed) + vertices as u64 >= self.step {
+    /// This thread's slot; a thread of another pool, or none, shares one.
+    fn slot(self) -> &'s Slot {
+        &self.slots[rayon::current_thread_index().unwrap_or(0) % self.slots.len()]
+    }
+
+    /// Counts `vertices` more done on `slot`, which the scope hears once a step of them is.
+    fn advance(self, slot: &Slot, vertices: usize) {
+        let unheard = &slot.unheard;
+        if unheard.fetch_add(vertices as u64, Relaxed) + vertices as u64 >= self.step {
             // A thread sharing the slot may have taken them since.
-            match slot.swap(0, Relaxed) {
+            match unheard.swap(0, Relaxed) {
                 0 => {}
                 by => self.scope.advance(by, Some(self.vertices)),
             }

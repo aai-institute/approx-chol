@@ -550,8 +550,8 @@ fn a_gram_block_is_counted_once_it_settles() {
 fn an_exact_form_checks_every_few_thousand_eliminated_rows() {
     let reduced = exactly_formed();
     let checks = checks(|c| reduced.form(Config::default(), ONE, c));
-    // The stage's, the block's, the first kept row's, then one per 4096 eliminated rows a kept row meets.
-    assert!((3 + 8 * 2..=3 + 8 * 3).contains(&checks), "{checks}");
+    // The stage's, the first kept row's, then one per 4096 eliminated rows a kept row meets; the block, of 8 vertices, is too small to check before itself.
+    assert!((2 + 8 * 2..=2 + 8 * 3).contains(&checks), "{checks}");
 }
 
 /// 8 kept vertices, which form densely, so exactly; each meets about 10⁴ of the 2·10⁴ eliminated.
