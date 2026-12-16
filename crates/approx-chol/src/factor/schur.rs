@@ -586,12 +586,8 @@ mod tests {
                 );
             }
             if !balanced {
-                for pair in exact.chunks_exact(2) {
-                    assert_eq!(
-                        (pair[0].0 / 2, pair[0].1),
-                        (pair[1].0 / 2, pair[1].1),
-                        "{exact:?}"
-                    );
+                for [a, b] in exact.as_chunks::<2>().0 {
+                    assert_eq!((a.0 / 2, a.1), (b.0 / 2, b.1), "{exact:?}");
                 }
             }
         }
