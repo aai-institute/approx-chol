@@ -831,11 +831,14 @@ dependencies = [
 
 [[package]]
 name = "inflight"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86229188324ddb70c7baa4892d7bfcb7e64bf30a72cdd97477631b3a7dd9289b"
+checksum = "6764e8a56c63dc2815bcc44e5bcd9b895dc039e4e5e260657b5270ad0c1df6cb"
 dependencies = [
  "dyn-stack",
+ "faer",
+ "nalgebra",
+ "ndarray",
  "pyo3",
  "rayon",
 ]
