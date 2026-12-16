@@ -1,8 +1,9 @@
+use crate::common::build::{factorize_complement, none};
 use crate::common::clamps::Clamps;
 use approx_chol::input::{BipartiteFactorWidth2, CsrRef, FactorWidth1, FactorWidth2, Side};
 use approx_chol::{
-    factorize, factorize_complement, ApproxInverse, BuildError, Config, Real, ScalingOutcome,
-    ScalingPolicy, Sgdd, Threads,
+    factorize, ApproxInverse, BuildError, Config, Real, ScalingOutcome, ScalingPolicy, Sgdd,
+    Threads,
 };
 use rstest::rstest;
 
@@ -119,9 +120,10 @@ fn a_reduction_keeps_its_own_scaling_when_factored() {
     };
     assert_eq!(clamp.scaling, ScalingOutcome::Unsettled, "{clamp:?}");
     let scaling = ScalingPolicy::new(1e-9, 6144).expect("a valid policy");
-    let factor = Sgdd::reduce(csr, scaling, Threads::All)
+    let factor = Sgdd::reduce(csr, scaling, Threads::All, none())
         .expect("admitted")
-        .factor(Config::default(), Threads::All);
+        .factor(Config::default(), Threads::All, none())
+        .unwrap();
     assert_eq!(factor.clamps(), []);
     assert!(!only(&factor).grounding_unproven());
 }

@@ -2,6 +2,9 @@
 #[path = "../tests/integration/common/bipartite.rs"]
 #[allow(dead_code, reason = "the bench builds only the round-robin panel")]
 mod bipartite;
+#[path = "../tests/integration/common/build.rs"]
+#[allow(dead_code)]
+mod build;
 #[path = "common/panel.rs"]
 mod panel;
 #[path = "../tests/integration/common/sparse.rs"]
@@ -14,6 +17,7 @@ use std::time::Duration;
 use approx_chol::input::{BipartiteFactorWidth2, Side};
 use approx_chol::{Complement, Config, ScalingPolicy, Threads};
 use bipartite::Bipartite;
+use build::none;
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, SamplingMode};
 use panel::{Panel, OBSERVATIONS_PER_WORKER};
 use rand::rngs::SmallRng;
@@ -52,14 +56,17 @@ fn bench_complement(c: &mut Criterion) {
                       gram: BipartiteFactorWidth2<'_, f64>,
                       (budget, threads): (&str, Threads),
                       factors: &[(&str, Config)]| {
-        let reduce =
-            || Complement::reduce_onto(gram, Side::Right, policy, threads).expect("reduces");
+        let reduce = || {
+            let reduced = Complement::reduce_onto(gram, Side::Right, policy, threads, none());
+            reduced.expect("reduces")
+        };
         let id = |stage| BenchmarkId::new(format!("{shape}/{budget}/{stage}"), size);
         group.bench_function(id("reduce"), |b| b.iter(|| pool.install(reduce)));
         for &(stage, config) in factors {
             group.bench_function(id(stage), |b| {
-                let factor =
-                    |complement: Complement| pool.install(|| complement.factor(config, threads));
+                let factor = |complement: Complement| {
+                    pool.install(|| complement.factor(config, threads, none()).unwrap())
+                };
                 b.iter_batched(|| pool.install(reduce), factor, BatchSize::PerIteration);
             });
         }

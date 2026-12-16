@@ -1,5 +1,6 @@
+use crate::common::build::factorize_with;
 use approx_chol::input::Laplacian;
-use approx_chol::{factorize_with, ApproxInverse, Config, ScalingPolicy};
+use approx_chol::{ApproxInverse, Config, ScalingPolicy};
 
 use crate::common::solve::Solve;
 use crate::common::sparse::clique_tree;

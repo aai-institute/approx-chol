@@ -1,9 +1,10 @@
 use std::array;
 
+use crate::common::build::factorize_with;
 use approx_chol::input::{CsrRef, Laplacian};
 use approx_chol::{
-    factorize, factorize_with, ApplyError, ApproxInverse, ColumnMajor, Columns, Config,
-    FrustratedRoute, LayoutError, MatrixMut, MemStack, Real, ScalingPolicy, StackReq, Threads,
+    factorize, ApplyError, ApproxInverse, ColumnMajor, Columns, Config, FrustratedRoute,
+    LayoutError, MatrixMut, MemStack, Real, ScalingPolicy, StackReq, Threads,
 };
 
 use crate::common::apart::Apart;

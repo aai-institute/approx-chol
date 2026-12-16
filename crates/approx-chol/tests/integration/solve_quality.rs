@@ -1,9 +1,10 @@
 use std::num::NonZeroU32;
 
+use crate::common::build::factorize_with;
 use approx_chol::input::CsrRef;
 use approx_chol::{
-    factorize_with, ApproxInverse, Component, Config, CoverSurplus, FrustratedRoute, MemStack,
-    Real, Sampling, ScalingPolicy, SchurMode, Threads,
+    ApproxInverse, Component, Config, CoverSurplus, FrustratedRoute, MemStack, Real, Sampling,
+    ScalingPolicy, SchurMode, Threads,
 };
 
 use crate::common::bits::bits;
@@ -272,8 +273,9 @@ cases! {
 
 #[test]
 fn a_frustrated_block_with_a_negligible_surplus_solves_backward_stably() {
+    use crate::common::build::factorize_with;
     use approx_chol::input::CsrRef;
-    use approx_chol::{factorize_with, ScalingPolicy};
+    use approx_chol::ScalingPolicy;
     // A frustrated triangle, weakest edge 1e-80; the pair on (1, 2) cancels in f64 assembly, so `m`'s 2e-200 surplus is below the CSR's rounding.
     let (a, b) = ([0u32, 1, 0, 1, 1], [1u32, 2, 2, 2, 2]);
     let pos = [true, true, false, false, true];
@@ -317,8 +319,9 @@ fn a_frustrated_block_with_a_negligible_surplus_solves_backward_stably() {
 
 #[test]
 fn a_frustrated_block_as_large_as_exact_max_dim_solves_exactly() {
+    use crate::common::build::factorize_with;
     use approx_chol::input::CsrRef;
-    use approx_chol::{factorize_with, ScalingPolicy};
+    use approx_chol::ScalingPolicy;
     let n = 12;
     let matrix: Vec<Vec<f64>> = (0..n)
         .map(|i| (0..n).map(|j| if i == j { 12.0 } else { 1.0 }).collect())
@@ -363,8 +366,9 @@ cases! {
 
 #[test]
 fn a_grounded_path_behind_a_light_edge_solves_on_the_approximate_arm() {
+    use crate::common::build::factorize_with;
     use approx_chol::input::{Laplacian, Sddm};
-    use approx_chol::{factorize_with, ScalingPolicy};
+    use approx_chol::ScalingPolicy;
     let (a, b, w, ground) = ([0u32, 1], [1u32, 2], [1e-290, 1e30], [0.0, 1e40, 0.0]);
     let x = [1.0, 0.75, -0.5];
     let rhs = [2.5e-291, 0.75e40 + 1.25e30, -1.25e30];
@@ -389,8 +393,9 @@ fn a_grounded_path_behind_a_light_edge_solves_on_the_approximate_arm() {
 
 #[test]
 fn ac2_on_a_one_column_grounded_complement_solves_exactly() {
+    use crate::common::build::factorize_with;
     use approx_chol::input::{BipartiteFactorWidth2, FactorWidth1};
-    use approx_chol::{factorize_with, ScalingPolicy};
+    use approx_chol::ScalingPolicy;
     // Three left vertices on one right vertex, each by a cancelling pair: `S` is one grounded slot, so AC2 samples no edge.
     let (left, right) = ([0u32, 0, 1, 1, 2, 2], [0u32; 6]);
     let loadings = [1.0, -1.0, 1.0, -1.0, 1.0, -1.0];

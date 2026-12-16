@@ -12,6 +12,27 @@ Each 0.9 item that changed and what takes its place; [CHANGELOG.md](CHANGELOG.md
 
 - `approx_chol::Threads` is inflight 0.6's `parallel::Threads`, at the same path and spelled as before. A crate that also depends on inflight takes inflight 0.6 to pass its `Threads` straight through.
 
+### Building under a control
+
+Every build but `factorize(input)` takes a `Control` last. `Control::default()` never interrupts and nothing hears it. An interrupted build returns `BuildError::Interrupted`; `BuildError` is `#[non_exhaustive]`, so a `match` on it already has the wildcard arm that catches it.
+
+- `factorize_with(input, config, scaling)` is `factorize_with(input, config, scaling, control)`, and `factorize_complement(input, kept, config, scaling)` is `factorize_complement(input, kept, config, scaling, control)`.
+- `Sgdd::reduce(input, scaling, threads)` and `Complement::reduce_onto(input, kept, scaling, threads)` take `control` last.
+- `Sgdd::factor(config, threads)`, `Complement::factor(config, threads)`, `Complement::form(config, threads)` and `FormedComplement::factor(threads)` take `control` last and return `Result<…, BuildError>`, whose only error is `BuildError::Interrupted`.
+
+```rust
+// 0.9
+let factor = Sgdd::reduce(csr, scaling, threads)?.factor(config, threads);
+```
+
+```rust
+// Unreleased
+use approx_chol::Control;
+
+let factor = Sgdd::reduce(csr, scaling, threads, Control::default())?
+    .factor(config, threads, Control::default())?;
+```
+
 ## From 0.8 to 0.9
 
 Each 0.8 item that changed and what takes its place; [CHANGELOG.md](CHANGELOG.md) states the behavior.

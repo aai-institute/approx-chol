@@ -69,6 +69,7 @@ mod factor;
 pub mod input;
 mod order;
 mod sgdd;
+mod stage;
 mod storage;
 
 use std::array;
@@ -87,7 +88,9 @@ pub use factor::{
 };
 use inflight::parallel::Blocks;
 pub use inflight::parallel::Threads;
+pub use inflight::{Control, Interruption};
 pub use sgdd::{Clamp, ScaleVector, ScalingOutcome, ScalingPolicy};
+pub use stage::{Build, BuildEvent};
 
 /// The scalar every stage computes in: `f32` or `f64`, each summed in `f64`, which holds it exactly.
 pub trait Real: Float + TotalOrder + Debug + Send + Sync + 'static + seal::Real {}

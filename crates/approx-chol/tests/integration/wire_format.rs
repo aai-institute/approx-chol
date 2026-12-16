@@ -6,8 +6,9 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::Path;
 
+use crate::common::build::factorize_with;
 use approx_chol::input::{BipartiteFactorWidth2, CsrRef, FactorWidth1};
-use approx_chol::{factorize_with, ApproxInverse, Config, FrustratedRoute, Header, Scalar};
+use approx_chol::{ApproxInverse, Config, FrustratedRoute, Header, Scalar};
 use approx_chol::{ScalingOutcome, ScalingPolicy};
 use rstest::rstest;
 

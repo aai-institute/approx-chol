@@ -1,5 +1,5 @@
 use approx_chol::input::{CsrRef, Input, TriangleCsrRef};
-use approx_chol::{factorize_with, ApproxInverse, Config, ScalingPolicy};
+use approx_chol::{factorize_with, ApproxInverse, Config, Control, ScalingPolicy};
 
 /// CSR arrays as a caller holds them, `u32` indices and `f64` values, each row's entries in the order given.
 pub struct OwnedCsr {
@@ -136,5 +136,5 @@ pub fn build<'a, M>(input: M, config: Config) -> ApproxInverse
 where
     M: Into<Input<'a, f64, u32>>,
 {
-    factorize_with(input, config, ScalingPolicy::default()).expect("factors")
+    factorize_with(input, config, ScalingPolicy::default(), Control::default()).expect("factors")
 }

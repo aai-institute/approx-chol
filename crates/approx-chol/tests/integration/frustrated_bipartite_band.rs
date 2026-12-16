@@ -1,5 +1,6 @@
+use crate::common::build::factorize_with;
 use approx_chol::input::CsrRef;
-use approx_chol::{factorize_with, Config, ScalingPolicy, SchurMode};
+use approx_chol::{Config, ScalingPolicy, SchurMode};
 
 use crate::common::bipartite::Bipartite;
 use crate::common::cycle::Cycle;

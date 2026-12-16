@@ -1,5 +1,6 @@
+use crate::common::build::factorize_with;
 use approx_chol::input::{CsrRef, Side};
-use approx_chol::{factorize_with, ApproxInverse, Config, CoverSurplus, FrustratedRoute};
+use approx_chol::{ApproxInverse, Config, CoverSurplus, FrustratedRoute};
 use approx_chol::{ScalingPolicy, SchurMode};
 use rstest::rstest;
 

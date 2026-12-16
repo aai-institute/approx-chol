@@ -1,7 +1,7 @@
 //! Three fixed effects, no slopes: each pair of factors is one incidence-only bipartite Gram, as within's Schwarz subdomains.
 
 use approx_chol::input::{BipartiteFactorWidth2, FactorWidth1};
-use approx_chol::{factorize_with, ApproxInverse, Config, ScalingPolicy, Threads};
+use approx_chol::{factorize_with, ApproxInverse, Config, Control, ScalingPolicy, Threads};
 
 /// Workers move between firms of their own region only, so (worker, firm) splits by region.
 const REGIONS: [(usize, usize); 5] = [(2000, 200), (40, 6), (30, 5), (20, 4), (10, 3)];
@@ -56,7 +56,8 @@ fn main() {
         let factors = [("dense", dense), ("default", Config::default())].map(|(name, config)| {
             (
                 name,
-                factorize_with(gram, config, ScalingPolicy::default()).expect("factors"),
+                factorize_with(gram, config, ScalingPolicy::default(), Control::default())
+                    .expect("factors"),
             )
         });
         // Components are the reduction's, so either config's factor lists the same ones.

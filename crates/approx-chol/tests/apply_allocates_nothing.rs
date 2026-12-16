@@ -6,7 +6,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use approx_chol::{
-    factorize_with, ApproxInverse, ColumnMajor, Config, MatrixMut, MemBuffer, MemStack,
+    factorize_with, ApproxInverse, ColumnMajor, Config, Control, MatrixMut, MemBuffer, MemStack,
     ScalingPolicy, Threads,
 };
 
@@ -68,8 +68,9 @@ fn factored() -> ApproxInverse<f64> {
         })
         .build()
         .unwrap();
+    let (config, scaling) = (Config::default(), ScalingPolicy::default());
     let factor = pool
-        .install(|| factorize_with(gram.view(), Config::default(), ScalingPolicy::default()))
+        .install(|| factorize_with(gram.view(), config, scaling, Control::default()))
         .unwrap();
     drop(pool);
     // A joined thread has run its thread-local destructors, which allocate.

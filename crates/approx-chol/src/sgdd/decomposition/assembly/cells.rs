@@ -189,7 +189,7 @@ fn sum_cells<T: Real, J: PrimInt, I: Index>(
             columns[out] = j;
             cells[out] = widen(admit::<T>(i, cell)?);
             out += 1;
-            Ok(())
+            Ok::<_, BuildError>(())
         })?;
         ptrs.push(out);
     }

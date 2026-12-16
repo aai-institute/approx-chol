@@ -12,7 +12,7 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use approx_chol::input::Input;
-use approx_chol::{Config, ScaleVector, ScalingPolicy, Sgdd, Threads};
+use approx_chol::{Config, Control, ScaleVector, ScalingPolicy, Sgdd, Threads};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, SamplingMode};
 use csr::OwnedCsr;
 use rand::rngs::SmallRng;
@@ -67,7 +67,15 @@ fn bench_reduce_scaled_ring(c: &mut Criterion) {
     for (n, label) in [(100_000, "100k"), (400_000, "400k")] {
         let a = scaled_ring(n, 4, 6.0, 0x362);
         let csr = a.csr();
-        let reduce = || Sgdd::reduce(csr, ScalingPolicy::default(), Threads::All).expect("reduces");
+        let reduce = || {
+            let reduced = Sgdd::reduce(
+                csr,
+                ScalingPolicy::default(),
+                Threads::All,
+                Control::default(),
+            );
+            reduced.expect("reduces")
+        };
         report(&format!("sgdd_reduce/w6/{label}"), &reduce());
         group.bench_function(BenchmarkId::new("w6", label), |b| b.iter(reduce));
     }
@@ -87,15 +95,19 @@ fn bench_reduce_gram_blocks(c: &mut Criterion) {
         for (t, threads) in [("t1", one), ("t12", Threads::All)] {
             let mut stages = |input: &str, view: Input<'_, f64, u32>| {
                 let id = |stage| BenchmarkId::new(format!("gram/{name}/{input}/{stage}"), t);
-                let reduce = || Sgdd::reduce(view, ScalingPolicy::default(), threads);
+                let reduce = || {
+                    let reduced =
+                        Sgdd::reduce(view, ScalingPolicy::default(), threads, Control::default());
+                    reduced.expect("reduces")
+                };
                 if t == "t1" {
                     let case = format!("sgdd_reduce/gram/{name}/{input}");
-                    report(&case, &reduce().expect("reduces"));
+                    report(&case, &reduce());
                 }
                 let build = || {
                     reduce()
-                        .expect("reduces")
-                        .factor(Config::default(), threads)
+                        .factor(Config::default(), threads, Control::default())
+                        .expect("factors")
                 };
                 group.bench_function(id("reduce"), |b| b.iter(|| pool.install(reduce)));
                 group.bench_function(id("build"), |b| b.iter(|| pool.install(build)));

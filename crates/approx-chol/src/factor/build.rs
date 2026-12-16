@@ -1,5 +1,6 @@
 //! The build: one call on every thread, or a reduction and its factoring as two stages under a named budget.
 
+use inflight::{try_run, Control, Interruption, Outcome, Scope};
 use num_traits::PrimInt;
 use rayon::iter::Either;
 
@@ -10,41 +11,62 @@ use crate::sgdd::{
     BlockComplement, IrreducibleBlock, Packed, Reduced, ReducedBlock, ReducedComplement, Report,
     Summands,
 };
-use crate::{BuildError, Clamp, Config, Real, ScaleVector, ScalingPolicy, Threads};
+use crate::stage::counting;
+use crate::{Build, BuildError, Clamp, Config, Real, ScaleVector, ScalingPolicy, Threads};
 
-/// Factorizes any [`Input`] with [`Config::default`] and [`ScalingPolicy::default`].
+/// Factorizes any [`Input`] with [`Config::default`] and [`ScalingPolicy::default`], to the end: [`factorize_with`] under [`Control::default`], which never interrupts.
 pub fn factorize<'a, T, I, M>(input: M) -> Result<ApproxInverse<T>, BuildError>
 where
     T: Real,
     I: PrimInt + Sync + 'a,
     M: Into<Input<'a, T, I>>,
 {
-    factorize_with(input, Config::default(), ScalingPolicy::default())
+    let (config, scaling) = (Config::default(), ScalingPolicy::default());
+    factorize_with(input, config, scaling, Control::default())
 }
 
-/// Factorizes any [`Input`] on every thread: [`Sgdd::reduce`] under `scaling`, then [`Sgdd::factor`] under `config`.
+/// Factorizes any [`Input`] on every thread under `control`: [`Sgdd::reduce`] under `scaling`, then [`Sgdd::factor`] under `config`, each a scope of a [`Build::Factorize`]. An interrupted build leaves nothing behind.
+///
+/// # Errors
+/// Why the input did not reduce, or [`BuildError::Interrupted`].
 pub fn factorize_with<'a, T, I, M>(
     input: M,
     config: Config,
     scaling: ScalingPolicy,
+    control: Control<'_, Build>,
 ) -> Result<ApproxInverse<T>, BuildError>
 where
     T: Real,
     I: PrimInt + Sync + 'a,
     M: Into<Input<'a, T, I>>,
 {
-    Ok(Sgdd::reduce(input, scaling, Threads::All)?.factor(config, Threads::All))
+    ended(try_run(control, Build::Factorize, |call| {
+        let sgdd = call.nest(|control| Sgdd::reduce(input, scaling, Threads::All, control))?;
+        call.nest(|control| sgdd.factor(config, Threads::All, control))
+    }))
 }
 
-/// Factors a bipartite `A`'s Schur complement onto its `kept` side on every thread: [`Complement::reduce_onto`], then [`Complement::factor`].
+/// Factors a bipartite `A`'s Schur complement onto its `kept` side on every thread under `control`: [`Complement::reduce_onto`], then [`Complement::factor`], each a scope of a [`Build::Factorize`]. An interrupted build leaves nothing behind.
+///
+/// # Errors
+/// Why the input did not reduce, or [`BuildError::Interrupted`].
 pub fn factorize_complement<T: Real, I: PrimInt + Sync>(
     input: BipartiteFactorWidth2<'_, T, I>,
     kept: Side,
     config: Config,
     scaling: ScalingPolicy,
+    control: Control<'_, Build>,
 ) -> Result<ApproxInverse<T>, BuildError> {
-    let complement = Complement::reduce_onto(input, kept, scaling, Threads::All)?;
-    Ok(complement.factor(config, Threads::All))
+    ended(try_run(control, Build::Factorize, |call| {
+        let complement = call
+            .nest(|control| Complement::reduce_onto(input, kept, scaling, Threads::All, control))?;
+        call.nest(|control| complement.factor(config, Threads::All, control))
+    }))
+}
+
+/// The build's result, its interruption a [`BuildError::Interrupted`].
+fn ended<R>(built: Result<Outcome<R>, BuildError>) -> Result<R, BuildError> {
+    Ok(built?.into_result()?)
 }
 
 /// Built only by [`Sgdd::reduce`]: `A` in symmetric generalized diagonally dominant form, each irreducible block scaled to dominance.
@@ -94,26 +116,43 @@ impl<B: ReducedBlock, C: ReducedBlock, T> Indexed<Packed<B, T>, Packed<C, T>> {
 }
 
 impl<T: Real, B: Summand<T, u32>, C: Summand<T, u64>> Indexed<Packed<B, T>, Packed<C, T>> {
-    fn factor(self, config: &Config, threads: Threads) -> ApproxInverse<T> {
-        on!(self, packed => ApproxInverse::build(packed, config, threads))
+    fn factor(
+        self,
+        config: &Config,
+        threads: Threads,
+        scope: &Scope<'_, Build>,
+    ) -> Result<ApproxInverse<T>, BuildError> {
+        let n = on!(&self, packed => packed.order.n());
+        counting(scope, n, || {
+            Ok(on!(self, packed => ApproxInverse::build(packed, config, threads)))
+        })
     }
 }
 
 impl<T: Real> Sgdd<T> {
-    /// Reduces any [`Input`] under `threads`, scaling each block short of dominance under `scaling`; nothing after this reads `input`.
+    /// Reduces any [`Input`] under `threads` and `control`, a [`Build::Reduce`], scaling each block short of dominance under `scaling`; nothing after this reads `input`.
+    ///
+    /// # Errors
+    /// Why the input did not reduce, or [`BuildError::Interrupted`].
     pub fn reduce<'a, I, M>(
         input: M,
         scaling: ScalingPolicy,
         threads: Threads,
+        control: Control<'_, Build>,
     ) -> Result<Self, BuildError>
     where
         I: PrimInt + Sync + 'a,
         M: Into<Input<'a, T, I>>,
     {
         let input = input.into();
-        let narrow = || Reduced::reduce(input, scaling, threads).map(Summands::pack);
-        let wide = || Reduced::reduce(input, scaling, threads).map(Summands::pack);
-        Indexed::of(input.n(), narrow, wide).map(Self)
+        ended(try_run(control, Build::Reduce, |scope| {
+            let reduced = counting(scope, input.n(), || {
+                let narrow = || Reduced::reduce(input, scaling, threads).map(Summands::pack);
+                let wide = || Reduced::reduce(input, scaling, threads).map(Summands::pack);
+                Indexed::of(input.n(), narrow, wide)
+            })?;
+            Ok(Self(reduced))
+        }))
     }
 
     /// One per coupled component of `A`, in the order [`ApproxInverse::components`] will list them, ahead of the isolated vertices.
@@ -121,27 +160,50 @@ impl<T: Real> Sgdd<T> {
         self.0.components()
     }
 
-    /// Factors each block under `threads`; clone first to factor again under another `config`.
+    /// Factors each block under `threads` and `control`, a [`Build::Factor`]; clone first to factor again under another `config`, or to keep the reduction past an interruption.
     ///
     /// It takes the reduction for memory, as LAPACK's `DPOTRF` gives up `A`: each block's input is freed once that block is factored, so the peak stays near the larger of reduction and factor rather than their sum.
-    pub fn factor(self, config: Config, threads: Threads) -> ApproxInverse<T> {
-        self.0.factor(&config, threads)
+    ///
+    /// # Errors
+    /// [`BuildError::Interrupted`], its only error.
+    pub fn factor(
+        self,
+        config: Config,
+        threads: Threads,
+        control: Control<'_, Build>,
+    ) -> Result<ApproxInverse<T>, BuildError> {
+        ended(try_run(control, Build::Factor, |scope| {
+            self.0.factor(&config, threads, scope)
+        }))
     }
 }
 
 impl<T: Real> Complement<T> {
-    /// Reduces a bipartite `A` under `threads`, as [`Sgdd::reduce`] does, to factor its Schur complement onto its `kept` side.
+    /// Reduces a bipartite `A` under `threads` and `control`, as [`Sgdd::reduce`] does, to factor its Schur complement onto its `kept` side.
+    ///
+    /// # Errors
+    /// Why the input did not reduce, or [`BuildError::Interrupted`].
     pub fn reduce_onto<I: PrimInt + Sync>(
         input: BipartiteFactorWidth2<'_, T, I>,
         kept: Side,
         scaling: ScalingPolicy,
         threads: Threads,
+        control: Control<'_, Build>,
     ) -> Result<Self, BuildError> {
-        let narrow =
-            || ReducedComplement::reduce_onto(input, kept, scaling, threads).map(Summands::pack);
-        let wide =
-            || ReducedComplement::reduce_onto(input, kept, scaling, threads).map(Summands::pack);
-        Indexed::of(input.n(), narrow, wide).map(Self)
+        ended(try_run(control, Build::Reduce, |scope| {
+            let reduced = counting(scope, input.n(), || {
+                let narrow = || {
+                    ReducedComplement::reduce_onto(input, kept, scaling, threads)
+                        .map(Summands::pack)
+                };
+                let wide = || {
+                    ReducedComplement::reduce_onto(input, kept, scaling, threads)
+                        .map(Summands::pack)
+                };
+                Indexed::of(input.n(), narrow, wide)
+            })?;
+            Ok(Self(reduced))
+        }))
     }
 
     /// One per coupled component of `A`, on its kept vertices, in the order [`ApproxInverse::components`] will list them, ahead of the isolated vertices.
@@ -150,24 +212,66 @@ impl<T: Real> Complement<T> {
     }
 
     /// Forms each block's complement under [`Config::complement`], a block a task under `threads`, freeing each block's coupling to its eliminated side and the sampled fill: the first half of [`factor`](Self::factor), so a caller can hold several formed complements, factoring each on the side while it forms the next, without holding their inputs at once.
-    pub fn form(self, config: Config, threads: Threads) -> FormedComplement<T> {
-        let blocks = match self.0 {
-            Indexed::U32(packed) => Indexed::U32(packed.map(threads, |b, t| b.form(&config, t))),
-            Indexed::U64(packed) => Indexed::U64(packed.map(threads, |b, t| b.form(&config, t))),
-        };
-        FormedComplement { blocks, config }
+    ///
+    /// Under `control`, a [`Build::Form`], checked as it starts; clone first to keep the reduction past an interruption.
+    ///
+    /// # Errors
+    /// [`BuildError::Interrupted`], its only error.
+    pub fn form(
+        self,
+        config: Config,
+        threads: Threads,
+        control: Control<'_, Build>,
+    ) -> Result<FormedComplement<T>, BuildError> {
+        ended(try_run(control, Build::Form, |scope| {
+            let n = on!(&self.0, packed => packed.order.n());
+            let blocks = counting(scope, n, || {
+                Ok::<_, Interruption>(match self.0 {
+                    Indexed::U32(packed) => {
+                        Indexed::U32(packed.map(threads, |b, t| b.form(&config, t)))
+                    }
+                    Indexed::U64(packed) => {
+                        Indexed::U64(packed.map(threads, |b, t| b.form(&config, t)))
+                    }
+                })
+            })?;
+            Ok(FormedComplement { blocks, config })
+        }))
     }
 
     /// Forms each block's complement under [`Config::complement`] and factors it under `threads`, each block's input freed once that block is factored, as [`Sgdd::factor`] frees it; the factor's vertex `k` is the kept side's `k`-th. Bit for bit [`form`](Self::form) then [`FormedComplement::factor`], whose peak holds every block's formed complement at once.
-    pub fn factor(self, config: Config, threads: Threads) -> ApproxInverse<T> {
-        self.0.factor(&config, threads)
+    ///
+    /// Under `control`, a [`Build::Factor`], checked as it starts; clone first to keep the reduction past an interruption.
+    ///
+    /// # Errors
+    /// [`BuildError::Interrupted`], its only error.
+    pub fn factor(
+        self,
+        config: Config,
+        threads: Threads,
+        control: Control<'_, Build>,
+    ) -> Result<ApproxInverse<T>, BuildError> {
+        ended(try_run(control, Build::Factor, |scope| {
+            self.0.factor(&config, threads, scope)
+        }))
     }
 }
 
 impl<T: Real> FormedComplement<T> {
     /// Factors each formed complement under the [`Config`] it was formed under, as [`Complement::factor`] would have: a block a task under `threads`, each block's Cholesky on its task's thread.
-    pub fn factor(self, threads: Threads) -> ApproxInverse<T> {
-        self.blocks.factor(&self.config, threads)
+    ///
+    /// Under `control`, a [`Build::Factor`], checked as it starts; an interruption drops the formed complement.
+    ///
+    /// # Errors
+    /// [`BuildError::Interrupted`], its only error.
+    pub fn factor(
+        self,
+        threads: Threads,
+        control: Control<'_, Build>,
+    ) -> Result<ApproxInverse<T>, BuildError> {
+        ended(try_run(control, Build::Factor, |scope| {
+            self.blocks.factor(&self.config, threads, scope)
+        }))
     }
 }
 

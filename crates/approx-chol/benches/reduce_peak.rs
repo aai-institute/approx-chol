@@ -15,7 +15,7 @@ mod peak;
 use std::num::NonZeroUsize;
 
 use approx_chol::input::Input;
-use approx_chol::{Config, ScalingPolicy, Sgdd, Threads};
+use approx_chol::{Config, Control, ScalingPolicy, Sgdd, Threads};
 use peak::peak_while;
 
 fn main() {
@@ -28,12 +28,16 @@ fn main() {
             [("fw2", gram.view().into()), ("csr", csr.csr().into())];
         for (input, view) in inputs {
             for (t, threads) in [("t1", one), ("t12", Threads::All)] {
-                let reduce = || Sgdd::reduce(view, ScalingPolicy::default(), threads);
+                let reduce = || {
+                    let reduced =
+                        Sgdd::reduce(view, ScalingPolicy::default(), threads, Control::default());
+                    reduced.expect("reduces")
+                };
                 let (_, reduced) = pool.install(|| peak_while(reduce));
                 let build = || {
                     reduce()
-                        .expect("reduces")
-                        .factor(Config::default(), threads)
+                        .factor(Config::default(), threads, Control::default())
+                        .expect("factors")
                 };
                 let (_, built) = pool.install(|| peak_while(build));
                 let (n, columns, nnz) = (gram.n, gram.a.len(), csr.nnz());
