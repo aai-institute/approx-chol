@@ -16,7 +16,6 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyBytes, PyTuple, PyType};
 use std::num::NonZeroU64;
-use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 #[inline]
@@ -95,13 +94,10 @@ impl StoredEntries {
         build: impl FnOnce(Control<'_, Build>) -> PyResult<T> + Send,
     ) -> PyResult<T> {
         if self.detaches() {
-            // inflight 0.6's worker never wakes this thread once `build` panics, which would wait forever: the panic is caught on the worker and resumed here.
-            let built = interruptible(py, |signal| {
+            interruptible(py, |signal| {
                 let interrupt = (signal, limits);
-                let control = Control::new(&interrupt, &());
-                Ok(panic::catch_unwind(AssertUnwindSafe(|| build(control))))
-            })?;
-            built.unwrap_or_else(|panic| panic::resume_unwind(panic))
+                build(Control::new(&interrupt, &()))
+            })
         } else {
             build(Control::new(limits, &()))
         }
