@@ -177,13 +177,17 @@ impl<'s> Stage<'s> {
     /// Counts `vertices` more done on `slot`, which the scope hears once a step of them is.
     fn advance(self, slot: &Slot, vertices: usize) {
         let unheard = &slot.unheard;
-        if unheard.fetch_add(vertices as u64, Relaxed) + vertices as u64 >= self.step {
-            // A thread sharing the slot may have taken them since.
-            match unheard.swap(0, Relaxed) {
-                0 => {}
-                by => self.scope.advance(by, Some(self.vertices)),
-            }
+        let total = unheard.load(Relaxed) + vertices as u64;
+        if total < self.step {
+            // Not an atomic add, which cost a factor of 2-vertex blocks 1–2 ns a block: a count a
+            // thread sharing the slot adds meanwhile may be lost, never doubled, and the stage's
+            // end counts every vertex.
+            unheard.store(total, Relaxed);
+            return;
         }
+        // A thread sharing the slot may have taken some since.
+        let by = unheard.swap(0, Relaxed) + vertices as u64;
+        self.scope.advance(by, Some(self.vertices));
     }
 }
 
