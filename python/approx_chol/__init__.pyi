@@ -270,14 +270,15 @@ def factorize(
         timeout: Seconds the call may take, ``None`` without a limit,
             counted from the call, so reading and copying the matrix count
             too; the build stops at its next safe point past them.
-        progress: Called as ``progress(done, total)`` on the calling thread:
-            ``total`` is ``2 * n``, the vertices of both stages, fixed from
-            the first call, and ``done`` only grows, ending at ``total``.
-            Above 32768 stored entries, ``factorize`` checks about every
-            50 ms and calls ``progress`` when the count changed; on success
-            it calls it once more, at once, with the final count. At or below
-            32768 entries it calls ``progress`` once, on success. Exceptions
-            from the callback stop the build and propagate to the caller.
+        progress: Called as ``progress(done, total)`` on the calling thread.
+            ``total`` is ``2 * n``, the vertices of both stages, the same in
+            every call; ``done`` only grows toward it. Counts in between may
+            be skipped, and a successful build ends with a call at
+            ``(total, total)``. Exceptions from the callback stop the build
+            and propagate to the caller. Currently, above 32768 stored
+            entries ``factorize`` checks about every 50 ms and calls
+            ``progress`` when the count changed, and at or below it calls
+            ``progress`` once, on success; neither is a promise.
 
     Raises:
         InputError: If the matrix is not square or symmetric, has a value

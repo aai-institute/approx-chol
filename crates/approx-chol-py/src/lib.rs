@@ -1,7 +1,7 @@
 use approx_chol::input::{CsrNames, CsrRef, InputError};
 use approx_chol::{
-    ApproxInverse, Build, BuildError, Config, Control, CoverSurplus, FrustratedRoute, Header,
-    MatrixMut, Sampling, ScalingOutcome, ScalingPolicy, Sgdd, Threads,
+    factorize_progress, ApproxInverse, Build, BuildError, Config, Control, CoverSurplus,
+    FrustratedRoute, Header, MatrixMut, Sampling, ScalingOutcome, ScalingPolicy, Sgdd, Threads,
 };
 use inflight::{interruptible_with, try_run, Limits, ProgressCallback};
 use num_traits::PrimInt;
@@ -119,14 +119,11 @@ impl StoredEntries {
     }
 }
 
-/// A build's progress handed to `progress(done, total)`: its Reduce, then its Factor, each over the matrix's `n` vertices, so `total` is `2n` from the first call.
+/// A build's progress handed to `progress(done, total)`, counted as [`factorize_progress`] counts it.
 type BuildProgress = ProgressCallback<Build>;
 
 fn build_progress(callback: Option<Bound<'_, PyAny>>, n: usize) -> BuildProgress {
-    ProgressCallback::summing(callback, |stage| {
-        matches!(stage, Build::Reduce | Build::Factor)
-    })
-    .with_total(2 * n as u64)
+    ProgressCallback::from_tally(callback, factorize_progress(n))
 }
 
 #[inline]

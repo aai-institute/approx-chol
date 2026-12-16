@@ -88,10 +88,10 @@ pub use factor::{
 };
 use inflight::parallel::Blocks;
 pub use inflight::parallel::Threads;
-pub use inflight::{Control, Interruption};
+pub use inflight::{Control, Interruption, Tally};
 pub use sgdd::{Clamp, ScaleVector, ScalingOutcome, ScalingPolicy};
 use stage::Stage;
-pub use stage::{Build, BuildEvent};
+pub use stage::{factorize_progress, Build, BuildEvent};
 
 /// The scalar every stage computes in: `f32` or `f64`, each summed in `f64`, which holds it exactly.
 pub trait Real: Float + TotalOrder + Default + Debug + Send + Sync + 'static + seal::Real {}

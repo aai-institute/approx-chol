@@ -832,8 +832,7 @@ dependencies = [
 [[package]]
 name = "inflight"
 version = "0.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f1f2fb6469bae04aebc89a2dfa3c457585aef66bb0ddc13967c75e49a5f52df"
+source = "git+https://github.com/aai-institute/inflight?branch=prototype%2F620-tally#0ed1ef32df641f408b958216603bf4f8170234b2"
 dependencies = [
  "dyn-stack",
  "faer",

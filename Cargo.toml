@@ -40,3 +40,7 @@ incremental = true
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
+
+# Prototype #620: inflight's Tally, until 0.7.3 is released.
+[patch.crates-io]
+inflight = { git = "https://github.com/aai-institute/inflight", branch = "prototype/620-tally" }

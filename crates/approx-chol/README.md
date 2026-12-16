@@ -45,6 +45,15 @@ assert!(x.iter().all(|v| f64::is_finite(*v)));
 
 A `Laplacian` or `Sddm`, a `FactorWidth2` or a `BipartiteFactorWidth2` also factors from its edges or columns through `approx_chol::input`; see [`examples/basic_solve.rs`](examples/basic_solve.rs). A signed or signless graph factors as a `CsrRef` whose diagonal is `Σ|w|` over each vertex's edges; repeated entries in a row sum.
 
+One progress bar over a build is a closure: `factorize_progress(n)` sums the build's two stages against `2n`, and hands each count that moved to the closure on the thread that reports it, so keep it cheap.
+
+```rust
+use approx_chol::{factorize_progress, factorize_with, Config, Control, ScalingPolicy};
+
+let bar = factorize_progress(4).on_progress(|done, total| eprintln!("{done} of {total:?}"));
+let factor = factorize_with(csr, Config::default(), ScalingPolicy::default(), Control::listening(&bar))?;
+```
+
 ## Feature flags
 
 | Feature | Effect |

@@ -8,6 +8,7 @@ pub use approx_chol::MatrixMut
 pub use approx_chol::MemBuffer
 pub use approx_chol::MemStack
 pub use approx_chol::StackReq
+pub use approx_chol::Tally
 pub use approx_chol::Threads
 pub mod approx_chol::input
 #[non_exhaustive] pub enum approx_chol::input::InputError
@@ -557,4 +558,5 @@ impl approx_chol::Real for f32
 impl approx_chol::Real for f64
 pub fn approx_chol::factorize<'a, T, I, M>(M) -> core::result::Result<approx_chol::ApproxInverse<T>, approx_chol::BuildError> where T: approx_chol::Real, I: num_traits::int::PrimInt + core::marker::Sync + 'a, M: core::convert::Into<approx_chol::input::Input<'a, T, I>>
 pub fn approx_chol::factorize_complement<T: approx_chol::Real, I: num_traits::int::PrimInt + core::marker::Sync>(approx_chol::input::BipartiteFactorWidth2<'_, T, I>, approx_chol::input::Side, approx_chol::Config, approx_chol::ScalingPolicy, inflight::controls::Control<'_, approx_chol::Build>) -> core::result::Result<approx_chol::ApproxInverse<T>, approx_chol::BuildError>
+pub fn approx_chol::factorize_progress(usize) -> inflight::tally::Tally<approx_chol::Build>
 pub fn approx_chol::factorize_with<'a, T, I, M>(M, approx_chol::Config, approx_chol::ScalingPolicy, inflight::controls::Control<'_, approx_chol::Build>) -> core::result::Result<approx_chol::ApproxInverse<T>, approx_chol::BuildError> where T: approx_chol::Real, I: num_traits::int::PrimInt + core::marker::Sync + 'a, M: core::convert::Into<approx_chol::input::Input<'a, T, I>>
