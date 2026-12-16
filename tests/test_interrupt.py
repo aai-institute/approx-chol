@@ -122,18 +122,29 @@ def test_an_exception_from_progress_stops_the_build_and_is_raised_as_is(large):
 
 
 def test_a_failed_build_hands_progress_nothing_more():
-    # Many small blocks on one thread: progress flows from the first wake, and the build outlasts the deadline.
+    # Many small blocks on one thread. A build without a deadline shows when progress first arrives and when the
+    # build ends; the deadline falls halfway between, so the first call comes before it and the build outlasts it.
     path = sp.diags([-np.ones(7), 3 * np.ones(8), -np.ones(7)], [-1, 0, 1])
     matrix = sp.kron(sp.identity(200_000), path, format="csr")
+    clock = {"start": time.monotonic()}
+    heard = []
+    approx_chol.factorize(
+        matrix,
+        threads=1,
+        progress=lambda done, total: heard.append(time.monotonic() - clock["start"]),
+    )
+    timeout = (heard[0] + time.monotonic() - clock["start"]) / 2
     calls = []
 
     def progress(done, total):
         calls.append(done)
         if len(calls) == 1:
-            time.sleep(0.5)  # the build passes its deadline meanwhile
+            # The build passes its deadline meanwhile.
+            time.sleep(max(0.0, timeout - (time.monotonic() - clock["start"])) + 0.05)
         else:
             raise _Stop
 
+    clock["start"] = time.monotonic()
     with pytest.raises(TimeoutError):
-        approx_chol.factorize(matrix, threads=1, timeout=0.2, progress=progress)
+        approx_chol.factorize(matrix, threads=1, timeout=timeout, progress=progress)
     assert len(calls) == 1
