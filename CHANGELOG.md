@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `ApproxInverse::pack_scratch(width, threads)`: what solving one pack of `width` columns in place takes, for a caller that holds its own packs.
+- Python `factorize(..., progress=)` calls `progress(done, total)` on the calling thread as the build goes above 32768 stored entries, else once at its end, `total` twice the vertices from the first call; an exception it raises stops the build. ([#606])
 
 ### Changed
 

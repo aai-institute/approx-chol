@@ -3,7 +3,7 @@ use approx_chol::{
     ApproxInverse, Build, BuildError, Config, Control, CoverSurplus, FrustratedRoute, Header,
     MatrixMut, Sampling, ScalingOutcome, ScalingPolicy, Sgdd, Threads,
 };
-use inflight::{interruptible, Limits};
+use inflight::{interruptible_with, try_run, Limits, ProgressCallback};
 use num_traits::PrimInt;
 use numpy::ndarray::{ArrayRef, Dimension, Ix1, Ix2};
 use numpy::{
@@ -16,6 +16,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyBytes, PyTuple, PyType};
 use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[inline]
@@ -86,22 +87,46 @@ impl StoredEntries {
         }
     }
 
-    /// As [`detach`](Self::detach), `build` under `limits`; where it releases the GIL, a signal interrupts it too.
+    /// As [`detach`](Self::detach), `build` under `limits`, heard by `progress`; where it releases the GIL, a signal interrupts it too, and `progress` reports on the main thread at each wake, else once at the end. A build that failed reports nothing more, so the callable cannot hide its error.
     fn interruptible<T: Send>(
         self,
         py: Python<'_>,
         limits: &Limits,
+        progress: &BuildProgress,
         build: impl FnOnce(Control<'_, Build>) -> PyResult<T> + Send,
     ) -> PyResult<T> {
         if self.detaches() {
-            interruptible(py, |signal| {
-                let interrupt = (signal, limits);
-                build(Control::new(&interrupt, &()))
-            })
+            let failed = AtomicBool::new(false);
+            interruptible_with(
+                py,
+                // The work's end is published before the last wake, so that wake sees `failed`.
+                |py| match failed.load(Ordering::Relaxed) {
+                    true => Ok(()),
+                    false => progress.report(py),
+                },
+                |signal| {
+                    let interrupt = (signal, limits);
+                    let built = build(Control::new(&interrupt, progress));
+                    failed.store(built.is_err(), Ordering::Relaxed);
+                    built
+                },
+            )
         } else {
-            build(Control::new(limits, &()))
+            let built = build(Control::new(limits, progress))?;
+            progress.report(py)?;
+            Ok(built)
         }
     }
+}
+
+/// A build's progress handed to `progress(done, total)`: its Reduce, then its Factor, each over the matrix's `n` vertices, so `total` is `2n` from the first call.
+type BuildProgress = ProgressCallback<Build>;
+
+fn build_progress(callback: Option<Bound<'_, PyAny>>, n: usize) -> BuildProgress {
+    ProgressCallback::summing(callback, |stage| {
+        matches!(stage, Build::Reduce | Build::Factor)
+    })
+    .with_total(2 * n as u64)
 }
 
 #[inline]
@@ -601,7 +626,7 @@ impl PyApproxInverse {
 }
 
 #[pyfunction]
-#[pyo3(signature = (matrix, config, scaling, threads, timeout))]
+#[pyo3(signature = (matrix, config, scaling, threads, timeout, progress))]
 fn factorize(
     py: Python<'_>,
     matrix: &Bound<'_, PyAny>,
@@ -609,6 +634,7 @@ fn factorize(
     scaling: Option<&PyScalingPolicy>,
     threads: Option<&Bound<'_, PyAny>>,
     timeout: Option<f64>,
+    progress: Option<Bound<'_, PyAny>>,
 ) -> PyResult<PyApproxInverse> {
     let threads = self::threads(threads)?;
     let limits = Limits::new(timeout)?;
@@ -632,7 +658,8 @@ fn factorize(
         np,
     };
     drop((data, matrix));
-    arrays.factorize(config, scaling, (threads, &limits))
+    let progress = build_progress(progress, n);
+    arrays.factorize(config, scaling, (threads, &limits, &progress))
 }
 
 /// The CSR `matrix` is read as: a scipy sparse matrix's `tocsr()`, else any object with a CSR's arrays and `shape`.
@@ -678,7 +705,7 @@ impl CsrArrays<'_> {
         self,
         config: Option<&PyConfig>,
         scaling: Option<&PyScalingPolicy>,
-        threads: (Threads, &Limits),
+        threads: (Threads, &Limits, &BuildProgress),
     ) -> PyResult<PyApproxInverse> {
         let dtypes = (
             self.indptr.getattr("dtype")?,
@@ -700,7 +727,7 @@ impl CsrArrays<'_> {
         self,
         config: Option<&PyConfig>,
         scaling: Option<&PyScalingPolicy>,
-        (threads, limits): (Threads, &Limits),
+        (threads, limits, progress): (Threads, &Limits, &BuildProgress),
     ) -> PyResult<PyApproxInverse> {
         let (py, n) = (self.np.py(), self.n);
         let indptr = owned(&as_contiguous::<J>(&self.np, &self.indptr)?, SCIPY.row_ptrs)?;
@@ -713,13 +740,24 @@ impl CsrArrays<'_> {
         let config = config.map_or_else(Config::default, |config| config.0);
         let scaling = scaling.map_or_else(ScalingPolicy::default, |scaling| scaling.0);
         let entries = StoredEntries(data.len());
-        let inner = entries.interruptible(py, limits, |control| {
-            let sgdd = CsrRef::named(n, &indptr, &indices, &data, SCIPY)
-                .map_err(input_error)
-                .and_then(|csr| Sgdd::reduce(csr, scaling, threads, control).map_err(build_error));
-            // Freed before factoring: the copy never coexists with the factor's fill.
-            drop((indptr, indices, data));
-            sgdd?.factor(config, threads, control).map_err(build_error)
+        let inner = entries.interruptible(py, limits, progress, |control| {
+            // One call of both stages, as `factorize_with` makes it, so a listener hears them as one build.
+            let built = try_run(control, Build::Factorize, |call| {
+                let csr = match CsrRef::named(n, &indptr, &indices, &data, SCIPY) {
+                    Ok(csr) => csr,
+                    Err(error) => return Ok(Err(error)),
+                };
+                let sgdd = call.nest(|control| Sgdd::reduce(csr, scaling, threads, control))?;
+                // Freed before factoring: the copy never coexists with the factor's fill.
+                drop((indptr, indices, data));
+                call.nest(|control| sgdd.factor(config, threads, control))
+                    .map(Ok)
+            });
+            match built.and_then(|outcome| Ok(outcome.into_result()?)) {
+                Ok(Ok(inner)) => Ok(inner),
+                Ok(Err(error)) => Err(input_error(error)),
+                Err(error) => Err(build_error(error)),
+            }
         })?;
         warn_on_scaling(py, &inner)?;
         Ok(PyApproxInverse::new(inner, entries, threads))

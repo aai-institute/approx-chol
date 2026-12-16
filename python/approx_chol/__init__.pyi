@@ -1,5 +1,6 @@
 """Type stubs for approx_chol."""
 
+from collections.abc import Callable
 from typing import Any, Literal, TypeAlias, final
 
 import numpy as np
@@ -247,6 +248,7 @@ def factorize(
     scaling: ScalingPolicy | None = None,
     threads: int | None = None,
     timeout: float | None = None,
+    progress: Callable[[int, int], object] | None = None,
 ) -> ApproxInverse:
     """Factorize an SDDM matrix from a scipy sparse matrix or a CSR's arrays.
 
@@ -268,6 +270,14 @@ def factorize(
         timeout: Seconds the call may take, ``None`` without a limit,
             counted from the call, so reading and copying the matrix count
             too; the build stops at its next safe point past them.
+        progress: Called as ``progress(done, total)`` on the calling thread:
+            ``total`` is ``2 * n``, the vertices of both stages, fixed from
+            the first call, and ``done`` only grows, ending at ``total``.
+            Above 32768 stored entries, ``factorize`` checks about every
+            50 ms and calls ``progress`` when the count changed; on success
+            it calls it once more, at once, with the final count. At or below
+            32768 entries it calls ``progress`` once, on success. Exceptions
+            from the callback stop the build and propagate to the caller.
 
     Raises:
         InputError: If the matrix is not square or symmetric, has a value

@@ -8,7 +8,7 @@ import pytest
 import scipy.sparse as sp
 
 import approx_chol
-from tests._laplacians import grid_laplacian
+from tests._laplacians import bits, grid_laplacian
 
 
 def _grid(k: int) -> sp.csr_matrix:
@@ -31,13 +31,17 @@ def test_a_spent_timeout_raises_timeout_error_above_and_below_the_gil_threshold(
             approx_chol.factorize(matrix, timeout=0.0)
 
 
-def test_a_timeout_not_reached_builds_the_same_factor():
-    lap = grid_laplacian(30, 30)
+@pytest.mark.parametrize(
+    "kw", [{"timeout": 3600.0}, {"progress": lambda done, total: None}]
+)
+@pytest.mark.parametrize("size", [30, 100])
+def test_a_timeout_not_reached_or_a_progress_callback_builds_the_same_factor(kw, size):
+    lap = grid_laplacian(size, size)
     b = np.zeros(lap.shape[0])
     b[0], b[-1] = 1.0, -1.0
     plain = approx_chol.factorize(lap).apply(b)
-    timed = approx_chol.factorize(lap, timeout=3600.0).apply(b)
-    assert np.array_equal(plain.view(np.uint64), timed.view(np.uint64))
+    heard = approx_chol.factorize(lap, **kw).apply(b)
+    np.testing.assert_array_equal(bits(plain), bits(heard))
 
 
 @pytest.mark.parametrize("timeout", [-1.0, float("nan"), float("inf")])
@@ -73,3 +77,74 @@ def test_ctrl_c_stops_a_large_build_soon_after_the_signal():
     assert raised, "the handler ran"
     # The build stopped at a safe point, well before it would have finished.
     assert ended - start < alone / 2, (ended - start, alone)
+
+
+def _heard(matrix, **kw) -> list[tuple[int, int]]:
+    calls: list[tuple[int, int]] = []
+    approx_chol.factorize(matrix, progress=lambda d, t: calls.append((d, t)), **kw)
+    return calls
+
+
+def test_progress_counts_both_stages_to_a_total_fixed_from_the_first_call():
+    large, small = _grid(1000), grid_laplacian(4, 4)
+    assert large.nnz > 1 << 15 > small.nnz
+    # Below the threshold, the one call at the end; above it, the factor's one block moves it as it goes.
+    for matrix, threads, calls_at_least in ((large, 1, 3), (small, None, 1)):
+        calls = _heard(matrix, threads=threads)
+        total = 2 * matrix.shape[0]
+        assert {t for _, t in calls} == {total}
+        done = [d for d, _ in calls]
+        assert done == sorted(set(done)), "done only grows, and no call repeats it"
+        assert done[-1] == total
+        assert len(calls) >= calls_at_least
+    assert len(_heard(small)) == 1
+
+
+class _Stop(Exception):
+    pass
+
+
+@pytest.mark.parametrize("large", [True, False])
+def test_an_exception_from_progress_stops_the_build_and_is_raised_as_is(large):
+    matrix = _grid(1000) if large else grid_laplacian(4, 4)
+    calls = []
+
+    def stop(done, total):
+        calls.append(done)
+        raise _Stop
+
+    with pytest.raises(_Stop):
+        approx_chol.factorize(matrix, threads=1, progress=stop)
+    # Above the threshold, the first call mid-build stops it; below, the one call comes at the end.
+    total = 2 * matrix.shape[0]
+    assert len(calls) == 1
+    assert (calls[0] < total) if large else (calls[0] == total)
+
+
+def test_a_failed_build_hands_progress_nothing_more():
+    # Many small blocks on one thread. A build without a deadline shows when progress first arrives and when the
+    # build ends; the deadline falls halfway between, so the first call comes before it and the build outlasts it.
+    path = sp.diags([-np.ones(7), 3 * np.ones(8), -np.ones(7)], [-1, 0, 1])
+    matrix = sp.kron(sp.identity(200_000), path, format="csr")
+    clock = {"start": time.monotonic()}
+    heard = []
+    approx_chol.factorize(
+        matrix,
+        threads=1,
+        progress=lambda done, total: heard.append(time.monotonic() - clock["start"]),
+    )
+    timeout = (heard[0] + time.monotonic() - clock["start"]) / 2
+    calls = []
+
+    def progress(done, total):
+        calls.append(done)
+        if len(calls) == 1:
+            # The build passes its deadline meanwhile.
+            time.sleep(max(0.0, timeout - (time.monotonic() - clock["start"])) + 0.05)
+        else:
+            raise _Stop
+
+    clock["start"] = time.monotonic()
+    with pytest.raises(TimeoutError):
+        approx_chol.factorize(matrix, threads=1, timeout=timeout, progress=progress)
+    assert len(calls) == 1
