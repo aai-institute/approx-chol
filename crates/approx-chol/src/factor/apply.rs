@@ -80,10 +80,6 @@ impl<T: Real> ApproxInverse<T> {
         if block.rows() != self.n() {
             return Err(rows_error(block.rows(), self.n()));
         }
-        // An empty system has nothing to solve, and a stack that holds nothing may not be aligned to carve from.
-        if self.n() == 0 {
-            return Ok(());
-        }
         let mut need = |threads| {
             let room = Room::of(self, threads);
             scratch_for(block, PACKING, |width| room.pack(width))

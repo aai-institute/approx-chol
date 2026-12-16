@@ -210,7 +210,7 @@ fn bench_panel_solve(c: &mut Criterion, workers: usize, firms: usize) {
     }
 }
 
-/// Layouts stored column by column on the panel, against `panel_solve`'s interleaved `apply_k*`: below, at and past each pack's width.
+/// Layouts stored column by column on the panel, against `panel_solve`'s interleaved `apply_k*`: below, at and past each pack's width; and 16 columns interleaved, wider than a pack and copied in row chunks, beside 16 column-major ones.
 fn bench_column_layouts(c: &mut Criterion, factor: &ApproxInverse, rhs: &[f64], panel: &str) {
     let mut group = c.benchmark_group("column_layouts");
     group.sample_size(20);
@@ -229,6 +229,13 @@ fn bench_column_layouts(c: &mut Criterion, factor: &ApproxInverse, rhs: &[f64], 
                 group.bench_function(id, |b| timed_columns(b, factor, rhs, k, threads, layout));
             }
         }
+        let id = |name: &str| BenchmarkId::new(format!("{name}_k16_{budget}"), panel);
+        group.bench_function(id("interleaved"), |b| {
+            timed_apply::<16>(b, factor, rhs, threads)
+        });
+        group.bench_function(id("column_major"), |b| {
+            timed_columns(b, factor, rhs, 16, threads, Layout::ColumnMajor)
+        });
     }
     group.finish();
 }

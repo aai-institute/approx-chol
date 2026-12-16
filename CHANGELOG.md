@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** `MatrixMut`, `ColumnMajor`, `Columns` and `LayoutError` are inflight 0.7's `pack` types, re-exported at the same paths; the faer, ndarray and nalgebra blocks come with inflight's features of those names, which this crate's enable. `Columns` takes its element type, `Columns<'s, T, C>`, so the rows it checks are those of the columns it solves; `Columns::new(&mut columns)` infers it. A layout states its fast path through `MatrixMut::layout_mut`.
 - **BREAKING:** `Threads`, `Control` and `Interruption` are inflight 0.7's; a crate that passes its own takes inflight 0.7.
 - `Real` requires `Default`, which inflight's packs fill spare columns with; it is sealed, so no impl breaks.
-- Rows of `[T; K]` wider than 8 are solved in packs of 8 like any copied block, where they were solved in place at once: `scratch` asks at most one pack's, whatever the columns, and no longer overflows for a huge count.
+- Rows of `[T; K]` wider than 8 are solved in packs of 8, copied straight from their rows (inflight 0.7.1), where they were solved in place at once: `scratch` asks at most one pack's, whatever the columns, and no longer overflows for a huge count. `pack_scratch` beyond 8 columns asks what that copy takes, from inflight's `pack_scratch`, the rule `apply` routes by.
 
 ## [0.10.0] - 2026-12-16
 
