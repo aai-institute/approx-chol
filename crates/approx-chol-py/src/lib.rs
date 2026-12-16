@@ -70,8 +70,11 @@ fn build_error(error: BuildError) -> PyErr {
 struct StoredEntries(usize);
 
 impl StoredEntries {
-    /// Stored entries past which a call releases the GIL. Measured: up to 2^15 entries, a handoff to a busy thread costs more than parallel calls gain; the interruptible build's own thread adds 13–30 µs at 2^15, 1–2% of its build.
+    /// Stored entries past which a call releases the GIL. Measured: up to 2^15 entries, a handoff to a busy thread costs more than parallel calls gain.
     const DETACHED_ABOVE: usize = 1 << 15;
+
+    /// Stored entries past which a detached build runs on a thread of its own while the calling thread checks signals every 50 ms, so Ctrl-C interrupts it. Below, a build takes milliseconds, less than that interval: its own thread cost about 100 µs a call at 2^15 (one thread; 35 µs at four), 5% of the build, and saved nothing a signal could use (#608).
+    const INTERRUPTIBLE_ABOVE: usize = 1 << 18;
 
     fn detaches(self) -> bool {
         self.0 > Self::DETACHED_ABOVE
@@ -86,20 +89,20 @@ impl StoredEntries {
         }
     }
 
-    /// As [`detach`](Self::detach), `build` under `limits`; where it releases the GIL, a signal interrupts it too.
+    /// As [`detach`](Self::detach), `build` under `limits`; past [`INTERRUPTIBLE_ABOVE`](Self::INTERRUPTIBLE_ABOVE) entries a signal interrupts it too.
     fn interruptible<T: Send>(
         self,
         py: Python<'_>,
         limits: &Limits,
         build: impl FnOnce(Control<'_, Build>) -> PyResult<T> + Send,
     ) -> PyResult<T> {
-        if self.detaches() {
+        if self.0 > Self::INTERRUPTIBLE_ABOVE {
             interruptible(py, |signal| {
                 let interrupt = (signal, limits);
                 build(Control::new(&interrupt, &()))
             })
         } else {
-            build(Control::new(limits, &()))
+            self.detach(py, || build(Control::new(limits, &())))
         }
     }
 }

@@ -254,8 +254,8 @@ def factorize(
     factors its own matrix; any other object is read as the CSR its
     ``indptr``, ``indices``, ``data`` and ``shape`` state. An error's
     ``position`` is in the CSR read. Copies the arrays, then releases the
-    GIL to check and factor the copy above 32768 stored entries, where
-    Ctrl-C interrupts it too. Both stages run at ``threads``, which the
+    GIL to check and factor the copy above 32768 stored entries; above
+    262144, where a build takes long enough, Ctrl-C interrupts it too. Both stages run at ``threads``, which the
     operator then holds; every budget builds to the same bits.
 
     Args:
@@ -278,7 +278,7 @@ def factorize(
             representable range.
         TimeoutError: If the build ran past ``timeout``.
         KeyboardInterrupt: If a signal, such as Ctrl-C, interrupted a build
-            above 32768 stored entries.
+            above 262144 stored entries.
         ValueError: If the matrix is not 2-D, an array has a dtype it cannot
             carry or is not 1-D, ``threads`` is outside ``[1, 2**64 - 1]``, or
             ``timeout`` is negative, not finite, or too large to hold as a

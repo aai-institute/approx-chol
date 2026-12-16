@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** `Threads`, `Control` and `Interruption` are inflight 0.7's; a crate that passes its own takes inflight 0.7.
 - `Real` requires `Default`, which inflight's packs fill spare columns with; it is sealed, so no impl breaks.
 - Rows of `[T; K]` wider than 8 are solved in packs of 8, copied straight from their rows (inflight 0.7.1), where they were solved in place at once: `scratch` asks at most one pack's, whatever the columns, and no longer overflows for a huge count. `pack_scratch` beyond 8 columns asks what that copy takes, from inflight's `pack_scratch`, the rule `apply` routes by.
+- Python `factorize` between 32768 and 262144 stored entries builds on the calling thread with the GIL released, about 100 µs a call faster at 32768 (#608); Ctrl-C interrupts a build only above 262144, and below it raises once the build, a few milliseconds, returns.
 
 ## [0.10.0] - 2026-12-16
 
