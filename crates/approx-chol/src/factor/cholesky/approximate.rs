@@ -11,8 +11,10 @@ use crate::factor::sign::Sign;
 #[cfg(feature = "serde")]
 use crate::factor::within_one;
 use crate::sgdd::FactorTail;
+use crate::Stage;
 use crate::{narrow, Batch, Index, Real};
 use graph::{EliminationGraph, Landings};
+use inflight::Interruption;
 use ordering::MinDegreeOrder;
 
 /// A task's AC or AC2 elimination; small blocks reuse its buffers (malloc was 17% of 20-vertex covers).
@@ -38,10 +40,11 @@ impl<T: Real, I: Index> CliqueTreeElimination<T, I> {
         sign: S,
         draws: Xoshiro256PlusPlus,
         tail: Option<FactorTail<'_, T>>,
-    ) -> (ApproximateCholesky<T, I>, Option<usize>) {
+        stage: Stage<'_>,
+    ) -> Result<(ApproximateCholesky<T, I>, Option<usize>), Interruption> {
         match &mut self.0 {
-            ByCopies::Ac(elimination) => elimination.eliminate(m, sign, draws, tail),
-            ByCopies::Ac2(elimination) => elimination.eliminate(m, sign, draws, tail),
+            ByCopies::Ac(elimination) => elimination.eliminate(m, sign, draws, tail, stage),
+            ByCopies::Ac2(elimination) => elimination.eliminate(m, sign, draws, tail, stage),
         }
     }
 }
@@ -69,16 +72,35 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         }
     }
 
+    /// As [`CliqueTreeElimination::eliminate`]; `stage` may stop it every [`Stage::every_pivots`], a large block's buffers freed all the same.
     fn eliminate<S: Sign<T, I>>(
         &mut self,
         m: Sdd<T, I>,
         sign: S,
+        draws: Xoshiro256PlusPlus,
+        tail: Option<FactorTail<'_, T>>,
+        stage: Stage<'_>,
+    ) -> Result<(ApproximateCholesky<T, I>, Option<usize>), Interruption> {
+        let room = EliminationGraph::<T, I, C>::room(&m);
+        let n = room.len();
+        let eliminated = self.pivots(m, room, sign, draws, tail, stage);
+        if n > REUSED_UP_TO {
+            *self = Self::new(self.copies);
+        }
+        eliminated
+    }
+
+    fn pivots<S: Sign<T, I>>(
+        &mut self,
+        m: Sdd<T, I>,
+        room: Vec<u32>,
+        sign: S,
         mut draws: Xoshiro256PlusPlus,
         tail: Option<FactorTail<'_, T>>,
-    ) -> (ApproximateCholesky<T, I>, Option<usize>) {
+        stage: Stage<'_>,
+    ) -> Result<(ApproximateCholesky<T, I>, Option<usize>), Interruption> {
         let (slots, ground, gauge) = (m.n(), m.ground(), m.gauge(tail));
         let never = ground.or(gauge);
-        let room = EliminationGraph::<T, I, C>::room(&m);
         let n = room.len();
         let first = (n > PHASED_FROM)
             .then(|| LocalMinima::of(&m, &room, never))
@@ -88,10 +110,10 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
                 self.graph.load(&m, &room, self.copies);
                 drop((m, room));
                 let steps = ApproximateCholesky::with_capacity(n, 0);
-                self.pivot_rest(steps, (never, n), sign, &mut draws, slots)
+                self.pivot_rest(steps, (never, n), sign, &mut draws, stage, slots)?
             }
             Some(first) => {
-                let steps = self.pivot_first((m, room), &first, sign, &mut draws, slots);
+                let steps = self.pivot_first(m, room, &first, sign, &mut draws, stage)?;
                 // The graph left numbers the vertices left by `first`'s ids, which keep their order, so the ground stays past the slots.
                 let from = steps.ends();
                 let mut vertices = Vec::with_capacity(first.left);
@@ -102,7 +124,8 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
                 );
                 let slots = slots - (n - first.left);
                 drop(first);
-                let (mut steps, left) = self.pivot_rest(steps, (never, n), sign, &mut draws, slots);
+                let (mut steps, left) =
+                    self.pivot_rest(steps, (never, n), sign, &mut draws, stage, slots)?;
                 steps.renumber(from, |v| vertices[v.index()]);
                 (steps, vertices[left].index())
             }
@@ -111,10 +134,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         steps.neighbors.shrink_to_fit();
         steps.coefficients.shrink_to_fit();
         let pinned = ground.is_none().then_some(left);
-        if n > REUSED_UP_TO {
-            *self = Self::new(self.copies);
-        }
-        (steps, pinned)
+        Ok((steps, pinned))
     }
 
     /// The graph's vertices in minimum-degree order but `never`, or the order's last, keys scaled for `scale_n` vertices; returns the steps and the vertex left.
@@ -124,8 +144,9 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         (never, scale_n): (Option<usize>, usize),
         sign: S,
         draws: &mut Xoshiro256PlusPlus,
+        stage: Stage<'_>,
         slots: usize,
-    ) -> (ApproximateCholesky<T, I>, usize) {
+    ) -> Result<(ApproximateCholesky<T, I>, usize), Interruption> {
         let pivots = self.graph.n() - 1;
         let edge_ends = self.graph.edge_ends();
         let queue = |v| Some(v) != never;
@@ -133,20 +154,21 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             .load(&self.graph, self.copies, queue, edge_ends, scale_n);
         steps.neighbors.reserve_exact(edge_ends);
         steps.coefficients.reserve_exact(edge_ends);
-        self.pivot_all(draws, &mut steps, slots, sign, pivots);
+        self.pivot_all(draws, stage, &mut steps, slots, sign, pivots)?;
         let left = never.unwrap_or_else(|| self.order.next_vertex());
-        (steps, left)
+        Ok((steps, left))
     }
 
     #[inline(never)] // Inlined, its codegen moves with the buffer handling: grids +1-3%.
     fn pivot_all<S: Sign<T, I>>(
         &mut self,
         draws: &mut Xoshiro256PlusPlus,
+        stage: Stage<'_>,
         steps: &mut ApproximateCholesky<T, I>,
         slots: usize,
         sign: S,
         pivots: usize,
-    ) {
+    ) -> Result<(), Interruption> {
         let Self {
             copies: split,
             graph,
@@ -156,6 +178,8 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         } = self;
         let mut landings = Landings::default();
         for remaining in (0..pivots).rev() {
+            // Counted up, so the first pivot, which a check just covered, never checks.
+            stage.every_pivots(pivots - 1 - remaining)?;
             let v = order.next_vertex();
             fill.clear();
             let row = graph.neighbors(v);
@@ -172,18 +196,20 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             // Its own pass: chained onto the neighbors, it cost unsigned 16-vertex paths +5-8%.
             order.update(graph, clique.dropped());
         }
+        Ok(())
     }
 
     /// Pivots `first`'s vertices by row length, then ground edge, then index, each star its row of `m`, their fill staged with `m`'s other edges and merged as it grows; loads the graph with the merged pairs.
     fn pivot_first<S: Sign<T, I>>(
         &mut self,
-        (m, room): (Sdd<T, I>, Vec<u32>),
+        m: Sdd<T, I>,
+        room: Vec<u32>,
         first: &LocalMinima,
         sign: S,
         draws: &mut Xoshiro256PlusPlus,
-        slots: usize,
-    ) -> ApproximateCholesky<T, I> {
-        let (n, split) = (room.len(), self.copies);
+        stage: Stage<'_>,
+    ) -> Result<ApproximateCholesky<T, I>, Interruption> {
+        let (n, slots, split) = (room.len(), m.n(), self.copies);
         let row = |v: usize| room[v] as usize - 1;
         // By row length and its ground edge, which the column drops, as minimum degree would take them: in index order the solve's column kinds alternate and mispredict, apply ×1.75–2.15 on panels.
         let mut order: Vec<I> = (0..n)
@@ -224,6 +250,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         let Self { clique, fill, .. } = self;
         let (mut begin, mut run) = (0, 0);
         for (p, v) in order.iter().map(|v| v.index()).enumerate() {
+            stage.every_pivots(p)?;
             if lengths.get(run + 1).is_some_and(|&(first, _)| first == p) {
                 run += 1;
             }
@@ -256,7 +283,9 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             );
         }
         self.graph.load_merged(&staged, first.left, split);
-        steps
+        // The merge and the load ran unchecked: a safe point before the rest's first pivot, which never checks.
+        stage.check()?;
+        Ok(steps)
     }
 }
 
@@ -614,6 +643,20 @@ mod tests {
     use crate::storage::{Rows, UpperAdjacency};
     use crate::widen;
 
+    /// `m`, eliminated by `elimination` under a default control.
+    fn eliminated<T: Real, I: Index, S: Sign<T, I>>(
+        elimination: &mut CliqueTreeElimination<T, I>,
+        m: Sdd<T, I>,
+        sign: S,
+        draws: Xoshiro256PlusPlus,
+        tail: Option<FactorTail<'_, T>>,
+    ) -> (ApproximateCholesky<T, I>, Option<usize>) {
+        crate::stage::unheard_stage(crate::Threads::All, 0, |stage| {
+            elimination.eliminate(m, sign, draws, tail, stage)
+        })
+        .expect("a default control never interrupts")
+    }
+
     /// Every vertex left, numbered by itself.
     fn none_first(n: u32) -> LocalMinima {
         LocalMinima {
@@ -736,8 +779,8 @@ mod tests {
         );
         let ground = m.n() as u32;
         let (steps, pinned) = match m.layout() {
-            Layout::Signed => elimination.eliminate(m, Signed { ground }, draws, tail),
-            _ => elimination.eliminate(m, Unsigned, draws, tail),
+            Layout::Signed => eliminated(&mut elimination, m, Signed { ground }, draws, tail),
+            _ => eliminated(&mut elimination, m, Unsigned, draws, tail),
         };
         let keys: Vec<_> = (steps.headers[..gone].iter())
             .map(|h| h.vertex.index())
@@ -863,8 +906,13 @@ mod tests {
                     .collect();
                 let mut y = apply(&x);
                 let draws = Xoshiro256PlusPlus::seed_from_u64(5);
-                let (steps, pinned) =
-                    CliqueTreeElimination::new(None).eliminate(m, Unsigned, draws, None);
+                let (steps, pinned) = eliminated(
+                    &mut CliqueTreeElimination::new(None),
+                    m,
+                    Unsigned,
+                    draws,
+                    None,
+                );
                 assert_eq!(pinned.is_none(), grounded, "{label}");
                 steps.substitute(&mut y, pinned);
                 let shift = pinned.map_or(0.0, |p| x[p]);
@@ -1228,8 +1276,8 @@ mod tests {
     ) -> bool {
         let draws = Xoshiro256PlusPlus::seed_from_u64(seed);
         let (ground, new) = (signed.n() as u32, || CliqueTreeElimination::new(copies));
-        let (z, z_pin) = new().eliminate(sddm, Unsigned, draws.clone(), None);
-        let (s, s_pin) = new().eliminate(signed, Signed { ground }, draws, None);
+        let (z, z_pin) = eliminated(&mut new(), sddm, Unsigned, draws.clone(), None);
+        let (s, s_pin) = eliminated(&mut new(), signed, Signed { ground }, draws, None);
         let bits = |c: T| widen(c).to_bits();
         let headers = |steps: &ApproximateCholesky<T, u32>| -> Vec<_> {
             (steps.headers.iter())

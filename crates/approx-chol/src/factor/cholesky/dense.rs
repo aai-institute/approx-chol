@@ -4,14 +4,21 @@ use crate::factor::sdd::{Layout, Sdd};
 use crate::factor::sign::cancel;
 use crate::factor::within_one;
 use crate::sgdd::FactorTail;
-use crate::{Batch, Index, Real};
+use std::ops::Range;
 
-/// GTH on the packed lower `M`, the surplus as a last row `−s`, a floating `M`'s gauge moved last, both dropped (`d − Σl²` reached 7e-2 on within's grounded dumps, GTH 3e-15, for 11-80% more time); returns unit lower `L` with `D⁻¹` on its diagonal, and the gauge.
+use crate::{Batch, Index, Real, Stage};
+use inflight::Interruption;
+
+/// Blocks past this many vertices check before each column but the first, which the block's own check just passed: column `c` of `m` costs about `(m − c)·c` multiply-adds, so `m` checks against `m³/6` cost nothing, and a block within it eliminates in under 0.1 ms.
+const CHECKED_ABOVE: usize = 64;
+
+/// GTH on the packed lower `M`, the surplus as a last row `−s`, a floating `M`'s gauge moved last, both dropped (`d − Σl²` reached 7e-2 on within's grounded dumps, GTH 3e-15, for 11-80% more time); returns unit lower `L` with `D⁻¹` on its diagonal, and the gauge. `stage` may stop a block past [`CHECKED_ABOVE`] vertices before each column after its first.
 pub(super) fn factor<T: Real, I: Index>(
     matrix: &Sdd<T, I>,
     tail: Option<FactorTail<'_, T>>,
     values: &mut Vec<T>,
-) -> (Vec<T>, Option<usize>) {
+    stage: Stage<'_>,
+) -> Result<(Vec<T>, Option<usize>), Interruption> {
     let (n, signed) = (matrix.n(), matrix.layout() == Layout::Signed);
     let pin = (matrix.floats()).then(|| tail.map_or(n - 1, FactorTail::largest));
     let m = n - usize::from(pin.is_some());
@@ -30,9 +37,22 @@ pub(super) fn factor<T: Real, I: Index>(
     };
     matrix.grounded_edges(|i, j, w| entry(i.index(), j.index(), -w));
     let (matrix, inverse_pivots) = values.split_at_mut(packed);
-    match signed {
-        false => eliminate::<T, false>(matrix, inverse_pivots, m),
-        true => eliminate::<T, true>(matrix, inverse_pivots, m),
+    let mut gains = vec![T::zero(); if signed { m } else { 0 }];
+    let mut columns = |columns: Range<usize>| match signed {
+        false => eliminate::<T, false>(matrix, inverse_pivots, &mut gains, m, columns),
+        true => eliminate::<T, true>(matrix, inverse_pivots, &mut gains, m, columns),
+    };
+    // A column at a time only where checks are due: a fallible column loop cost small blocks ~1.5% more instructions.
+    match n > CHECKED_ABOVE {
+        false => columns(0..m),
+        true => {
+            for col in 0..m {
+                if col > 0 {
+                    stage.check()?;
+                }
+                columns(col..col + 1);
+            }
+        }
     }
     for row in 0..m {
         let start = row_start(row);
@@ -46,13 +66,18 @@ pub(super) fn factor<T: Real, I: Index>(
         columns_within_one(&factor, m),
         "an |L| column sums past one"
     );
-    (factor, pin)
+    Ok((factor, pin))
 }
 
-/// Left-looking GTH over `m` columns into the inverse pivots, the surplus row `m` updated as any other; `SIGNED` entries may be positive, each update adding what it [`cancel`]s to both its rows' surplus.
-fn eliminate<T: Real, const SIGNED: bool>(matrix: &mut [T], inverse_pivots: &mut [T], m: usize) {
-    let mut gains = vec![T::zero(); if SIGNED { m } else { 0 }];
-    for col in 0..m {
+/// Left-looking GTH over `columns` of `m` into the inverse pivots, every earlier column done, the surplus row `m` updated as any other; `SIGNED` entries may be positive, each update adding what it [`cancel`]s to both its rows' surplus, kept in `gains`.
+fn eliminate<T: Real, const SIGNED: bool>(
+    matrix: &mut [T],
+    inverse_pivots: &mut [T],
+    gains: &mut [T],
+    m: usize,
+    columns: Range<usize>,
+) {
+    for col in columns {
         let pivot_row = row_start(col);
         let mut diagonal = T::zero();
         for row in col + 1..=m {

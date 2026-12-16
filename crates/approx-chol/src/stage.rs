@@ -36,6 +36,9 @@ impl Reports for Build {
     }
 }
 
+/// Pivots between two safe points of a pivot loop. `wallclock_banded` (160k vertices, one block): a check at every pivot retires 0.70% more instructions than none, at every 2⁸th 0.02%, within the 0.2% spread, and its pivots take about 0.3 µs each, so a stop lands within about 0.1 ms.
+const PIVOTS_PER_CHECK: usize = 1 << 8;
+
 /// A stage of a build under way: its scope, where it may be interrupted, its count of `vertices`, which its progress runs to, and the threads its work may use, which a nested task narrows.
 #[derive(Clone, Copy)]
 pub(crate) struct Stage<'s> {
@@ -94,6 +97,11 @@ impl Stage<'_> {
         self.threads
     }
 
+    /// The same stage, its work on `threads`: a task's nested budget.
+    pub(crate) fn on(self, threads: Threads) -> Self {
+        Self { threads, ..self }
+    }
+
     /// A safe point.
     ///
     /// # Errors
@@ -116,6 +124,18 @@ impl Stage<'_> {
         let made = make()?;
         self.advance(vertices);
         Ok(made)
+    }
+
+    /// A safe point at every [`PIVOTS_PER_CHECK`]-th of a loop's pivots, `pivot` counting them, but never at its first, which a check just passed, the block's own or the one after a first phase's merge: a block of fewer pivots checks only before it.
+    ///
+    /// # Errors
+    /// The call's interruption, once one has interrupted it.
+    #[inline]
+    pub(crate) fn every_pivots(self, pivot: usize) -> Result<(), Interruption> {
+        match pivot % PIVOTS_PER_CHECK == PIVOTS_PER_CHECK - 1 {
+            true => self.check(),
+            false => Ok(()),
+        }
     }
 
     /// Counts `vertices` more done, which the scope hears once a step of them is.
