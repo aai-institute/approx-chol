@@ -273,9 +273,11 @@ def factorize(
         progress: Called as ``progress(done, total)`` on the calling thread:
             ``total`` is ``2 * n``, the vertices of both stages, fixed from
             the first call, and ``done`` only grows, ending at ``total``.
-            Above 32768 stored entries it is called at most every 50 ms
-            while the build runs, else once at its end; an exception it
-            raises stops the build and is raised as is.
+            Above 32768 stored entries, the caller polls about every 50 ms
+            and reports changes. On success it reports any remaining progress
+            immediately, even within 50 ms of the previous callback. At or
+            below the threshold it calls back once on success. Exceptions
+            from the callback stop the build and propagate to the caller.
 
     Raises:
         InputError: If the matrix is not square or symmetric, has a value
