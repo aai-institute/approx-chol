@@ -1,4 +1,6 @@
+# ruff: noqa: E401, E402, E702
 """The #606/#618 workload's matrices, by name: CASES[name] = (make, calls per run)."""
+
 import numpy as np, scipy.sparse as sp
 
 
@@ -13,7 +15,11 @@ def banded(n, half, blocks=1):
 
 def signed(n, half):
     offs = [k for k in range(-half, half + 1) if k]
-    A = sp.diags([np.where(np.arange(n - abs(k)) % 7 == 0, 1.0, -1.0) for k in offs], offs, format="csr")
+    A = sp.diags(
+        [np.where(np.arange(n - abs(k)) % 7 == 0, 1.0, -1.0) for k in offs],
+        offs,
+        format="csr",
+    )
     d = np.asarray(abs(A).sum(axis=1)).ravel() + 1e-3
     return (A + sp.diags(d)).tocsr()
 
@@ -24,12 +30,19 @@ def ba(n, m, seed=0):
     for v in range(m, n):
         picks = set()
         while len(picks) < m:
-            picks.add(repeated[rng.integers(len(repeated))] if repeated else targets[rng.integers(len(targets))])
+            picks.add(
+                repeated[rng.integers(len(repeated))]
+                if repeated
+                else targets[rng.integers(len(targets))]
+            )
         for u in picks:
-            rows.append(v); cols.append(u)
-        repeated.extend(picks); repeated.extend([v] * m)
+            rows.append(v)
+            cols.append(u)
+        repeated.extend(picks)
+        repeated.extend([v] * m)
     W = sp.coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
-    W = (W + W.T).tocsr(); W.data[:] = 1.0
+    W = (W + W.T).tocsr()
+    W.data[:] = 1.0
     d = np.asarray(W.sum(axis=1)).ravel() + 1e-3
     return (sp.diags(d) - W).tocsr()
 
