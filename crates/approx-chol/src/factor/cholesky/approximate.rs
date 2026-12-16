@@ -1173,7 +1173,7 @@ mod tests {
     #[test]
     fn gather_bits_follow_split_lanes() {
         let u = f64::EPSILON / 2.0;
-        let sign = |i: usize| if i % 2 == 0 { 1.0 } else { -1.0 };
+        let sign = |i: usize| if i.is_multiple_of(2) { 1.0 } else { -1.0 };
         let mut y: Vec<f64> = (0..10).map(|i| sign(i) * (1 + i % 3) as f64 * u).collect();
         (y[0], y[5], y[9]) = (1.0, -1.0, u);
         let plain = y[..9].iter().fold(u, |sum, &y| sum + (y + u * 0.1) * 0.1);

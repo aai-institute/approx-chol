@@ -17,6 +17,10 @@ exclude = ["fuzz"]
 [lints.rust]
 unsafe_code = "deny"
 
+# Fires from the 1.88 MSRV on; `as_chunks` in the hot loops it names waits for a measurement (#610).
+[lints.clippy]
+chunks_exact_to_as_chunks = "allow"
+
 [dependencies]
 dyn-stack = { version = "0.13.2", default-features = false, features = ["alloc"] }
 inflight = { version = "0.6.0", features = ["rayon"] }
