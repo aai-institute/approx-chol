@@ -124,7 +124,7 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
     }
 }
 
-/// Each block in turn, a folded one settled by [`Folded::settle`] on one pass over `V`'s columns, which none takes when none is folded. `stage` may stop it before that pass and before each settle, and counts each folded block once it settles.
+/// Each block in turn, a folded one settled by [`Folded::settle`] on one pass over `V`'s columns, which none takes when none is folded. `stage` may stop it before that pass and before a settle, as [`Stage::block`](crate::Stage::block) checks, and counts each folded block once it settles.
 fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     settling: Cut<'p, I, T, Settling<'p, T, I>>,

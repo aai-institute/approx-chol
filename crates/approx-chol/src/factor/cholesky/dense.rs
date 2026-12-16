@@ -9,7 +9,7 @@ use std::ops::Range;
 use crate::{Batch, Index, Real, Stage};
 use inflight::Interruption;
 
-/// Blocks past this many vertices check before each column but the first, which the block's own check just passed: column `c` of `m` costs about `(m − c)·c` multiply-adds, so `m` checks against `m³/6` cost nothing, and a block within it eliminates in under 0.1 ms.
+/// Blocks past this many vertices check before each column but the first, which follows the safe points before the block: column `c` of `m` costs about `(m − c)·c` multiply-adds, so `m` checks against `m³/6` cost nothing, and a block within it eliminates in under 0.1 ms.
 const CHECKED_ABOVE: usize = 64;
 
 /// GTH on the packed lower `M`, the surplus as a last row `−s`, a floating `M`'s gauge moved last, both dropped (`d − Σl²` reached 7e-2 on within's grounded dumps, GTH 3e-15, for 11-80% more time); returns unit lower `L` with `D⁻¹` on its diagonal, and the gauge. `stage` may stop a block past [`CHECKED_ABOVE`] vertices before each column after its first.

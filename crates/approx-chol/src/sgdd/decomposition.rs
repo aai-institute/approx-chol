@@ -174,7 +174,7 @@ impl<A, I: Index> Cuts<A, I> {
         };
         self.blocks(components, threads, whole, |assembly, split| {
             let blocks = split.map(0..components.coupled.len(), |k, _, threads| {
-                // Checked before the cut: once stopped, no further block is copied.
+                // Checked before the cut as `Stage::block` checks: once a check fails, no further block is copied.
                 stage.block(components.component(k).len(), || {
                     let (vertices, entries) = assembly.cut(k);
                     block(vertices, entries, stage.on(threads))

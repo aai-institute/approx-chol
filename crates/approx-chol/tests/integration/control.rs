@@ -174,6 +174,20 @@ fn a_factor_stops_at_the_next_block_and_counts_the_blocks_before() {
     );
 }
 
+/// 4096 two-vertex blocks on one thread, the flag raised at the first report, 8 vertices in: the check that sees it comes within 32 vertices, and every block after fails its own, so at most 4 more reports come.
+#[test]
+fn small_blocks_stop_once_a_check_sees_the_flag() {
+    let (ptrs, cols, vals) = paths(4096, 2);
+    let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
+    let csr = CsrRef::new(8192, &ptrs, &cols, &vals).unwrap();
+    let reduced = Sgdd::reduce(csr, ScalingPolicy::default(), ONE, none()).unwrap();
+    let recorder = Recorder::stopping_after(1);
+    let factored = reduced.factor(Config::default(), ONE, recorder.control());
+    assert_eq!(interrupted(factored), Some(Interruption::Requested));
+    let progress = recorder.progress.lock().unwrap();
+    assert!((1..=5).contains(&progress.len()), "{progress:?}");
+}
+
 #[test]
 fn progress_runs_to_every_vertex_isolated_ones_included() {
     let gram = Disjoint::new(&[50, 1, 30, 1, 20], |_| false);
@@ -569,7 +583,8 @@ fn exactly_formed() -> Complement {
 
 #[test]
 fn an_exact_form_stops_before_a_kept_row_and_inside_one() {
-    for before in [2, 3] {
+    // The stage's check, then the first kept row's: its block, of 8 vertices, checks before itself only with 32 due.
+    for before in [1, 2] {
         stops_inside_its_block("form", before, |c| {
             exactly_formed().form(Config::default(), ONE, c)
         });

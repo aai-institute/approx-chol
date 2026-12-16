@@ -39,7 +39,7 @@ impl Reports for Build {
 /// Pivots between two safe points of a pivot loop. `wallclock_banded` (160k vertices, one block): a check at every pivot retires 0.70% more instructions than none, at every 2⁸th 0.02%, within the 0.2% spread, and its pivots take about 0.3 µs each, so a stop lands within about 0.1 ms.
 const PIVOTS_PER_CHECK: usize = 1 << 8;
 
-/// Vertices a thread makes between two safe points before blocks: a block this large or larger checks before itself, smaller ones once those since the thread's last check reach it. `pairs1m` (500k two-vertex blocks, one thread) under a deadline: a check before every block, its clock read, cost 18 ns a block in reduce and 9 in factor; 32 vertices are 1–4 µs of work.
+/// Fewer vertices of blocks than this run on a thread between two of its safe points before blocks: a block checks before itself once its vertices and those made since the thread's last such check reach it, so one this large always does, and a failed check leaves every later block on the thread checking. Larger work has safe points inside its blocks. `pairs1m` (500k two-vertex blocks, one thread) under a deadline: a check before every block, its clock read, cost 18 ns a block in reduce and 9 in factor; 32 vertices are 1–4 µs of work there.
 const VERTICES_PER_CHECK: u64 = 32;
 
 /// A stage of a build under way: its scope, where it may be interrupted, its count of `vertices`, which its progress runs to, and the threads its work may use, which a nested task narrows.
@@ -60,7 +60,7 @@ pub(crate) struct Stage<'s> {
 struct Slot {
     /// Vertices done that the scope has not heard.
     unheard: AtomicU64,
-    /// Vertices made since the thread's last safe point before a block; a thread of another pool sharing the slot may lose a count, which only moves a check.
+    /// Vertices of blocks begun since the thread's last safe point before a block, [`VERTICES_PER_CHECK`]'s count; a thread of another pool sharing the slot may lose one, which only moves a check.
     unchecked: AtomicU64,
 }
 
@@ -118,7 +118,7 @@ impl<'s> Stage<'s> {
         self.scope.check()
     }
 
-    /// One block of `vertices`, as `make` makes it after a safe point if one is due ([`VERTICES_PER_CHECK`]), counted once it is made.
+    /// One block of `vertices`, as `make` makes it after a safe point when [`VERTICES_PER_CHECK`] makes one due, counted once it is made.
     ///
     /// # Errors
     /// The call's interruption, once one has interrupted it, or `make`'s error.
@@ -142,11 +142,13 @@ impl<'s> Stage<'s> {
         make: impl FnOnce() -> Result<R, E>,
         done: impl FnOnce(&R) -> bool,
     ) -> Result<R, E> {
-        let slot = self.slot();
-        let unchecked = slot.unchecked.load(Relaxed) + vertices as u64;
+        let (slot, vertices) = (self.slot(), vertices as u64);
+        let unchecked = slot.unchecked.load(Relaxed) + vertices;
         if unchecked >= VERTICES_PER_CHECK {
-            slot.unchecked.store(0, Relaxed);
+            // Due until a check passes, so after an interruption every block fails its own.
+            slot.unchecked.store(VERTICES_PER_CHECK, Relaxed);
             self.check()?;
+            slot.unchecked.store(vertices, Relaxed);
         } else {
             slot.unchecked.store(unchecked, Relaxed);
         }
@@ -157,7 +159,7 @@ impl<'s> Stage<'s> {
         Ok(made)
     }
 
-    /// A safe point at every [`PIVOTS_PER_CHECK`]-th of a loop's pivots, `pivot` counting them, but never at its first, which a check just passed, the block's own or the one after a first phase's merge: a block of fewer pivots checks only before it.
+    /// A safe point at every [`PIVOTS_PER_CHECK`]-th of a loop's pivots, `pivot` counting them, but never at its first, which follows the safe points before its block or the one after a first phase's merge: a block of fewer pivots has none inside.
     ///
     /// # Errors
     /// The call's interruption, once one has interrupted it.
@@ -175,19 +177,15 @@ impl<'s> Stage<'s> {
     }
 
     /// Counts `vertices` more done on `slot`, which the scope hears once a step of them is.
-    fn advance(self, slot: &Slot, vertices: usize) {
+    fn advance(self, slot: &Slot, vertices: u64) {
         let unheard = &slot.unheard;
-        let total = unheard.load(Relaxed) + vertices as u64;
-        if total < self.step {
-            // Not an atomic add, which cost a factor of 2-vertex blocks 1–2 ns a block: a count a
-            // thread sharing the slot adds meanwhile may be lost, never doubled, and the stage's
-            // end counts every vertex.
-            unheard.store(total, Relaxed);
-            return;
+        if unheard.fetch_add(vertices, Relaxed) + vertices >= self.step {
+            // A thread sharing the slot may have taken them since.
+            match unheard.swap(0, Relaxed) {
+                0 => {}
+                by => self.scope.advance(by, Some(self.vertices)),
+            }
         }
-        // A thread sharing the slot may have taken some since.
-        let by = unheard.swap(0, Relaxed) + vertices as u64;
-        self.scope.advance(by, Some(self.vertices));
     }
 }
 
