@@ -155,7 +155,7 @@ impl<A, I: Index> Partitioned<A, I> {
 }
 
 impl<A, I: Index> Cuts<A, I> {
-    /// Each coupled component as `block` makes it, in component order, the assembly freed; a connected input moves its assembly in whole. `stage` may stop it before each block and counts each block's vertices once it is made.
+    /// Each coupled component as `block` makes it, in component order, the assembly freed; a connected input moves its assembly in whole. `stage` may stop it before a block, as [`Stage::block`] checks, and counts each block's vertices once it is made.
     pub(super) fn extract<'p, T: Real, B: Send>(
         self,
         components: &'p Components<I, T>,
@@ -174,7 +174,7 @@ impl<A, I: Index> Cuts<A, I> {
         };
         self.blocks(components, threads, whole, |assembly, split| {
             let blocks = split.map(0..components.coupled.len(), |k, _, threads| {
-                // Checked before the cut: once stopped, no further block is copied.
+                // Checked before the cut as `Stage::block` checks: once a check fails, no further block is copied.
                 stage.block(components.component(k).len(), || {
                     let (vertices, entries) = assembly.cut(k);
                     block(vertices, entries, stage.on(threads))
@@ -383,7 +383,7 @@ pub(crate) struct Packed<B, T> {
 }
 
 impl<B: Send, T> Packed<B, T> {
-    /// Each block as `f` makes it, a block a task within the stage's threads, each on the budget its task leaves it; `stage` may stop it before each block and counts each block's vertices once it is made.
+    /// Each block as `f` makes it, a block a task within the stage's threads, each on the budget its task leaves it; `stage` may stop it before a block, as [`Stage::block`] checks, and counts each block's vertices once it is made.
     pub(crate) fn map<C: Send>(
         self,
         stage: Stage<'_>,

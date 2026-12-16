@@ -174,6 +174,20 @@ fn a_factor_stops_at_the_next_block_and_counts_the_blocks_before() {
     );
 }
 
+/// 4096 two-vertex blocks on one thread, the flag raised at the first report, 8 vertices in: the check that sees it comes within 32 vertices, and every block after fails its own, so at most 4 more reports come.
+#[test]
+fn small_blocks_stop_once_a_check_sees_the_flag() {
+    let (ptrs, cols, vals) = paths(4096, 2);
+    let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
+    let csr = CsrRef::new(8192, &ptrs, &cols, &vals).unwrap();
+    let reduced = Sgdd::reduce(csr, ScalingPolicy::default(), ONE, none()).unwrap();
+    let recorder = Recorder::stopping_after(1);
+    let factored = reduced.factor(Config::default(), ONE, recorder.control());
+    assert_eq!(interrupted(factored), Some(Interruption::Requested));
+    let progress = recorder.progress.lock().unwrap();
+    assert!((1..=5).contains(&progress.len()), "{progress:?}");
+}
+
 #[test]
 fn progress_runs_to_every_vertex_isolated_ones_included() {
     let gram = Disjoint::new(&[50, 1, 30, 1, 20], |_| false);
@@ -550,8 +564,8 @@ fn a_gram_block_is_counted_once_it_settles() {
 fn an_exact_form_checks_every_few_thousand_eliminated_rows() {
     let reduced = exactly_formed();
     let checks = checks(|c| reduced.form(Config::default(), ONE, c));
-    // The stage's, the block's, the first kept row's, then one per 4096 eliminated rows a kept row meets.
-    assert!((3 + 8 * 2..=3 + 8 * 3).contains(&checks), "{checks}");
+    // The stage's, the first kept row's, then one per 4096 eliminated rows a kept row meets; the block, of 8 vertices, is too small to check before itself.
+    assert!((2 + 8 * 2..=2 + 8 * 3).contains(&checks), "{checks}");
 }
 
 /// 8 kept vertices, which form densely, so exactly; each meets about 10⁴ of the 2·10⁴ eliminated.
@@ -569,7 +583,8 @@ fn exactly_formed() -> Complement {
 
 #[test]
 fn an_exact_form_stops_before_a_kept_row_and_inside_one() {
-    for before in [2, 3] {
+    // The stage's check, then the first kept row's: its block, of 8 vertices, checks before itself only with 32 due.
+    for before in [1, 2] {
         stops_inside_its_block("form", before, |c| {
             exactly_formed().form(Config::default(), ONE, c)
         });
