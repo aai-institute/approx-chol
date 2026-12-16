@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use inflight::{parallel::Threads, Interruption, Reports, Scope};
+use inflight::{parallel::Threads, Interruption, Reports, Scope, Tally};
 
 /// Which part of a build a scope is: the root of each staged call, and the one-shot call above its two stages. A stage counts each block's vertices once the block is made, a pivot loop's as it passes each safe point, heard about a thousandth of them at a time however many blocks there are, and every vertex once it completes.
 #[non_exhaustive]
@@ -34,6 +34,20 @@ impl Reports for Build {
             Self::Factor => "factor",
         }
     }
+}
+
+/// One count over a [`factorize_with`](crate::factorize_with) build of an `n`-vertex matrix: its [`Reduce`](Build::Reduce), then its [`Factor`](Build::Factor), each counting the `n` vertices, so `total` is `2n` from the first count. Hand it a closure with [`Tally::on_progress`], or poll it.
+///
+/// ```
+/// # use approx_chol::{factorize_progress, factorize_with, input::CsrRef, Config, Control, ScalingPolicy};
+/// # let input = CsrRef::new(2, &[0u32, 2, 4], &[0u32, 1, 0, 1], &[2.0, -1.0, -1.0, 2.0])?;
+/// let bar = factorize_progress(2).on_progress(|done, total| eprintln!("{done}/{total:?}"));
+/// let factor = factorize_with(input, Config::default(), ScalingPolicy::default(), Control::listening(&bar))?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[must_use]
+pub fn factorize_progress(n: usize) -> Tally<Build> {
+    Tally::summing(|stage| matches!(stage, Build::Reduce | Build::Factor)).with_total(2 * n as u64)
 }
 
 /// Pivots between two safe points of a pivot loop. `wallclock_banded` (160k vertices, one block): a check at every pivot retires 0.70% more instructions than none, at every 2⁸th 0.02%, within the 0.2% spread, and its pivots take about 0.3 µs each, so a stop lands within about 0.1 ms.
