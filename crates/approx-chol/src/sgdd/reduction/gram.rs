@@ -11,7 +11,7 @@ use crate::sgdd::decomposition::{assemble_values, AdjacencyLayout, Cut, Symmetri
 use crate::sgdd::forest::{Forest, Potential};
 use crate::sgdd::scaling::{self, ScalingPolicy};
 use crate::sgdd::{Components, Reduced};
-use crate::{narrow, widen, BuildError, Index, Real, Threads};
+use crate::{narrow, widen, BuildError, Index, Real, Stage};
 
 impl<T: Real, I: Index> Reduced<T, I> {
     /// `V` with values: scaled by its null vectors on demand, folded blocks dropping their rows for a pass over `V` that decides floating.
@@ -19,14 +19,15 @@ impl<T: Real, I: Index> Reduced<T, I> {
         cells: S,
         v: FactorWidth2<'_, T, J>,
         policy: &ScalingPolicy,
-        threads: Threads,
+        stage: Stage<'_>,
     ) -> Result<Self, BuildError> {
+        let threads = stage.threads();
         let (cuts, components) = assemble_values::<T, J, I, S>(cells, v, threads)?.arrange()?;
         components.cut(|components| {
             // Built by whichever block first fails dominance: a dominant input pays only once a block's band fails.
             let nulls = OnceLock::<(Vec<f64>, Vec<I>)>::new();
             let live = |vertices, entries| SymmetricBlock { vertices, entries };
-            let signed = cuts.extract_then(components, threads, live, |a, threads| {
+            let signed = cuts.extract_then(components, stage, live, |a, threads| {
                 // `V` proves a scaling exists.
                 a.reduce(policy, |a| {
                     // Serial: a rayon task stolen inside `get_or_init` could re-enter it.

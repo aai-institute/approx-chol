@@ -1,6 +1,6 @@
 //! The build: one call on every thread, or a reduction and its factoring as two stages under a named budget.
 
-use inflight::{try_run, Control, Interruption, Outcome, Scope};
+use inflight::{try_run, Control, Outcome, Scope};
 use num_traits::PrimInt;
 use rayon::iter::Either;
 
@@ -11,8 +11,7 @@ use crate::sgdd::{
     BlockComplement, IrreducibleBlock, Packed, Reduced, ReducedBlock, ReducedComplement, Report,
     Summands,
 };
-use crate::stage::counting;
-use crate::{Build, BuildError, Clamp, Config, Real, ScaleVector, ScalingPolicy, Threads};
+use crate::{Build, BuildError, Clamp, Config, Real, ScaleVector, ScalingPolicy, Stage, Threads};
 
 /// Factorizes any [`Input`] with [`Config::default`] and [`ScalingPolicy::default`], to the end: [`factorize_with`] under [`Control::default`], which never interrupts.
 pub fn factorize<'a, T, I, M>(input: M) -> Result<ApproxInverse<T>, BuildError>
@@ -94,11 +93,11 @@ type PackedFormed<T, I> = Packed<FormedBlock<T, I>, T>;
 
 impl<N, W> Indexed<N, W> {
     /// `narrow` while `u32` indexes a cover's two sheets and its ground, the most slots any block of `n` vertices takes, else `wide`.
-    fn of(
+    fn of<E>(
         n: usize,
-        narrow: impl FnOnce() -> Result<N, BuildError>,
-        wide: impl FnOnce() -> Result<W, BuildError>,
-    ) -> Result<Self, BuildError> {
+        narrow: impl FnOnce() -> Result<N, E>,
+        wide: impl FnOnce() -> Result<W, E>,
+    ) -> Result<Self, E> {
         Ok(match u32::try_from(n.saturating_mul(2).saturating_add(1)) {
             Ok(_) => Self::U32(narrow()?),
             Err(_) => Self::U64(wide()?),
@@ -143,9 +142,9 @@ impl<T: Real> Sgdd<T> {
     {
         let input = input.into();
         ended(try_run(control, Build::Reduce, |scope| {
-            let reduced = counting(scope, input.n(), || {
-                let narrow = || Reduced::reduce(input, scaling, threads).map(Summands::pack);
-                let wide = || Reduced::reduce(input, scaling, threads).map(Summands::pack);
+            let reduced = Stage::counting(scope, threads, input.n(), |stage| {
+                let narrow = || Reduced::reduce(input, scaling, stage).map(Summands::pack);
+                let wide = || Reduced::reduce(input, scaling, stage).map(Summands::pack);
                 Indexed::of(input.n(), narrow, wide)
             })?;
             Ok(Self(reduced))
@@ -188,14 +187,12 @@ impl<T: Real> Complement<T> {
         control: Control<'_, Build>,
     ) -> Result<Self, BuildError> {
         ended(try_run(control, Build::Reduce, |scope| {
-            let reduced = counting(scope, input.n(), || {
+            let reduced = Stage::counting(scope, threads, input.n(), |stage| {
                 let narrow = || {
-                    ReducedComplement::reduce_onto(input, kept, scaling, threads)
-                        .map(Summands::pack)
+                    ReducedComplement::reduce_onto(input, kept, scaling, stage).map(Summands::pack)
                 };
                 let wide = || {
-                    ReducedComplement::reduce_onto(input, kept, scaling, threads)
-                        .map(Summands::pack)
+                    ReducedComplement::reduce_onto(input, kept, scaling, stage).map(Summands::pack)
                 };
                 Indexed::of(input.n(), narrow, wide)
             })?;
@@ -210,7 +207,7 @@ impl<T: Real> Complement<T> {
 
     /// Forms each block's complement under [`Config::complement`], a block a task under `threads`, freeing each block's coupling to its eliminated side and the sampled fill: the first half of [`factor`](Self::factor), so a caller can hold several formed complements, factoring each on the side while it forms the next, without holding their inputs at once.
     ///
-    /// Under `control`, a [`Build::Form`], checked as it starts; clone first to keep the reduction past an interruption.
+    /// Under `control`, a [`Build::Form`]; an interrupted form frees what it formed; clone first to keep the reduction past an interruption.
     ///
     /// # Errors
     /// [`BuildError::Interrupted`], its only error.
@@ -222,15 +219,13 @@ impl<T: Real> Complement<T> {
     ) -> Result<FormedComplement<T>, BuildError> {
         ended(try_run(control, Build::Form, |scope| {
             let n = on!(&self.0, packed => packed.order.n());
-            let blocks = counting(scope, n, || {
-                Ok::<_, Interruption>(match self.0 {
-                    Indexed::U32(packed) => {
-                        Indexed::U32(packed.map(threads, |b, t| b.form(&config, t)))
-                    }
-                    Indexed::U64(packed) => {
-                        Indexed::U64(packed.map(threads, |b, t| b.form(&config, t)))
-                    }
-                })
+            let blocks = Stage::counting(scope, threads, n, |stage| match self.0 {
+                Indexed::U32(packed) => packed
+                    .map(stage, |b, t| b.form(&config, t))
+                    .map(Indexed::U32),
+                Indexed::U64(packed) => packed
+                    .map(stage, |b, t| b.form(&config, t))
+                    .map(Indexed::U64),
             })?;
             Ok(FormedComplement { blocks, config })
         }))
@@ -322,6 +317,7 @@ impl<'s> ReducedComponent<'s> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::factor::testing::reduced;
     use crate::input::CsrRef;
 
     /// Two `D L D` paths, `D` over two decades, apart by a lone vertex: neither dominant, so each clamps when no scaling step may run.
@@ -369,11 +365,10 @@ mod tests {
         let (ptrs, columns, values) = clamped();
         let csr = CsrRef::new(ptrs.len() - 1, &ptrs, &columns, &values).expect("valid csr");
         let policy = ScalingPolicy::new(0.0, 0).expect("valid policy");
-        let narrow = Reduced::<f64, u32>::reduce(csr.into(), policy, Threads::All);
-        let wide = Reduced::<f64, u64>::reduce(csr.into(), policy, Threads::All);
-        let narrow: Indexed<_, PackedSgdd<f64, u64>> =
-            Indexed::U32(narrow.expect("reduces").pack());
-        let wide: Indexed<PackedSgdd<f64, u32>, _> = Indexed::U64(wide.expect("reduces").pack());
+        let narrow: Reduced<f64, u32> = reduced(csr.into(), policy, Threads::All);
+        let wide: Reduced<f64, u64> = reduced(csr.into(), policy, Threads::All);
+        let narrow: Indexed<_, PackedSgdd<f64, u64>> = Indexed::U32(narrow.pack());
+        let wide: Indexed<PackedSgdd<f64, u32>, _> = Indexed::U64(wide.pack());
         let components = read(narrow.components());
         let clamped = components.iter().filter(|c| c.1.is_some()).count();
         assert_eq!(clamped, 2, "{components:?}");

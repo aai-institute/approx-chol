@@ -19,29 +19,29 @@ use super::{Reduced, ReducedComplement};
 use crate::diagonal_in_range;
 use crate::input::{BipartiteFactorWidth2, Canonical, FactorWidth2, Input, Lowered, Side};
 use crate::storage::OffDiagonal;
-use crate::{argmax, narrow, widen, BuildError, Index, Real, Threads};
+use crate::{argmax, narrow, widen, BuildError, Index, Real, Stage};
 
 impl<T: Real, I: Index> Reduced<T, I> {
     /// The view's irreducible blocks, each reduced; `policy` scales those not already dominant.
     pub(crate) fn reduce<J: PrimInt + Sync>(
         input: Input<'_, T, J>,
         policy: ScalingPolicy,
-        threads: Threads,
+        stage: Stage<'_>,
     ) -> Result<Self, BuildError> {
-        Ok(match input.0 {
-            Lowered::Csr(rows) => of_csr(Canonical::of(rows)).reduce(&policy, threads)?,
-            Lowered::FactorWidth2(v) => Self::from_factor_width_2(v, &policy, threads)?,
-        })
+        match input.0 {
+            Lowered::Csr(rows) => of_csr(Canonical::of(rows)).reduce(&policy, stage),
+            Lowered::FactorWidth2(v) => Self::from_factor_width_2(v, &policy, stage),
+        }
     }
 
     fn from_factor_width_2<J: PrimInt + Sync>(
         v: FactorWidth2<'_, T, J>,
         policy: &ScalingPolicy,
-        threads: Threads,
+        stage: Stage<'_>,
     ) -> Result<Self, BuildError> {
         match Biadjacency::of(&v) {
-            Some(layout) => Self::from_gram(layout, v, policy, threads),
-            None => Self::from_gram(StrictUpperTriangle, v, policy, threads),
+            Some(layout) => Self::from_gram(layout, v, policy, stage),
+            None => Self::from_gram(StrictUpperTriangle, v, policy, stage),
         }
     }
 
@@ -50,11 +50,11 @@ impl<T: Real, I: Index> Reduced<T, I> {
         cells: S,
         v: FactorWidth2<'_, T, J>,
         policy: &ScalingPolicy,
-        threads: Threads,
+        stage: Stage<'_>,
     ) -> Result<Self, BuildError> {
         match v.is_incidence() {
-            true => Self::from_incidence(cells, v, threads),
-            false => Self::from_values(cells, v, policy, threads),
+            true => Self::from_incidence(cells, v, stage),
+            false => Self::from_values(cells, v, policy, stage),
         }
     }
 }
@@ -65,11 +65,12 @@ impl<T: Real, I: Index> ReducedComplement<T, I> {
         input: BipartiteFactorWidth2<'_, T, J>,
         kept: Side,
         policy: ScalingPolicy,
-        threads: Threads,
+        stage: Stage<'_>,
     ) -> Result<Self, BuildError> {
+        let threads = stage.threads();
         let range = input.vertices(kept);
         let layout = Biadjacency::onto(&input, kept);
-        let whole: Reduced<T, I> = Reduced::from_gram(layout, input.lower(), &policy, threads)?;
+        let whole: Reduced<T, I> = Reduced::from_gram(layout, input.lower(), &policy, stage)?;
         let mut complement = whole.map(threads, |vertices, block| {
             BlockComplement::new(block, vertices[0].index())
         });
@@ -81,8 +82,8 @@ impl<T: Real, I: Index> ReducedComplement<T, I> {
 
 impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
     /// Scales and signs each block's `A_c`, closing its surplus from the same rows.
-    fn reduce(self, policy: &ScalingPolicy, threads: Threads) -> Result<Reduced<T, I>, BuildError> {
-        self.reduced(threads, |vertices, entries, threads| {
+    fn reduce(self, policy: &ScalingPolicy, stage: Stage<'_>) -> Result<Reduced<T, I>, BuildError> {
+        self.reduced(stage, |vertices, entries, threads| {
             let a = SymmetricBlock { vertices, entries };
             let relax = |a: &SymmetricBlock<'_, T, I>| {
                 scaling::relax(
@@ -504,6 +505,7 @@ fn folding_signs<T: Real, I: Index>(off_diagonal: &OffDiagonal<T, I>) -> Option<
 mod tests {
     use super::*;
     use crate::input::CsrRef;
+    use crate::Threads;
 
     /// A degree-13 star whose centre is 24ε short dominates within the default tolerance: no scaling runs, yet its rows are clamped.
     #[test]
@@ -526,21 +528,19 @@ mod tests {
                 panic!("dominant within the tolerance, so nothing scales")
             };
         let partitioned = of_csr::<f64, u32, u32>(Canonical::of(csr.0));
-        let summands = partitioned
-            .reduced(Threads::All, |vertices, entries, _| match (SymmetricBlock {
-                vertices,
-                entries,
+        let summands = crate::stage::unheard_stage(Threads::All, leaves as usize + 1, |stage| {
+            partitioned.reduced(stage, |vertices, entries, _| {
+                match (SymmetricBlock { vertices, entries }).reduce(&policy, unscaled)? {
+                    Settling::Pending(Folded {
+                        vector: Scaling::Identity,
+                        clamped,
+                        ..
+                    }) => Ok(clamped),
+                    _ => Ok(f64::NAN),
+                }
             })
-            .reduce(&policy, unscaled)?
-            {
-                Settling::Pending(Folded {
-                    vector: Scaling::Identity,
-                    clamped,
-                    ..
-                }) => Ok(clamped),
-                _ => Ok(f64::NAN),
-            })
-            .expect("admitted");
+        })
+        .expect("admitted");
         let [clamped] = summands.coupled[..] else {
             panic!("one component")
         };

@@ -72,6 +72,8 @@ impl<T> From<Box<[Block<T, u64>]>> for Blocks<T> {
 
 mod build;
 mod spread;
+#[cfg(test)]
+pub(crate) mod testing;
 use spread::{Coupled, Room};
 
 impl<T: Real> ApproxInverse<T> {
@@ -109,20 +111,6 @@ impl<T: Real> ApproxInverse<T> {
             let factored = factored.into_iter().collect::<Result<Box<[_]>, _>>()?;
             Ok(Self::new(order, Blocks::from(factored), inverse_pivots))
         })
-    }
-
-    /// [`build`](Self::build) under a default control.
-    #[cfg(test)]
-    pub(crate) fn build_unheard<I: Index, B: Summand<T, I>>(
-        packed: Packed<B, T>,
-        config: &Config,
-        threads: Threads,
-    ) -> Self
-    where
-        Blocks<T>: From<Box<[Block<T, I>]>>,
-    {
-        let built = crate::stage::unheard(|scope| Self::build(packed, config, threads, scope));
-        built.expect("a default control never interrupts")
     }
 
     fn new(order: Order, blocks: Blocks<T>, inverse_pivots: Box<[T]>) -> Self {
@@ -600,9 +588,9 @@ impl<T: Real, I: Index> Block<T, I> {
 mod tests {
     use rstest::rstest;
 
+    use super::testing::factored;
     use super::*;
     use crate::input::{BipartiteFactorWidth2, CsrRef, FactorWidth1};
-    use crate::sgdd::Reduced;
     use crate::ScalingPolicy;
 
     /// The factor's one block, which a coupled `u32` input stores in `u32`.
@@ -616,10 +604,12 @@ mod tests {
     fn csr_factor(row_ptrs: &[u32], columns: &[u32], values: &[f64]) -> ApproxInverse {
         let n = row_ptrs.len() - 1;
         let csr = CsrRef::new(n, row_ptrs, columns, values).expect("valid csr");
-        let summands =
-            Reduced::<f64, u32>::reduce(csr.into(), ScalingPolicy::default(), Threads::All)
-                .expect("reduces");
-        ApproxInverse::build_unheard(summands.pack(), &Config::default(), Threads::All)
+        factored(
+            csr.into(),
+            ScalingPolicy::default(),
+            &Config::default(),
+            Threads::All,
+        )
     }
 
     fn grounded() -> ApproxInverse {
@@ -641,11 +631,12 @@ mod tests {
             FactorWidth1::new(2, &[0u32, 1, 0, 1]).expect("valid columns"),
         )
         .expect("valid gram");
-        let summands =
-            Reduced::<f64, u32>::reduce(gram.into(), ScalingPolicy::default(), Threads::All)
-                .expect("reduces");
-        let mut factor =
-            ApproxInverse::build_unheard(summands.pack(), &Config::default(), Threads::All);
+        let mut factor = factored(
+            gram.into(),
+            ScalingPolicy::default(),
+            &Config::default(),
+            Threads::All,
+        );
         assert!(only_block_mut(&mut factor).elimination.is_some());
         factor
     }
@@ -690,6 +681,7 @@ mod tests {
 
 #[cfg(test)]
 mod storage {
+    use super::testing::{built, factored, reduced};
     use super::*;
     use crate::input::{BipartiteFactorWidth2, CsrRef, FactorWidth1, Input};
     use crate::sgdd::Reduced;
@@ -727,20 +719,9 @@ mod storage {
         let policy = ScalingPolicy::default();
         let b = rhs(input.n());
         for config in configs() {
-            let narrow = ApproxInverse::build_unheard(
-                Reduced::<f64, u32>::reduce(input, policy, Threads::All)
-                    .expect("reduces")
-                    .pack(),
-                &config,
-                Threads::All,
-            );
-            let wide = ApproxInverse::build_unheard(
-                Reduced::<f64, u64>::reduce(input, policy, Threads::All)
-                    .expect("reduces")
-                    .pack(),
-                &config,
-                Threads::All,
-            );
+            let narrow = factored(input, policy, &config, Threads::All);
+            let wide: Reduced<f64, u64> = reduced(input, policy, Threads::All);
+            let wide = built(wide.pack(), &config, Threads::All);
             assert!(matches!(wide.blocks, Blocks::U64(_)));
             assert_eq!(bits(&narrow, &b), bits(&wide, &b), "{config:?}");
         }
@@ -750,10 +731,7 @@ mod storage {
     fn assert_solves_on_its_own_cells(input: Input<'_, f64, u32>) {
         let b = rhs(input.n());
         for config in configs() {
-            let reduced =
-                Reduced::<f64, u32>::reduce(input, ScalingPolicy::default(), Threads::All)
-                    .expect("reduces");
-            let factor = ApproxInverse::build_unheard(reduced.pack(), &config, Threads::All);
+            let factor = factored(input, ScalingPolicy::default(), &config, Threads::All);
             let Blocks::U32(blocks) = &factor.blocks else {
                 unreachable!("built in u32")
             };
@@ -849,9 +827,9 @@ mod budget {
 
     use rstest::rstest;
 
+    use super::testing::{factored, factored_onto};
     use super::*;
     use crate::input::{BipartiteFactorWidth2, CsrRef, FactorWidth1, FactorWidth2, Side};
-    use crate::sgdd::{Reduced, ReducedComplement};
     use crate::{widen, CoverSurplus, FrustratedRoute, Sampling, ScalingPolicy, SchurMode};
 
     const THREE: Threads = Threads::Count(NonZeroUsize::new(3).unwrap());
@@ -928,13 +906,7 @@ mod budget {
         for iterations in [0, 8] {
             let policy = ScalingPolicy::new(1e-9, iterations).expect("valid policy");
             check(&|threads| {
-                fingerprint(ApproxInverse::build_unheard(
-                    Reduced::<_, u32>::reduce(gram.into(), policy, threads)
-                        .expect("reduces")
-                        .pack(),
-                    &Config::default(),
-                    threads,
-                ))
+                fingerprint(factored(gram.into(), policy, &Config::default(), threads))
             });
         }
     }
@@ -982,20 +954,8 @@ mod budget {
             for kept in [None, Some(Side::Left), Some(Side::Right)] {
                 check(&|threads| {
                     fingerprint(match kept {
-                        None => ApproxInverse::build_unheard(
-                            Reduced::<_, u32>::reduce(gram.into(), policy, threads)
-                                .expect("reduces")
-                                .pack(),
-                            &config,
-                            threads,
-                        ),
-                        Some(side) => ApproxInverse::build_unheard(
-                            ReducedComplement::<_, u32>::reduce_onto(gram, side, policy, threads)
-                                .expect("reduces")
-                                .pack(),
-                            &config,
-                            threads,
-                        ),
+                        None => factored(gram.into(), policy, &config, threads),
+                        Some(side) => factored_onto(gram, side, policy, &config, threads),
                     })
                 });
             }
@@ -1026,13 +986,7 @@ mod budget {
         for iterations in [0, 8, 100] {
             let policy = ScalingPolicy::new(1e-9, iterations).expect("valid policy");
             check(&|threads| {
-                fingerprint(ApproxInverse::build_unheard(
-                    Reduced::<_, u32>::reduce(csr.into(), policy, threads)
-                        .expect("reduces")
-                        .pack(),
-                    &Config::default(),
-                    threads,
-                ))
+                fingerprint(factored(csr.into(), policy, &Config::default(), threads))
             });
         }
     }
