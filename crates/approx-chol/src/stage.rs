@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use inflight::{parallel::Threads, Interruption, Reports, Scope};
 
-/// Which part of a build a scope is: the root of each staged call, and the one-shot call above its two stages. A stage counts each block's vertices once the block is made, heard about a thousandth of them at a time however many blocks there are, and every vertex once it completes.
+/// Which part of a build a scope is: the root of each staged call, and the one-shot call above its two stages. A stage counts each block's vertices once the block is made, a pivot loop's as it passes each safe point, heard about a thousandth of them at a time however many blocks there are, and every vertex once it completes.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Build {
@@ -52,6 +52,18 @@ pub(crate) struct Stage<'s> {
     step: u64,
     /// Each pool thread's counts.
     slots: &'s [Slot],
+    /// The block being made, whose pivot loops count its vertices as they go.
+    block: Option<&'s BlockCount>,
+}
+
+/// A block's vertices, the pivots its elimination will make, which may be more (a frustrated block pivots both sheets of its cover), and the pivots its checks passed: each check counts the block's vertices in proportion, so the count reaches them only as the elimination ends.
+struct BlockCount {
+    vertices: u64,
+    /// Zero until the elimination states them: then a pivot counts as a vertex.
+    pivots: AtomicU64,
+    passed: AtomicU64,
+    /// Vertices counted so far, never past `vertices`.
+    counted: AtomicU64,
 }
 
 /// One thread's counts, on a cache line of its own: on one shared counter, 2¹⁸ blocks of 4 vertices built 31% slower on four threads.
@@ -95,6 +107,7 @@ impl<'s> Stage<'s> {
             vertices,
             step: (vertices / REPORTS).max(1),
             slots: &slots,
+            block: None,
         })?;
         scope.progress(vertices, Some(vertices));
         Ok(made)
@@ -118,7 +131,7 @@ impl<'s> Stage<'s> {
         self.scope.check()
     }
 
-    /// One block of `vertices`, as `make` makes it after a safe point when [`VERTICES_PER_CHECK`] makes one due, counted once it is made.
+    /// One block of `vertices`, as `make` makes it under the block's own stage, after a safe point when [`VERTICES_PER_CHECK`] makes one due, counted as its approximate elimination goes and in full once it is made.
     ///
     /// # Errors
     /// The call's interruption, once one has interrupted it, or `make`'s error.
@@ -126,7 +139,7 @@ impl<'s> Stage<'s> {
     pub(crate) fn block<R, E: From<Interruption>>(
         self,
         vertices: usize,
-        make: impl FnOnce() -> Result<R, E>,
+        make: impl FnOnce(Stage<'_>) -> Result<R, E>,
     ) -> Result<R, E> {
         self.block_as(vertices, make, |_| true)
     }
@@ -139,7 +152,7 @@ impl<'s> Stage<'s> {
     pub(crate) fn block_as<R, E: From<Interruption>>(
         self,
         vertices: usize,
-        make: impl FnOnce() -> Result<R, E>,
+        make: impl FnOnce(Stage<'_>) -> Result<R, E>,
         done: impl FnOnce(&R) -> bool,
     ) -> Result<R, E> {
         let (slot, vertices) = (self.slot(), vertices as u64);
@@ -152,23 +165,56 @@ impl<'s> Stage<'s> {
         } else {
             slot.unchecked.store(unchecked, Relaxed);
         }
-        let made = make()?;
+        let block = BlockCount {
+            vertices,
+            pivots: AtomicU64::new(0),
+            passed: AtomicU64::new(0),
+            counted: AtomicU64::new(0),
+        };
+        let made = make(Stage {
+            block: Some(&block),
+            ..self
+        })?;
+        let counted = block.counted.into_inner();
         if done(&made) {
-            self.advance(slot, vertices);
+            self.advance(slot, vertices - counted);
+        } else {
+            debug_assert_eq!(counted, 0, "a block left to settle counts in full later");
         }
         Ok(made)
     }
 
-    /// A safe point at every [`PIVOTS_PER_CHECK`]-th of a loop's pivots, `pivot` counting them, but never at its first, which follows the safe points before its block or the one after a first phase's merge: a block of fewer pivots has none inside.
+    /// States the pivots the block's elimination will make, in every loop it runs, so [`every_pivots`](Self::every_pivots) counts each check's share of the block's vertices.
+    pub(crate) fn pivoting(self, pivots: usize) {
+        if let Some(block) = self.block {
+            block.pivots.store(pivots as u64, Relaxed);
+        }
+    }
+
+    /// A safe point at every [`PIVOTS_PER_CHECK`]-th of a loop's pivots, `pivot` counting them, but never at its first, which follows the safe points before its block or the one after a first phase's merge: a block of fewer pivots has none inside. Each counts its [`PIVOTS_PER_CHECK`] pivots' share of the block's vertices as done, so one large block moves its stage's progress as it goes.
     ///
     /// # Errors
     /// The call's interruption, once one has interrupted it.
     #[inline]
     pub(crate) fn every_pivots(self, pivot: usize) -> Result<(), Interruption> {
-        match pivot % PIVOTS_PER_CHECK == PIVOTS_PER_CHECK - 1 {
-            true => self.check(),
-            false => Ok(()),
+        if pivot % PIVOTS_PER_CHECK != PIVOTS_PER_CHECK - 1 {
+            return Ok(());
         }
+        if let Some(block) = self.block {
+            let passed =
+                block.passed.fetch_add(PIVOTS_PER_CHECK as u64, Relaxed) + PIVOTS_PER_CHECK as u64;
+            let pivots = match block.pivots.load(Relaxed) {
+                0 => block.vertices,
+                pivots => pivots,
+            };
+            let share = u128::from(block.vertices) * u128::from(passed) / u128::from(pivots.max(1));
+            let target = block.vertices.min(share as u64);
+            let before = block.counted.fetch_max(target, Relaxed);
+            if target > before {
+                self.advance(self.slot(), target - before);
+            }
+        }
+        self.check()
     }
 
     /// This thread's slot; a thread of another pool, or none, shares one.

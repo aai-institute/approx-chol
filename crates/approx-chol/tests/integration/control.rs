@@ -417,7 +417,7 @@ fn an_interrupted_reduce_ends_the_one_shot_build_interrupted() {
     );
 }
 
-/// A safe point inside a block: the `before` checks up to the block's own, the stage's first among them, pass, the next one interrupts, and the block is never counted.
+/// A safe point inside a block: the `before` checks up to the block's own, the stage's first among them, pass, the next one interrupts, and the block is never counted: no approximate elimination passed a pivot check.
 fn stops_inside_its_block<R>(
     stage: &str,
     before: isize,
@@ -429,8 +429,8 @@ fn stops_inside_its_block<R>(
     assert_eq!(*recorder.progress.lock().unwrap(), [], "{stage}");
 }
 
-#[test]
-fn a_large_block_stops_inside_its_pivot_loop() {
+/// A 64 × 64 grid grounded at its first vertex, reduced: one block of 4096 vertices, factored by a pivot loop.
+fn grounded_grid() -> Sgdd<f64> {
     let (ptrs, cols, vals) = {
         let mut graph = crate::common::grid::grid(64, 64);
         graph.ground[0] = 1.0;
@@ -438,8 +438,54 @@ fn a_large_block_stops_inside_its_pivot_loop() {
     };
     let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
     let csr = CsrRef::new(64 * 64, &ptrs, &cols, &vals).unwrap();
-    let reduce = || Sgdd::reduce(csr, ScalingPolicy::default(), ONE, none()).unwrap();
-    stops_inside_its_block("factor", 2, |c| reduce().factor(Config::default(), ONE, c));
+    Sgdd::reduce(csr, ScalingPolicy::default(), ONE, none()).unwrap()
+}
+
+/// The first pivot check inside the block stops it, after counting the 256 pivots before it, never the whole block.
+#[test]
+fn a_large_block_stops_inside_its_pivot_loop() {
+    let (after, recorder) = (After::new(2), Recorder::default());
+    let built = grounded_grid().factor(Config::default(), ONE, Control::new(&after, &recorder));
+    assert_eq!(interrupted(built), Some(Interruption::Requested));
+    assert_eq!(*recorder.progress.lock().unwrap(), [(256, Some(64 * 64))]);
+}
+
+/// One large block moves its factor's progress as its pivot loop goes, a check's pivots at a time, and still ends at every vertex once.
+#[test]
+fn a_large_block_counts_its_pivots_as_it_goes() {
+    let recorder = Recorder::default();
+    grounded_grid()
+        .factor(Config::default(), ONE, Control::new(&(), &recorder))
+        .unwrap();
+    let progress = recorder.progress.lock().unwrap();
+    let n = 64 * 64;
+    let inside: Vec<u64> = (1..n / 256).map(|k| 256 * k).collect();
+    let heard: Vec<u64> = progress.iter().map(|&(done, _)| done).collect();
+    assert_eq!(heard[..inside.len()], inside[..], "{progress:?}");
+    assert_eq!(progress.last(), Some(&(n, Some(n))));
+}
+
+/// A frustrated block eliminates its two sheets, about twice its vertices in pivots: each check counts its share of the block's vertices, so the count reaches them only as the elimination ends.
+#[test]
+fn a_frustrated_block_counts_its_vertices_across_both_sheets() {
+    let n = 64 * 64;
+    let (ptrs, cols, vals) = crate::common::grid::light_row(64, 1.0).csr(false);
+    let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
+    let csr = CsrRef::new(n, &ptrs, &cols, &vals).unwrap();
+    let reduced = Sgdd::reduce(csr, ScalingPolicy::default(), ONE, none()).unwrap();
+    let recorder = Recorder::default();
+    reduced
+        .factor(Config::default(), ONE, Control::new(&(), &recorder))
+        .unwrap();
+    let progress = recorder.progress.lock().unwrap();
+    let n = n as u64;
+    // A plain grid's block reaches its vertices at its 16th check, this one only past it.
+    let below = progress.iter().take_while(|&&(done, _)| done < n).count();
+    assert!(below > (n / 256) as usize, "{progress:?}");
+    assert!(
+        progress[below..].iter().all(|&p| p == (n, Some(n))),
+        "{progress:?}"
+    );
 }
 
 /// A block factored densely, as a raised `exact_max_dim` asks, stops inside its elimination.

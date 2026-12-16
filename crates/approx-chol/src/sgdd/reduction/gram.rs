@@ -199,7 +199,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
         rho,
     };
     settling.try_map(|c, block| match block {
-        Settling::Pending(folded) => stage.block(folded.m.vertices().len(), || {
+        Settling::Pending(folded) => stage.block(folded.m.vertices().len(), |_| {
             folded.settle((ones[c], trace[c]), &gram)
         }),
         Settling::Settled(block) => Ok(block),
