@@ -567,15 +567,15 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
                 _ => {
                     let mut lanes = [V::zero(); SPLIT];
                     lanes[0] = y[v];
-                    let mut js = neighbors[span.clone()].chunks_exact(SPLIT);
-                    let mut cs = coefficients[span].chunks_exact(SPLIT);
-                    for (js, cs) in js.by_ref().zip(cs.by_ref()) {
+                    let (js, js_rest) = neighbors[span.clone()].as_chunks::<SPLIT>();
+                    let (cs, cs_rest) = coefficients[span].as_chunks::<SPLIT>();
+                    for (js, cs) in js.iter().zip(cs) {
                         for lane in 0..SPLIT {
                             lanes[lane] = lanes[lane].add(y[js[lane].index()].mul(cs[lane]));
                         }
                     }
                     let mut total = lanes.iter().fold(V::zero(), |sum, &lane| sum.add(lane));
-                    for (&j, &c) in js.remainder().iter().zip(cs.remainder()) {
+                    for (&j, &c) in js_rest.iter().zip(cs_rest) {
                         total = total.add(y[j.index()].mul(c));
                     }
                     y[v] = total;
