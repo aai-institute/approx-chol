@@ -1,6 +1,6 @@
 # Migrating
 
-## Unreleased, from 0.9
+## From 0.9 to 0.10
 
 Each 0.9 item that changed and what takes its place; [CHANGELOG.md](CHANGELOG.md) states the behavior.
 
@@ -26,7 +26,7 @@ let factor = Sgdd::reduce(csr, scaling, threads)?.factor(config, threads);
 ```
 
 ```rust
-// Unreleased
+// 0.10
 use approx_chol::Control;
 
 let factor = Sgdd::reduce(csr, scaling, threads, Control::default())?
