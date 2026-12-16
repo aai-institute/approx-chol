@@ -273,10 +273,10 @@ def factorize(
         progress: Called as ``progress(done, total)`` on the calling thread:
             ``total`` is ``2 * n``, the vertices of both stages, fixed from
             the first call, and ``done`` only grows, ending at ``total``.
-            Above 32768 stored entries, the caller polls about every 50 ms
-            and reports changes. On success it reports any remaining progress
-            immediately, even within 50 ms of the previous callback. At or
-            below the threshold it calls back once on success. Exceptions
+            Above 32768 stored entries, ``factorize`` checks about every
+            50 ms and calls ``progress`` when the count changed; on success
+            it calls it once more, at once, with the final count. At or below
+            32768 entries it calls ``progress`` once, on success. Exceptions
             from the callback stop the build and propagate to the caller.
 
     Raises:
