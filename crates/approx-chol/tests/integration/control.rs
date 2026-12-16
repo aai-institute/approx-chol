@@ -40,11 +40,28 @@ impl Interrupt for After {
     }
 }
 
-/// Each progress report any scope of the call makes, and how each scope ended, by name.
+/// Each progress report any scope of the call makes, and how each scope ended, by name; once `stop_after` reports are in, it raises `flag`.
 #[derive(Default)]
 struct Recorder {
     progress: Mutex<Vec<(u64, Option<u64>)>>,
     closed: Mutex<Vec<(&'static str, Ended)>>,
+    stop_after: Option<usize>,
+    flag: Flag,
+}
+
+impl Recorder {
+    /// Raises its flag once `blocks` have been counted.
+    fn stopping_after(blocks: usize) -> Self {
+        Self {
+            stop_after: Some(blocks),
+            ..Self::default()
+        }
+    }
+
+    /// Its flag as the interrupt, itself as the listener.
+    fn control(&self) -> Control<'_, Build> {
+        Control::new(&self.flag, self)
+    }
 }
 
 impl Listen<Build> for Recorder {
@@ -55,6 +72,9 @@ impl Listen<Build> for Recorder {
     fn progress(&self, progress: Progress) {
         let mut seen = self.progress.lock().unwrap();
         seen.push((progress.done, progress.total));
+        if self.stop_after == Some(seen.len()) {
+            self.flag.raise(Interruption::Requested);
+        }
     }
 
     fn closed(&self, closed: Closed) {
@@ -110,10 +130,10 @@ fn a_raised_flag_stops_a_stage_of_isolated_vertices() {
     assert_eq!(interrupted(factored), Some(Interruption::Deadline));
 }
 
-/// Reduces `input` on one thread under a control that lets the stage's check, the `cuts` a two-pass path makes before copying each block, and three blocks' pass: it stops before its fourth block, each of the three counted once it was made.
-fn stops_at_the_fourth_block<'a>(path: &str, cuts: isize, input: impl Into<Input<'a, f64, u32>>) {
-    let (after, recorder) = (After::new(4 + cuts), Recorder::default());
-    let control = Control::new(&after, &recorder);
+/// Reduces `input` on one thread, raising the flag once three blocks are counted: it stops at the next safe point, so no fourth block is counted.
+fn stops_at_the_fourth_block<'a>(path: &str, input: impl Into<Input<'a, f64, u32>>) {
+    let recorder = Recorder::stopping_after(3);
+    let control = recorder.control();
     let reduced = Sgdd::reduce(input, ScalingPolicy::default(), ONE, control);
     assert_eq!(
         interrupted(reduced),
@@ -129,22 +149,21 @@ fn stops_at_the_fourth_block<'a>(path: &str, cuts: isize, input: impl Into<Input
 fn each_reduction_path_stops_at_the_next_block() {
     let (ptrs, cols, vals) = paths(8, 40);
     let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
-    stops_at_the_fourth_block("csr", 0, CsrRef::new(8 * 40, &ptrs, &cols, &vals).unwrap());
-    stops_at_the_fourth_block("values", 8, Disjoint::new(&[40; 8], |_| false).view());
+    stops_at_the_fourth_block("csr", CsrRef::new(8 * 40, &ptrs, &cols, &vals).unwrap());
+    stops_at_the_fourth_block("values", Disjoint::new(&[40; 8], |_| false).view());
     let (a, b): (Vec<u32>, Vec<u32>) = (0..8 * 40u32)
         .filter(|v| v % 40 != 39)
         .map(|v| (v, v + 1))
         .unzip();
-    stops_at_the_fourth_block("incidence", 0, Laplacian::new(8 * 40, &a, &b).unwrap());
+    stops_at_the_fourth_block("incidence", Laplacian::new(8 * 40, &a, &b).unwrap());
 }
 
 #[test]
 fn a_factor_stops_at_the_next_block_and_counts_the_blocks_before() {
     let gram = Disjoint::new(&[50; 8], |_| false);
     let reduced = Sgdd::reduce(gram.view(), ScalingPolicy::default(), ONE, none()).unwrap();
-    // The stage's check and two blocks'.
-    let (after, recorder) = (After::new(3), Recorder::default());
-    let factored = reduced.factor(Config::default(), ONE, Control::new(&after, &recorder));
+    let recorder = Recorder::stopping_after(2);
+    let factored = reduced.factor(Config::default(), ONE, recorder.control());
     assert_eq!(interrupted(factored), Some(Interruption::Requested));
     let progress = recorder.progress.lock().unwrap();
     assert_eq!(*progress, [(50, Some(400)), (100, Some(400))]);
@@ -425,6 +444,15 @@ fn a_dense_block_stops_inside_its_elimination() {
 }
 
 #[test]
+fn a_block_short_of_dominance_stops_inside_its_scaling() {
+    let gram = Disjoint::new(&[400], |_| false);
+    // The stage's, after assembly, after arranging, and before its block.
+    stops_inside_its_block("reduce", 4, |c| {
+        Sgdd::reduce(gram.view(), ScalingPolicy::default(), ONE, c)
+    });
+}
+
+#[test]
 fn a_sampled_complement_stops_inside_its_form() {
     let graph = Bipartite::groups(48, &[(3200, 700, false)]);
     let reduce = || {
@@ -468,6 +496,54 @@ fn checks<R>(build: impl FnOnce(Control<'_, Build>) -> Result<R, BuildError>) ->
     let counted = Counted::default();
     build(Control::new(&counted, &())).unwrap();
     counted.checks()
+}
+
+#[test]
+fn a_connected_reduce_checks_after_its_assembly_and_after_its_arrangement() {
+    let (ptrs, cols, vals) = paths(1, 400);
+    let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
+    let csr = CsrRef::new(400, &ptrs, &cols, &vals).unwrap();
+    let (a, b): (Vec<u32>, Vec<u32>) = (0..399u32).map(|v| (v, v + 1)).unzip();
+    let incidence = Laplacian::new(400, &a, &b).unwrap();
+    let reduce = |input: Input<'_, f64, u32>| {
+        checks(|c| Sgdd::reduce(input, ScalingPolicy::default(), ONE, c))
+    };
+    // One block: the stage's, after assembly, after arranging, and before the block.
+    assert_eq!(reduce(csr.into()), 4, "csr");
+    assert_eq!(reduce(incidence.into()), 4, "incidence");
+    // A valued Gram's block, certified, settles on a pass over `V` after it: two more, before that pass and before settling.
+    let gram = Disjoint::new(&[40], |_| true);
+    assert_eq!(reduce(gram.view().into()), 4 + 2, "values");
+}
+
+/// A valued Gram block left to settle on the pass over `V` is counted only once it settles: stopped before that pass, or before settling, the stage has counted none of it.
+#[test]
+fn a_gram_block_is_counted_once_it_settles() {
+    let gram = Disjoint::new(&[40], |_| true);
+    // The stage's, after assembly, after arranging, before the block; then before the pass, before settling.
+    for passed in [4, 5] {
+        let (after, recorder) = (After::new(passed), Recorder::default());
+        let control = Control::new(&after, &recorder);
+        let reduced = Sgdd::reduce(gram.view(), ScalingPolicy::default(), ONE, control);
+        assert_eq!(
+            interrupted(reduced),
+            Some(Interruption::Requested),
+            "{passed}"
+        );
+        assert_eq!(*recorder.progress.lock().unwrap(), [], "{passed}");
+    }
+    let recorder = Recorder::default();
+    let reduced = Sgdd::reduce(
+        gram.view(),
+        ScalingPolicy::default(),
+        ONE,
+        Control::new(&(), &recorder),
+    );
+    reduced.unwrap();
+    assert_eq!(
+        recorder.progress.lock().unwrap().first(),
+        Some(&(40, Some(40)))
+    );
 }
 
 #[test]

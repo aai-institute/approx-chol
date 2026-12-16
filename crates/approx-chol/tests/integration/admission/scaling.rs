@@ -1,9 +1,9 @@
-use crate::common::build::{factorize_complement, none};
+use crate::common::build::{factorize_complement, none, Counted};
 use crate::common::clamps::Clamps;
 use approx_chol::input::{BipartiteFactorWidth2, CsrRef, FactorWidth1, FactorWidth2, Side};
 use approx_chol::{
-    factorize, ApproxInverse, BuildError, Config, Real, ScalingOutcome, ScalingPolicy, Sgdd,
-    Threads,
+    factorize, ApproxInverse, BuildError, Config, Real, ScaleVector, ScalingOutcome, ScalingPolicy,
+    Sgdd, Threads,
 };
 use rstest::rstest;
 
@@ -635,4 +635,25 @@ fn a_bipartite_block_names_the_stored_row_in_the_callers_numbering() {
         complement(Side::Left),
         Err(BuildError::OutOfRange { vertex: 32 })
     );
+}
+
+/// Every CG step of the scaling, the Noda approach's and the polish's alike, is a safe point: past the tolerance, a Rayleigh quotient refutes inside a Noda step.
+#[rstest]
+#[case::noda(raised(16, 1.1e-9))]
+#[case::polish(raised(64, 7e-10))]
+fn every_scaling_step_is_a_safe_point(
+    #[case] (row_ptrs, columns, values): (Vec<u32>, Vec<u32>, Vec<f64>),
+) {
+    let csr = CsrRef::new(row_ptrs.len() - 1, &row_ptrs, &columns, &values).expect("valid");
+    let counted = Counted::default();
+    let control = approx_chol::Control::new(&counted, &());
+    let threads = Threads::ONE;
+    let sgdd = Sgdd::reduce(csr, ScalingPolicy::default(), threads, control);
+    let sgdd = sgdd.expect("admitted");
+    let component = sgdd.components().next().expect("one block");
+    let ScaleVector::PerronVector { iterations, .. } = component.scale_vector() else {
+        panic!("the block is short of dominance, so it is scaled by its Perron vector");
+    };
+    // The stage's, after assembly, after arranging, the block's own check, and one before each step.
+    assert_eq!(counted.checks(), 4 + iterations);
 }

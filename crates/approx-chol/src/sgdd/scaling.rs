@@ -5,7 +5,9 @@ use normalized::Normalized;
 use perron::InverseIteration;
 
 use crate::storage::OffDiagonal;
-use crate::{narrow, widen, Index, Real, Threads};
+use inflight::Halt;
+
+use crate::{narrow, widen, Index, Real, Stage};
 
 /// Certification policy for a dominance scaling; a deficit past rounding left at hand-over is clamped and reported.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -276,8 +278,9 @@ pub(super) fn relax<T: Real, I: Index>(
     off_diagonal: &OffDiagonal<T, I>,
     diagonal: &[T],
     policy: &ScalingPolicy,
-    threads: Threads,
-) -> Result<Relaxation<T>, usize> {
+    stage: Stage<'_>,
+) -> Result<Relaxation<T>, Halt<usize>> {
+    let threads = stage.threads();
     let n = Normalized::new(off_diagonal, diagonal, threads);
     // A ratio over `k` positive terms rounds by `(k + 3)ε`: no bracket closes tighter.
     let rows: Box<[f64]> = (off_diagonal.degrees().into_iter())
@@ -286,7 +289,7 @@ pub(super) fn relax<T: Real, I: Index>(
     let rounding = rows.iter().copied().fold(3.0 * f64::EPSILON, f64::max);
     let band = (RATIO_BAND * widen(T::epsilon())).max(rounding);
     let slack = policy.slack(widen(T::epsilon()));
-    let iteration = InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations)?;
-    let (y, vector) = iteration.run();
-    positive(n.scales(&y), vector)
+    let iteration = InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations);
+    let (y, vector) = iteration.map_err(Halt::Own)?.run(stage)?;
+    positive(n.scales(&y), vector).map_err(Halt::Own)
 }

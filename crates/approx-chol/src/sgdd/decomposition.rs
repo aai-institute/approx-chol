@@ -137,17 +137,19 @@ impl<A, I: Index> Partitioned<A, I> {
         Ok((Cuts { a, position }, components))
     }
 
-    /// The reduction `block` makes of each coupled component under the budget its task leaves it, the assembly freed.
+    /// The reduction `block` makes of each coupled component under the budget its task leaves it, the assembly freed. `stage` may stop it once assembled and once arranged, a connected input's only points before its block.
     pub(super) fn reduced<T: Real, B: Send>(
         self,
         stage: Stage<'_>,
-        block: impl Fn(&[I], <A as PrincipalBlocks<T, I>>::Block, Threads) -> Result<B, BuildError>
+        block: impl Fn(&[I], <A as PrincipalBlocks<T, I>>::Block, Stage<'_>) -> Result<B, BuildError>
             + Sync,
     ) -> Result<Summands<B, I, T>, BuildError>
     where
         A: PrincipalBlocks<T, I> + LonePivot<T> + Sync,
     {
+        stage.check()?;
         let (cuts, components) = self.arrange()?;
+        stage.check()?;
         components.cut(|components| cuts.extract(components, stage, block))
     }
 }
@@ -158,7 +160,7 @@ impl<A, I: Index> Cuts<A, I> {
         self,
         components: &'p Components<I, T>,
         stage: Stage<'_>,
-        block: impl Fn(&'p [I], <A as PrincipalBlocks<T, I>>::Block, Threads) -> Result<B, BuildError>
+        block: impl Fn(&'p [I], <A as PrincipalBlocks<T, I>>::Block, Stage<'_>) -> Result<B, BuildError>
             + Sync,
     ) -> Result<Cut<'p, I, T, B>, BuildError>
     where
@@ -166,14 +168,16 @@ impl<A, I: Index> Cuts<A, I> {
     {
         let threads = stage.threads();
         let whole = |vertices: &'p [I], entries, threads| {
-            stage.block(vertices.len(), || block(vertices, entries, threads))
+            stage.block(vertices.len(), || {
+                block(vertices, entries, stage.on(threads))
+            })
         };
         self.blocks(components, threads, whole, |assembly, split| {
             let blocks = split.map(0..components.coupled.len(), |k, _, threads| {
                 // Checked before the cut: once stopped, no further block is copied.
                 stage.block(components.component(k).len(), || {
                     let (vertices, entries) = assembly.cut(k);
-                    block(vertices, entries, threads)
+                    block(vertices, entries, stage.on(threads))
                 })
             });
             drop(assembly);
@@ -181,20 +185,23 @@ impl<A, I: Index> Cuts<A, I> {
         })
     }
 
-    /// As [`extract`](Self::extract), each block `cut` from the assembly after a safe point and, once every block is cut and the assembly freed, as `then` makes it under the same budgets.
+    /// As [`extract`](Self::extract), each block `cut` from the assembly after a safe point and, once every block is cut and the assembly freed, as `then` makes it under the same budgets, counted only if it is `done`.
     pub(super) fn extract_then<'p, T: Real, X: Send, B: Send>(
         self,
         components: &'p Components<I, T>,
         stage: Stage<'_>,
         cut: impl Fn(&'p [I], <A as PrincipalBlocks<T, I>>::Block) -> X + Sync,
-        then: impl Fn(X, Threads) -> Result<B, BuildError> + Sync,
+        then: impl Fn(X, Stage<'_>) -> Result<B, BuildError> + Sync,
+        done: impl Fn(&B) -> bool + Sync,
     ) -> Result<Cut<'p, I, T, B>, BuildError>
     where
         A: PrincipalBlocks<T, I> + Sync,
     {
         let threads = stage.threads();
         let cut = |vertices: &'p [I], entries| (vertices.len(), cut(vertices, entries));
-        let then = |(vertices, x), threads| stage.block(vertices, || then(x, threads));
+        let then = |(vertices, x), threads| {
+            stage.block_as(vertices, || then(x, stage.on(threads)), |b| done(b))
+        };
         let whole = |vertices, entries, threads| then(cut(vertices, entries), threads);
         self.blocks(components, threads, whole, |assembly, split| {
             let live = split.map(0..components.coupled.len(), |k, _, _| {
@@ -290,10 +297,10 @@ impl<'p, I, T, B> Cut<'p, I, T, B> {
     }
 
     /// Each block as `f` makes it from its component's index and itself, in turn, up to the first error.
-    pub(super) fn try_map<C>(
+    pub(super) fn try_map<C, E>(
         self,
-        mut f: impl FnMut(usize, B) -> Result<C, BuildError>,
-    ) -> Result<Cut<'p, I, T, C>, BuildError> {
+        mut f: impl FnMut(usize, B) -> Result<C, E>,
+    ) -> Result<Cut<'p, I, T, C>, E> {
         let blocks = (self.blocks.into_iter().enumerate())
             .map(|(k, block)| f(k, block))
             .collect::<Result<_, _>>()?;
