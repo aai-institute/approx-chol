@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A build's progress moves inside a large block: its approximate elimination counts its share of the block's vertices every 256 pivots, so a build of one large component reports more than its two ends. Dense blocks and a complement's forming still count once a block is made. ([#606])
 - **BREAKING:** `MatrixMut`, `ColumnMajor`, `Columns` and `LayoutError` are inflight 0.7's `pack` types, re-exported at the same paths; the faer, ndarray and nalgebra blocks come with inflight's features of those names, which this crate's enable. `Columns` takes its element type, `Columns<'s, T, C>`, so the rows it checks are those of the columns it solves; `Columns::new(&mut columns)` infers it. A layout states its fast path through `MatrixMut::layout_mut`.
 - **BREAKING:** `Threads`, `Control` and `Interruption` are inflight 0.7's; a crate that passes its own takes inflight 0.7.
 - `Real` requires `Default`, which inflight's packs fill spare columns with; it is sealed, so no impl breaks.
@@ -398,3 +399,4 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#539]: https://github.com/aai-institute/approx-chol/issues/539
 [#540]: https://github.com/aai-institute/approx-chol/issues/540
 [#591]: https://github.com/aai-institute/approx-chol/issues/591
+[#606]: https://github.com/aai-institute/approx-chol/issues/606

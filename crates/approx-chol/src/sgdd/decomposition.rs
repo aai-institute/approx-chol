@@ -168,14 +168,14 @@ impl<A, I: Index> Cuts<A, I> {
     {
         let threads = stage.threads();
         let whole = |vertices: &'p [I], entries, threads| {
-            stage.block(vertices.len(), || {
+            stage.block(vertices.len(), |stage| {
                 block(vertices, entries, stage.on(threads))
             })
         };
         self.blocks(components, threads, whole, |assembly, split| {
             let blocks = split.map(0..components.coupled.len(), |k, _, threads| {
                 // Checked before the cut as `Stage::block` checks: once a check fails, no further block is copied.
-                stage.block(components.component(k).len(), || {
+                stage.block(components.component(k).len(), |stage| {
                     let (vertices, entries) = assembly.cut(k);
                     block(vertices, entries, stage.on(threads))
                 })
@@ -200,7 +200,7 @@ impl<A, I: Index> Cuts<A, I> {
         let threads = stage.threads();
         let cut = |vertices: &'p [I], entries| (vertices.len(), cut(vertices, entries));
         let then = |(vertices, x), threads| {
-            stage.block_as(vertices, || then(x, stage.on(threads)), |b| done(b))
+            stage.block_as(vertices, |stage| then(x, stage.on(threads)), |b| done(b))
         };
         let whole = |vertices, entries, threads| then(cut(vertices, entries), threads);
         self.blocks(components, threads, whole, |assembly, split| {
@@ -396,7 +396,7 @@ impl<B: Send, T> Packed<B, T> {
             pivots,
         } = self;
         let coupled = (threads.schedule(1)).map(coupled, |k, block, nested| {
-            stage.block(order.slots(k).len(), || f(block, stage.on(nested)))
+            stage.block(order.slots(k).len(), |stage| f(block, stage.on(nested)))
         });
         let coupled = coupled.into_iter().collect::<Result<_, _>>()?;
         Ok(Packed {
