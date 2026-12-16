@@ -10,7 +10,8 @@ trap 'maturin develop --uv --locked' EXIT
   source <(cargo llvm-cov show-env --sh)
   cargo llvm-cov clean --workspace
 
-  cargo test --workspace --all-features --locked --no-fail-fast
+  # Instrumented, the bit-identity tests run ~10x slower and cover no line other tests miss; the plain test jobs still run them.
+  cargo test --workspace --all-features --locked --no-fail-fast -- --skip thread_invariance --skip factor::budget
   maturin develop --uv --locked
   pytest tests/ -v
 
