@@ -10,3 +10,4 @@ Base: main 9f390de9. Head: f926c26b (approx-chol) on inflight 0ed1ef3 (`prototyp
 
 - `results-land/`: main against the land head (approx-chol land/620-2-progress at 9b03c4f6 on inflight db09c83), arms `basenoop`/`landnoop` (Python) and `base`/`none`/`noop` (Rust).
 - `results-pr1/`: main against main built on the inflight PR alone (land/620-1-tally), Python no-op callback.
+- `results-main/`: main before the stack (9f390de9, inflight 0.7.2) against main after #621 (3a336b8f, inflight 0.7.3 from crates.io).
