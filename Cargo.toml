@@ -40,7 +40,3 @@ incremental = true
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
-
-# inflight 0.7.3's Tally, until 0.7.3 is published; then `inflight = "0.7.3"` and no patch.
-[patch.crates-io]
-inflight = { git = "https://github.com/aai-institute/inflight", branch = "land/620-1-tally" }
