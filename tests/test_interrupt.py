@@ -121,30 +121,42 @@ def test_an_exception_from_progress_stops_the_build_and_is_raised_as_is(large):
     assert (calls[0] < total) if large else (calls[0] == total)
 
 
-def test_a_failed_build_hands_progress_nothing_more():
-    # Many small blocks on one thread. A build without a deadline shows when progress first arrives and when the
-    # build ends; the deadline falls halfway between, so the first call comes before it and the build outlasts it.
-    path = sp.diags([-np.ones(7), 3 * np.ones(8), -np.ones(7)], [-1, 0, 1])
-    matrix = sp.kron(sp.identity(200_000), path, format="csr")
-    clock = {"start": time.monotonic()}
-    heard = []
-    approx_chol.factorize(
-        matrix,
-        threads=1,
-        progress=lambda done, total: heard.append(time.monotonic() - clock["start"]),
-    )
-    timeout = (heard[0] + time.monotonic() - clock["start"]) / 2
-    calls = []
+def _deadline_run(matrix, timeout):
+    """One build on one thread under ``timeout``, its first progress call sleeping past it: whether the build
+    timed out, and when each progress call came."""
+    start, calls = time.monotonic(), []
 
     def progress(done, total):
-        calls.append(done)
-        if len(calls) == 1:
-            # The build passes its deadline meanwhile.
-            time.sleep(max(0.0, timeout - (time.monotonic() - clock["start"])) + 0.05)
-        else:
-            raise _Stop
+        calls.append(time.monotonic() - start)
+        if timeout is not None and len(calls) == 1:
+            time.sleep(max(0.0, timeout - (time.monotonic() - start)) + 0.05)
 
-    clock["start"] = time.monotonic()
-    with pytest.raises(TimeoutError):
+    try:
         approx_chol.factorize(matrix, threads=1, timeout=timeout, progress=progress)
-    assert len(calls) == 1
+    except TimeoutError:
+        return True, calls, time.monotonic() - start
+    return False, calls, time.monotonic() - start
+
+
+def test_a_failed_build_hands_progress_nothing_more():
+    # Many small blocks on one thread. The deadline has to fall after the first progress call and before the build
+    # ends, a window that moves with the machine: a build that ends first lowers the deadline, a deadline that comes
+    # before the first call raises it, and only a build that timed out after its first call is read.
+    path = sp.diags([-np.ones(7), 3 * np.ones(8), -np.ones(7)], [-1, 0, 1])
+    matrix = sp.kron(sp.identity(200_000), path, format="csr")
+    _, heard, ended = _deadline_run(matrix, None)
+    low, high, tried = heard[0], ended, []
+    for _ in range(8):
+        timeout = (low + high) / 2
+        timed_out, calls, _ = _deadline_run(matrix, timeout)
+        tried.append((round(timeout, 3), timed_out, len(calls)))
+        if not timed_out:
+            high = timeout
+        elif not calls:
+            low = timeout
+        else:
+            assert len(calls) == 1, tried
+            return
+    pytest.fail(
+        f"no deadline fell between the first progress call and the build's end: {tried}"
+    )
