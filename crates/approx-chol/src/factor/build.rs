@@ -1,6 +1,6 @@
 //! The build: one call on every thread, or a reduction and its factoring as two stages under a named budget.
 
-use inflight::{try_run, Control, Outcome, Scope};
+use inflight::{try_run, Control, Level, Outcome, Scope};
 use num_traits::PrimInt;
 use rayon::iter::Either;
 
@@ -11,7 +11,9 @@ use crate::sgdd::{
     BlockComplement, IrreducibleBlock, Packed, Reduced, ReducedBlock, ReducedComplement, Report,
     Summands,
 };
-use crate::{Build, BuildError, Clamp, Config, Real, ScaleVector, ScalingPolicy, Stage, Threads};
+use crate::{
+    Build, BuildError, BuildEvent, Clamp, Config, Real, ScaleVector, ScalingPolicy, Stage, Threads,
+};
 
 /// Factorizes any [`Input`] with [`Config::default`] and [`ScalingPolicy::default`], to the end: [`factorize_with`] under [`Control::default`], which never interrupts.
 pub fn factorize<'a, T, I, M>(input: M) -> Result<ApproxInverse<T>, BuildError>
@@ -121,7 +123,52 @@ impl<T: Real, B: Summand<T, u32>, C: Summand<T, u64>> Indexed<Packed<B, T>, Pack
         threads: Threads,
         scope: &Scope<'_, Build>,
     ) -> Result<ApproxInverse<T>, BuildError> {
-        Ok(on!(self, packed => ApproxInverse::build(packed, config, threads, scope))?)
+        let factor = on!(self, packed => ApproxInverse::build(packed, config, threads, scope))?;
+        scope.event_at(Level::Info, || BuildEvent::Factored {
+            n: factor.n(),
+            steps: factor.n_steps(),
+            nnz: factor.nnz(),
+            bytes: factor.bytes(),
+        });
+        Ok(factor)
+    }
+}
+
+/// What a reduction made, and each component it clamped or grounded unproven, as `scope` hears them.
+fn report_reduced<'r, C: ExactSizeIterator<Item = ReducedComponent<'r>>>(
+    scope: &Scope<'_, Build>,
+    components: impl Fn() -> C,
+) {
+    scope.event_at(Level::Info, || {
+        let (mut null_vector, mut perron, mut clamped) = (0, 0, 0);
+        for c in components() {
+            match c.scale_vector() {
+                ScaleVector::NullVector => null_vector += 1,
+                ScaleVector::PerronVector { .. } => perron += 1,
+                _ => {}
+            }
+            clamped += usize::from(c.clamp().is_some());
+        }
+        BuildEvent::Reduced {
+            coupled: components().len(),
+            null_vector,
+            perron,
+            clamped,
+        }
+    });
+    if scope.hears(Level::Warn) {
+        for (component, c) in components().enumerate() {
+            if let Some(clamp) = c.clamp() {
+                let violation = clamp.violation;
+                scope.event_at(Level::Warn, || BuildEvent::Clamped {
+                    component,
+                    violation,
+                });
+            }
+            if c.grounding_unproven() {
+                scope.event_at(Level::Warn, || BuildEvent::GroundingUnproven { component });
+            }
+        }
     }
 }
 
@@ -142,11 +189,13 @@ impl<T: Real> Sgdd<T> {
     {
         let input = input.into();
         ended(try_run(control, Build::Reduce, |scope| {
+            scope.event_at(Level::Info, || input.event());
             let reduced = Stage::counting(scope, threads, input.n(), |stage| {
                 let narrow = || Reduced::reduce(input, scaling, stage).map(Summands::pack);
                 let wide = || Reduced::reduce(input, scaling, stage).map(Summands::pack);
                 Indexed::of(input.n(), narrow, wide)
             })?;
+            report_reduced(scope, || reduced.components());
             Ok(Self(reduced))
         }))
     }
@@ -187,6 +236,7 @@ impl<T: Real> Complement<T> {
         control: Control<'_, Build>,
     ) -> Result<Self, BuildError> {
         ended(try_run(control, Build::Reduce, |scope| {
+            scope.event_at(Level::Info, || Input::from(input).event());
             let reduced = Stage::counting(scope, threads, input.n(), |stage| {
                 let narrow = || {
                     ReducedComplement::reduce_onto(input, kept, scaling, stage).map(Summands::pack)
@@ -196,6 +246,7 @@ impl<T: Real> Complement<T> {
                 };
                 Indexed::of(input.n(), narrow, wide)
             })?;
+            report_reduced(scope, || reduced.components());
             Ok(Self(reduced))
         }))
     }

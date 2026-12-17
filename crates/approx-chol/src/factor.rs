@@ -137,6 +137,13 @@ impl<T: Real> ApproxInverse<T> {
         coupled + self.inverse_pivots.len()
     }
 
+    /// Bytes the factor holds, estimated from its stored entries and its dimension: each entry a value and an index, each vertex a pivot and its place in the order.
+    pub fn bytes(&self) -> usize {
+        let entry = size_of::<T>() + size_of::<u32>();
+        let vertex = size_of::<T>() + 2 * size_of::<u32>();
+        self.nnz() * entry + self.n() * vertex
+    }
+
     /// One per irreducible block of `A` the factored matrix meets, coupled blocks by their component's lowest vertex in the input's numbering, then isolated vertices; dead vertices are in none.
     pub fn components(&self) -> impl ExactSizeIterator<Item = Component<'_, T>> {
         let components = self.coupled_blocks() + self.inverse_pivots.len();

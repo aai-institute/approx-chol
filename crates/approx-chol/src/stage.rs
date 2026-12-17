@@ -18,10 +18,96 @@ pub enum Build {
     Factor,
 }
 
-/// What a build reports besides its progress: nothing yet.
+/// What a build reports besides its progress.
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BuildEvent {}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BuildEvent {
+    /// The input, as a [`Build::Reduce`] starts: its kind, `n` and its stored entries or columns.
+    Input {
+        /// `"CSR"` or `"factor-width-2"`.
+        kind: &'static str,
+        /// Its dimension.
+        n: usize,
+        /// A CSR's stored entries, a factor's columns.
+        entries: usize,
+    },
+    /// What a [`Build::Reduce`] made: its coupled components, how many were scaled to dominance and by which vector, how many clamped.
+    Reduced {
+        /// Coupled components.
+        coupled: usize,
+        /// Of them, scaled by a null vector.
+        null_vector: usize,
+        /// Of them, scaled by a Perron vector.
+        perron: usize,
+        /// Of them, clamped to dominance.
+        clamped: usize,
+    },
+    /// A component the reduction clamped to dominance, with its violation.
+    Clamped {
+        /// The component's position among the coupled ones.
+        component: usize,
+        /// How far its scaling stayed from dominance.
+        violation: f64,
+    },
+    /// A component grounded or floated on a scaling that did not settle.
+    GroundingUnproven {
+        /// The component's position among the coupled ones.
+        component: usize,
+    },
+    /// What a [`Build::Factor`] made.
+    Factored {
+        /// Its dimension.
+        n: usize,
+        /// Its elimination steps.
+        steps: usize,
+        /// Entries of `L` stored.
+        nnz: usize,
+        /// Bytes it holds.
+        bytes: usize,
+    },
+}
+
+impl std::fmt::Display for Build {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl std::fmt::Display for BuildEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Input { kind, n, entries } => {
+                write!(f, "input: {kind}, n = {n}, {entries} entries")
+            }
+            Self::Reduced {
+                coupled,
+                null_vector,
+                perron,
+                clamped,
+            } => write!(
+                f,
+                "{coupled} coupled components; scaled to SDDM: {null_vector} by a null vector, {perron} by a Perron vector; {clamped} clamped"
+            ),
+            Self::Clamped {
+                component,
+                violation,
+            } => write!(f, "component {component} clamped to dominance, violation {violation:.3e}"),
+            Self::GroundingUnproven { component } => {
+                write!(f, "component {component} grounded on a scaling that did not settle")
+            }
+            Self::Factored {
+                n,
+                steps,
+                nnz,
+                bytes,
+            } => write!(
+                f,
+                "factor: n = {n}, {steps} steps, nnz(L) = {nnz}, {:.1} MiB",
+                bytes as f64 / f64::from(1u32 << 20)
+            ),
+        }
+    }
+}
 
 impl Reports for Build {
     type Event = BuildEvent;
