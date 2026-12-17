@@ -60,6 +60,34 @@ config = Config(seed=42, split=3)
 factor = factorize(laplacian, config=config)
 ```
 
+### Progress
+
+`progress(done, total)` hears the build as one count, on the calling thread: `total` is the same in every call, `done` only grows toward it, counts in between may be skipped, and a successful build ends at `(total, total)`. With tqdm:
+
+```python
+from tqdm import tqdm
+
+with tqdm(unit="vertex") as bar:
+    def progress(done, total):
+        bar.total = total
+        bar.update(done - bar.n)
+
+    factor = factorize(laplacian, progress=progress)
+```
+
+With Rich:
+
+```python
+from rich.progress import Progress
+
+with Progress() as bars:
+    task = bars.add_task("factorize", total=None)
+    factor = factorize(
+        laplacian,
+        progress=lambda done, total: bars.update(task, completed=done, total=total),
+    )
+```
+
 ### CSR arrays
 
 Any object with a CSR's `indptr`, `indices`, `data` and `shape` is read as that CSR, its indices in any integer dtype, without building a scipy matrix:
@@ -73,7 +101,7 @@ factor = factorize(csr)
 
 ## API
 
-- `factorize(matrix, *, config=None, scaling=None, threads=None, timeout=None, progress=None)` — Factorize a scipy sparse array or matrix of any format, read through `tocsr()`, or an object with a CSR's `indptr`, `indices`, `data` and `shape`, at a thread budget, `None` every core. Past `timeout` seconds the build raises `TimeoutError` at its next safe point; above 32768 stored entries, where it releases the GIL, Ctrl-C raises `KeyboardInterrupt` there too. `progress(done, total)` runs on the calling thread with `total` fixed at twice the number of vertices. Above 32768 stored entries, `factorize` checks about every 50 ms and calls `progress` when the count changed; on success it calls it once more, at once, with the final count. At or below 32768 entries it calls `progress` once, on success. Callback exceptions stop the build and propagate to the caller.
+- `factorize(matrix, *, config=None, scaling=None, threads=None, timeout=None, progress=None)` — Factorize a scipy sparse array or matrix of any format, read through `tocsr()`, or an object with a CSR's `indptr`, `indices`, `data` and `shape`, at a thread budget, `None` every core. Past `timeout` seconds the build raises `TimeoutError` at its next safe point; above 32768 stored entries, where it releases the GIL, Ctrl-C raises `KeyboardInterrupt` there too. `progress(done, total)` runs on the calling thread, as [Progress](#progress) states. Callback exceptions stop the build and propagate to the caller.
 - `ApproxInverse` — a `LinearOperator`; `apply(b, *, out=None)` solves a vector or an n × k block, into `out` when given; `threads` and `with_threads(threads)` read and change its budget; `components` lists each `Component`'s `vertices` and `clamp`.
 - `Config(seed=0, split=1, exact_max_dim=24, *, frustrated="cover")` — Configuration for the factorization; `split` is the number of clique-tree copies each edge is sampled as, `1` standard AC and more AC2; `frustrated` carries a frustrated block's surplus on its cover to a ground vertex (`"cover_ground_vertex"`), onto edges between each vertex's copies (`"cover_surplus_edges"`), or onto those edges only inside the twist band of `CoverSurplus::Auto` (`"cover"`), or eliminates a frustrated block as it is, on one sheet, a bipartite block's complement formed signed (`"signed"`); blocks of at most `exact_max_dim` vertices, a bipartite block's kept side counted, are factored exactly by dense Cholesky, and `0` factors every block approximately.
 

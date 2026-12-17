@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `ApproxInverse::pack_scratch(width, threads)`: what solving one pack of `width` columns in place takes, for a caller that holds its own packs.
+- `factorize_progress(n)`: one count over a `factorize_with` build of an `n`-vertex matrix, its Reduce and Factor summed against `2n`; `factorize_progress(n).on_progress(|done, total| …)` with `Control::listening` gives a Rust caller one progress bar. `Tally` is re-exported from inflight 0.7.3. ([#620])
 - Python `factorize(..., progress=)` calls `progress(done, total)` on the calling thread as the build goes above 32768 stored entries, else once at its end, `total` twice the vertices from the first call; an exception it raises stops the build. ([#606])
 
 ### Changed
@@ -401,3 +402,4 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#540]: https://github.com/aai-institute/approx-chol/issues/540
 [#591]: https://github.com/aai-institute/approx-chol/issues/591
 [#606]: https://github.com/aai-institute/approx-chol/issues/606
+[#620]: https://github.com/aai-institute/approx-chol/issues/620

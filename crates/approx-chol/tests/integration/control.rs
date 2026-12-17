@@ -7,8 +7,8 @@ use std::sync::Mutex;
 
 use approx_chol::input::{CsrRef, Input, Laplacian, Side};
 use approx_chol::{
-    factorize_complement, factorize_with, Build, BuildError, Complement, Config, Control,
-    ScalingPolicy, Sgdd, Threads,
+    factorize_complement, factorize_progress, factorize_with, Build, BuildError, Complement,
+    Config, Control, ScalingPolicy, Sgdd, Threads,
 };
 use inflight::{
     Closed, Ended, Flag, Interrupt, Interrupting, Interruption, Listen, Opened, Progress, Timings,
@@ -217,6 +217,27 @@ fn progress_runs_to_every_vertex_isolated_ones_included() {
         "{progress:?}"
     );
     assert_eq!(progress.last(), Some(&(n, Some(n))));
+}
+
+/// A Rust caller's one bar over a build: a closure hears both stages as one count that only grows, against `2n` from the first count, ending at `2n`.
+#[test]
+fn a_closure_hears_a_whole_build_as_one_count() {
+    let gram = Disjoint::new(&[4000, 1, 3000, 1, 2000], |_| false);
+    let heard = Mutex::new(Vec::new());
+    let bar = factorize_progress(gram.n)
+        .on_progress(|done, total| heard.lock().unwrap().push((done, total)));
+    factorize_with(
+        gram.view(),
+        Config::default(),
+        ScalingPolicy::default(),
+        Control::listening(&bar),
+    )
+    .unwrap();
+    let heard = heard.into_inner().unwrap();
+    let total = 2 * gram.n as u64;
+    assert!(heard.iter().all(|&(_, t)| t == Some(total)), "{heard:?}");
+    assert!(heard.windows(2).all(|w| w[0].0 < w[1].0), "{heard:?}");
+    assert_eq!(heard.last(), Some(&(total, Some(total))));
 }
 
 /// Many small blocks: each stage reports a thousandth of its vertices at a time, not a report a block, so a listener hears about a thousand reports however many blocks there are. On four threads, as each thread's last vertices short of a step wait for the stage's end.
