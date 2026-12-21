@@ -49,6 +49,41 @@ fn scaled_grid(k: usize, ground: f64, seed: u64) -> OwnedCsr {
     OwnedCsr::from_rows(rows)
 }
 
+/// The reduce bench's `D L D`: a ring plus 4 random chords a vertex, weights over 6 decades, `D` over two; `ground` at vertex 0.
+fn scaled_ring(n: usize, ground: f64, seed: u64) -> OwnedCsr {
+    let mut rng = SmallRng::seed_from_u64(seed);
+    let d: Vec<f64> = (0..n)
+        .map(|_| 10f64.powf(rng.random_range(0.0..2.0)))
+        .collect();
+    let mut edges = Vec::with_capacity(n * 5);
+    for i in 0..n {
+        for c in 0..=4 {
+            let j = match c {
+                0 => (i + 1) % n,
+                _ => rng.random_range(0..n),
+            };
+            let w = 10f64.powf(rng.random_range(0.0..6.0));
+            if j != i {
+                edges.push((i, j, w));
+            }
+        }
+    }
+    let a = OwnedCsr::congruent_laplacian(&d, edges);
+    if ground == 0.0 {
+        return a;
+    }
+    let rows = (0..n).map(|i| {
+        let d0 = d[0];
+        a.row(i)
+            .map(move |(j, v)| match (i, j) {
+                (0, 0) => (j, v + ground * d0 * d0 * 1e3),
+                _ => (j, v),
+            })
+            .collect::<Vec<_>>()
+    });
+    OwnedCsr::from_rows(rows)
+}
+
 fn pcg(a: &OwnedCsr, factor: &ApproxInverse, b: &[f64], tol: f64, threads: Threads) -> usize {
     let dot = |x: &[f64], y: &[f64]| x.iter().zip(y).map(|(a, b)| a * b).sum::<f64>();
     let mut x = vec![0.0; b.len()];
@@ -84,7 +119,10 @@ fn main() {
     let budget: usize = args[3].parse().expect("budget");
     let threads =
         Threads::Count(NonZeroUsize::new(args[4].parse().expect("threads")).expect("> 0"));
-    let a = scaled_grid(k, ground, 0x623);
+    let a = match std::env::var("PROBE_GRAPH").as_deref() {
+        Ok("ring") => scaled_ring(k * k, ground, 0x362),
+        _ => scaled_grid(k, ground, 0x623),
+    };
     let shift: f64 = args.get(5).map_or(0.0, |s| s.parse().expect("shift"));
     let policy = (ScalingPolicy::new(1e-9, budget))
         .and_then(|p| p.with_shift(shift))

@@ -302,6 +302,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         let (mut residual, mut direction) = (rhs.clone(), rhs);
         let start = self.iterations;
         let mut last_adoption = start;
+        let mut lanczos: (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new()); // PROTOTYPE(#623): CG's steps and betas
         while self.iterations < self.max_iterations && !goal(&self.best.1) {
             stage.check()?;
             self.iterations += 1;
@@ -323,6 +324,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
                 break;
             }
             let step = residual_norm_squared / curvature;
+            lanczos.0.push(step); // PROTOTYPE(#623)
             let mut next_residual_norm_squared = 0.0;
             for ((value, residual), (&direction, &image)) in
                 (solution.iter_mut().zip(&mut residual)).zip(direction.iter().zip(&self.work[..]))
@@ -344,6 +346,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             let exhausted = next_residual_norm_squared == 0.0 || (stalled && adopted);
             if !exhausted {
                 let beta = next_residual_norm_squared / residual_norm_squared;
+                lanczos.1.push(beta); // PROTOTYPE(#623)
                 for (direction, &residual) in direction.iter_mut().zip(&residual) {
                     *direction = residual + beta * *direction;
                 }
@@ -360,6 +363,19 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             if exhausted {
                 break;
             }
+        }
+        if std::env::var_os("PROBE_RITZ").is_some() {
+            let ritz = lowest_ritz(&lanczos.0, &lanczos.1, 4);
+            let gaps: Vec<String> = ritz
+                .iter()
+                .map(|t| format!("{:.3e}", 1.0 - (alpha - t)))
+                .collect();
+            eprintln!(
+                "ritz: alpha-1 {:.1e}, {} steps, 1-mu lowest {:?}",
+                alpha - 1.0,
+                lanczos.0.len(),
+                gaps
+            );
         }
         Ok(adopted)
     }
@@ -444,6 +460,57 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         }
         better
     }
+}
+
+/// PROTOTYPE(#623): the `count` lowest eigenvalues of CG's Lanczos tridiagonal (Golub, Van Loan §11.3.5), by Sturm bisection.
+fn lowest_ritz(steps: &[f64], betas: &[f64], count: usize) -> Vec<f64> {
+    let k = steps.len();
+    if k == 0 {
+        return Vec::new();
+    }
+    let diagonal: Vec<f64> = (0..k)
+        .map(|j| {
+            1.0 / steps[j]
+                + if j > 0 {
+                    betas[j - 1] / steps[j - 1]
+                } else {
+                    0.0
+                }
+        })
+        .collect();
+    let off: Vec<f64> = (0..k.saturating_sub(1))
+        .map(|j| betas[j].sqrt() / steps[j])
+        .collect();
+    let below = |x: f64| {
+        let (mut n, mut q) = (0, 1.0f64);
+        for j in 0..k {
+            let o = if j > 0 { off[j - 1] * off[j - 1] } else { 0.0 };
+            q = diagonal[j] - x - if j > 0 { o / q } else { 0.0 };
+            if q == 0.0 {
+                q = 1e-300;
+            }
+            if q < 0.0 {
+                n += 1;
+            }
+        }
+        n
+    };
+    let high = diagonal.iter().copied().fold(0.0f64, f64::max)
+        + 2.0 * off.iter().copied().fold(0.0f64, f64::max);
+    (1..=count.min(k))
+        .map(|i| {
+            let (mut lo, mut hi) = (0.0f64, high);
+            for _ in 0..200 {
+                let mid = 0.5 * (lo + hi);
+                if below(mid) >= i {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            hi
+        })
+        .collect()
 }
 
 /// A Noda step's CG on a [`Shifted`] system from `y = 0`.

@@ -351,7 +351,12 @@ pub(super) fn relax<T: Real, I: Index>(
         InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations)
             .map_err(Halt::Own)?;
     // The certificate leaves each row `shift/2`: at `2·band`, at least the iteration's rounding, so the raise does not vanish in it.
-    let shift = (policy.shift > 0.0).then(|| policy.shift.max(2.0 * band));
+    // PROTOTYPE(#623): `PROBE_SIZE_RULE=C` caps the shift at `C/n`, under a grid's `λ₂ ≈ 2.5/n`.
+    let cap = std::env::var("PROBE_SIZE_RULE")
+        .ok()
+        .and_then(|c| c.parse::<f64>().ok())
+        .map_or(f64::INFINITY, |c| c / n.n() as f64);
+    let shift = (policy.shift > 0.0).then(|| policy.shift.min(cap).max(2.0 * band));
     if let Some(shift) = shift {
         if let Some((y, iterations)) = iteration.shifted(shift, stage)? {
             let scaling = Scaling::Shifted {
