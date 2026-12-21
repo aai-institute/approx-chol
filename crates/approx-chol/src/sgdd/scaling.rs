@@ -41,7 +41,7 @@ impl ScalingPolicy {
         })
     }
 
-    /// Scales a block short of dominance until `(1 + shift)I − N` is dominant rather than until it settles whether `N`'s `ρ` reaches `1`: its diagonal is raised by `1 + shift`, every row's surplus grounds it, and its factor adds a near-null correction; it reports a [`Clamp`] of [`ScalingOutcome::Shifted`] and `shift`, floored at twice the iteration's rounding band. A row whose share of the shift sits within its own rounding, as a row of high degree may in `f32`, grounds on rounding, as an unshifted row does. A frustrated block, which never floats, is raised and grounded alike, without the correction; a Gram block certified by its null vector is not scaled, so not shifted. `0` keeps the settling iteration. `None` unless `0 ≤ shift < 1`.
+    /// Scales a block short of dominance until `(1 + shift/2)I − N` is proven dominant rather than until it settles whether `N`'s `ρ` reaches `1`: its diagonal is raised by `1 + shift`, every row's surplus grounds it, and its factor adds a near-null correction; it reports a [`Clamp`] of [`ScalingOutcome::Shifted`] and `shift`, floored at twice the iteration's rounding band. A row whose share of the shift sits within its own rounding, as a row of high degree may in `f32`, grounds on rounding, as an unshifted row does. A frustrated block, which never floats, is raised and grounded alike, without the correction; a Gram block certified by its null vector is not scaled, so not shifted. `0` keeps the settling iteration. `None` unless `0 ≤ shift < 1`.
     pub fn with_shift(self, shift: f64) -> Option<Self> {
         admits(shift).then_some(Self { shift, ..self })
     }
@@ -129,7 +129,7 @@ pub enum ScaleVector {
         /// The CG steps the iteration took, each a product with the shifted `N`: what the policy's [`max_iterations`](ScalingPolicy::max_iterations) caps. The bracket probes between them are not counted.
         iterations: usize,
     },
-    /// A Perron iterate certifying `(1 + shift)I − N` dominant under the policy's [shift](ScalingPolicy::with_shift): the block's diagonal raised, every row grounded, its factor corrected along its near-null vector.
+    /// A Perron iterate certifying `(1 + shift/2)I − N` dominant under the policy's [shift](ScalingPolicy::with_shift): the block's diagonal raised, every row grounded, its factor corrected along its near-null vector.
     #[non_exhaustive]
     Shifted {
         /// The CG steps the iteration took, as a [`PerronVector`](Self::PerronVector)'s count them; the shift it certified is the block's [`Clamp`]'s violation.

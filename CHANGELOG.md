@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ApproxInverse::pack_scratch(width, threads)`: what solving one pack of `width` columns in place takes, for a caller that holds its own packs.
 - `factorize_progress(n)`: one count over a `factorize_with` build of an `n`-vertex matrix, its Reduce and Factor summed against `2n`; `factorize_progress(n).on_progress(|done, total| …)` with `Control::listening` gives a Rust caller one progress bar. `Tally` is re-exported from inflight 0.7.3. ([#620])
 - Python `factorize(..., progress=)` calls `progress(done, total)` on the calling thread as the build goes above 32768 stored entries, else once at its end, `total` twice the vertices from the first call; an exception it raises stops the build. ([#606])
-- `ScalingPolicy::with_shift(ε)` (Python: `ScalingPolicy(shift=ε)`): a block short of dominance is scaled until `(1 + ε)I − N` is dominant instead of until its scaling settles whether it floats; it is grounded on every row, its factor adds a coarse correction along its near-null vector, it reports a clamp of `ε` with the new outcome `ScalingOutcome::Shifted` (Python: `"shifted"`) and `ScaleVector::Shifted`. ([#623])
+- `ScalingPolicy::with_shift(ε)` (Python: `ScalingPolicy(shift=ε)`): a block short of dominance is scaled until `(1 + ε/2)I − N` is proven dominant, its diagonal then raised by `1 + ε`, instead of until its scaling settles whether it floats; it is grounded on every row, its factor adds a coarse correction along its near-null vector, it reports a clamp of `ε` with the new outcome `ScalingOutcome::Shifted` (Python: `"shifted"`) and `ScaleVector::Shifted`. ([#623])
 
 ### Changed
 

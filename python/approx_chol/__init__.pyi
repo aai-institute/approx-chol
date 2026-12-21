@@ -116,8 +116,9 @@ class ScalingPolicy:
     ``tolerance`` is the relative dominance violation, in ``[0, 1)``, a row may
     show and still count as dominant; rounding is always tolerated. ``max_iterations`` is the scaling budget a
     block may spend before it is reported unsettled. ``shift``, in ``[0, 1)``,
-    scales a block short of dominance until ``(1 + shift)I − N`` is dominant
-    instead of settling whether it floats: it is grounded, its factor corrected
+    scales a block short of dominance until ``(1 + shift/2)I − N`` is proven
+    dominant instead of settling whether it floats: its diagonal is raised by
+    ``1 + shift``, it is grounded, its factor corrected
     along its near-null vector, and it reports a ``"shifted"`` clamp of ``shift``,
     which is not warned about; ``0``, the default, settles it. An argument left out or ``None`` keeps the default, which
     the getters report.
