@@ -333,6 +333,8 @@ pub approx_chol::ScaleVector::Identity
 pub approx_chol::ScaleVector::NullVector
 #[non_exhaustive] pub approx_chol::ScaleVector::PerronVector
 pub approx_chol::ScaleVector::PerronVector::iterations: usize
+#[non_exhaustive] pub approx_chol::ScaleVector::Shifted
+pub approx_chol::ScaleVector::Shifted::iterations: usize
 impl core::clone::Clone for approx_chol::ScaleVector
 pub fn approx_chol::ScaleVector::clone(&self) -> Self
 impl core::cmp::Eq for approx_chol::ScaleVector
@@ -345,6 +347,7 @@ impl core::marker::StructuralPartialEq for approx_chol::ScaleVector
 pub enum approx_chol::ScalingOutcome
 pub approx_chol::ScalingOutcome::Certified
 pub approx_chol::ScalingOutcome::Refuted
+pub approx_chol::ScalingOutcome::Shifted
 pub approx_chol::ScalingOutcome::Unsettled
 impl core::clone::Clone for approx_chol::ScalingOutcome
 pub fn approx_chol::ScalingOutcome::clone(&self) -> Self
@@ -529,7 +532,9 @@ pub struct approx_chol::ScalingPolicy
 impl approx_chol::ScalingPolicy
 pub fn approx_chol::ScalingPolicy::max_iterations(&self) -> usize
 pub fn approx_chol::ScalingPolicy::new(f64, usize) -> core::option::Option<Self>
+pub fn approx_chol::ScalingPolicy::shift(&self) -> f64
 pub fn approx_chol::ScalingPolicy::tolerance(&self) -> f64
+pub fn approx_chol::ScalingPolicy::with_shift(self, f64) -> core::option::Option<Self>
 impl core::clone::Clone for approx_chol::ScalingPolicy
 pub fn approx_chol::ScalingPolicy::clone(&self) -> Self
 impl core::cmp::PartialEq for approx_chol::ScalingPolicy

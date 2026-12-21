@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ApproxInverse::pack_scratch(width, threads)`: what solving one pack of `width` columns in place takes, for a caller that holds its own packs.
 - `factorize_progress(n)`: one count over a `factorize_with` build of an `n`-vertex matrix, its Reduce and Factor summed against `2n`; `factorize_progress(n).on_progress(|done, total| …)` with `Control::listening` gives a Rust caller one progress bar. `Tally` is re-exported from inflight 0.7.3. ([#620])
 - Python `factorize(..., progress=)` calls `progress(done, total)` on the calling thread as the build goes above 32768 stored entries, else once at its end, `total` twice the vertices from the first call; an exception it raises stops the build. ([#606])
+- `ScalingPolicy::with_shift(ε)` (Python: `ScalingPolicy(shift=ε)`): a block short of dominance is scaled until `(1 + ε)I − N` is dominant instead of until its scaling settles whether it floats; it is grounded on every row, its factor adds a coarse correction along its near-null vector, it reports a clamp of `ε` with the new outcome `ScalingOutcome::Shifted` (Python: `"shifted"`) and `ScaleVector::Shifted`. ([#623])
 
 ### Changed
 
@@ -20,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** `Threads`, `Control` and `Interruption` are inflight 0.7's; a crate that passes its own takes inflight 0.7.
 - `Real` requires `Default`, which inflight's packs fill spare columns with; it is sealed, so no impl breaks.
 - Rows of `[T; K]` wider than 8 are solved in packs of 8, copied straight from their rows (inflight 0.7.1), where they were solved in place at once: `scratch` asks at most one pack's, whatever the columns, and no longer overflows for a huge count. `pack_scratch` beyond 8 columns asks what that copy takes, from inflight's `pack_scratch`, the rule `apply` routes by.
+- **BREAKING:** a persisted factor is format `0x4143_0011`: each block carries its near-null correction. A factor saved by 0.10 is rejected by its version.
+- **BREAKING:** a persisted `ScalingPolicy` carries its shift, so one persisted before it no longer reads.
+- **BREAKING:** `ScalingOutcome` gains `Shifted`, the outcome of a block scaled under a shift; a `match` over it needs the arm. ([#623])
 
 ## [0.10.0] - 2026-12-16
 
@@ -403,3 +407,4 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#591]: https://github.com/aai-institute/approx-chol/issues/591
 [#606]: https://github.com/aai-institute/approx-chol/issues/606
 [#620]: https://github.com/aai-institute/approx-chol/issues/620
+[#623]: https://github.com/aai-institute/approx-chol/issues/623

@@ -13,20 +13,22 @@ use crate::{narrow, widen, Index, Real, Stage};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScalingPolicy {
-    #[cfg_attr(feature = "serde", serde(deserialize_with = "tolerance"))]
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "unit_interval"))]
     tolerance: f64,
     max_iterations: usize,
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "unit_interval"))]
+    shift: f64,
 }
 
-fn admits(tolerance: f64) -> bool {
-    (0.0..1.0).contains(&tolerance)
+fn admits(value: f64) -> bool {
+    (0.0..1.0).contains(&value)
 }
 
+/// A policy's tolerance or shift, each in `[0, 1)`.
 #[cfg(feature = "serde")]
-fn tolerance<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
-    let tolerance = <f64 as serde::Deserialize>::deserialize(deserializer)?;
-    (admits(tolerance).then_some(tolerance))
-        .ok_or_else(|| serde::de::Error::custom("tolerance outside [0, 1)"))
+fn unit_interval<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let value = <f64 as serde::Deserialize>::deserialize(deserializer)?;
+    (admits(value).then_some(value)).ok_or_else(|| serde::de::Error::custom("outside [0, 1)"))
 }
 
 impl ScalingPolicy {
@@ -35,7 +37,13 @@ impl ScalingPolicy {
         admits(tolerance).then_some(Self {
             tolerance,
             max_iterations,
+            ..Self::default()
         })
+    }
+
+    /// Scales a block short of dominance until `(1 + shift)I − N` is dominant rather than until it settles whether `N`'s `ρ` reaches `1`: its diagonal is raised by `1 + shift`, every row's surplus grounds it, and its factor adds a near-null correction; it reports a [`Clamp`] of [`ScalingOutcome::Shifted`] and `shift`, floored at twice the iteration's rounding band. A row whose share of the shift sits within its own rounding, as a row of high degree may in `f32`, grounds on rounding, as an unshifted row does. A frustrated block, which never floats, is raised and grounded alike, without the correction; a Gram block certified by its null vector is not scaled, so not shifted. `0` keeps the settling iteration. `None` unless `0 ≤ shift < 1`.
+    pub fn with_shift(self, shift: f64) -> Option<Self> {
+        admits(shift).then_some(Self { shift, ..self })
     }
 
     /// The relative dominance violation a row may show and still count as dominant; never below rounding.
@@ -47,6 +55,11 @@ impl ScalingPolicy {
     pub fn max_iterations(&self) -> usize {
         self.max_iterations
     }
+
+    /// The shift a block short of dominance is scaled under, [`with_shift`](Self::with_shift); `0` settles it instead.
+    pub fn shift(&self) -> f64 {
+        self.shift
+    }
 }
 
 impl Default for ScalingPolicy {
@@ -54,6 +67,7 @@ impl Default for ScalingPolicy {
         Self {
             tolerance: 1e-9,
             max_iterations: 2048,
+            shift: 0.0,
         }
     }
 }
@@ -64,6 +78,15 @@ fn violation<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D
     (violation.is_finite() && violation > 0.0)
         .then_some(violation)
         .ok_or_else(|| serde::de::Error::custom("clamp violation not finite and positive"))
+}
+
+/// A block's clamp and, on a shifted block it grounds, its factor's near-null correction `c`: boxed together, as most blocks have neither.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Debug)]
+pub(crate) struct Clamping {
+    pub(crate) clamp: Clamp,
+    /// Its solve adds `c (F·1)(F·1)ᵀ b`, as `Folded::shifted` computes `c`.
+    pub(crate) near_null: Option<f64>,
 }
 
 /// How the reduction clamped a component's rows past rounding to make it dominant.
@@ -88,6 +111,8 @@ pub enum ScalingOutcome {
     Refuted,
     /// Neither proven: the iteration stopped first.
     Unsettled,
+    /// Scaled under a [shift](ScalingPolicy::with_shift): `(1 + shift/2)I − N` proven dominant and `M`'s diagonal raised by `1 + shift`, the clamp's violation that shift, a raise rather than a deficit.
+    Shifted,
 }
 
 /// The vector a component's scales were taken from, and what its iteration took.
@@ -102,6 +127,12 @@ pub enum ScaleVector {
     #[non_exhaustive]
     PerronVector {
         /// The CG steps the iteration took, each a product with the shifted `N`: what the policy's [`max_iterations`](ScalingPolicy::max_iterations) caps. The bracket probes between them are not counted.
+        iterations: usize,
+    },
+    /// A Perron iterate certifying `(1 + shift)I − N` dominant under the policy's [shift](ScalingPolicy::with_shift): the block's diagonal raised, every row grounded, its factor corrected along its near-null vector.
+    #[non_exhaustive]
+    Shifted {
+        /// The CG steps the iteration took, as a [`PerronVector`](Self::PerronVector)'s count them; the shift it certified is the block's [`Clamp`]'s violation.
         iterations: usize,
     },
 }
@@ -139,6 +170,12 @@ pub(super) enum Scaling {
         /// Settled `y` proves the float decision; else a singular block may have been grounded.
         settled: bool,
     },
+    /// A Perron iterate with `Ny ≤ (1 + shift/2) y`, `M`'s diagonal raised by `1 + shift`, its rows `band` as a [`PerronVector`](Self::PerronVector)'s: no float decision, every row's surplus a ground.
+    Shifted {
+        band: f64,
+        shift: f64,
+        iterations: usize,
+    },
 }
 
 impl Scaling {
@@ -170,14 +207,22 @@ impl Scaling {
         match self {
             Self::Identity => rounding.max(RATIO_BAND * epsilon),
             Self::NullVector => rounding + RATIO_BAND * epsilon,
-            Self::PerronVector { band, .. } => rounding + band / m_ii.sqrt(),
+            Self::PerronVector { band, .. } | Self::Shifted { band, .. } => {
+                rounding + band / m_ii.sqrt()
+            }
         }
     }
 
-    /// The clamp of a component whose worst `deficit` is past its band, `None` at `0`.
+    /// The clamp of a component whose worst `deficit` is past its band, `None` at `0`; a shifted one's is its shift.
     fn clamp(self, deficit: f64) -> Option<Clamp> {
         let (violation, outcome) = match self {
             Self::Identity | Self::NullVector => (0.0, ScalingOutcome::Certified),
+            Self::Shifted { shift, .. } => {
+                return Some(Clamp {
+                    violation: shift,
+                    scaling: ScalingOutcome::Shifted,
+                })
+            }
             Self::PerronVector {
                 violation, outcome, ..
             } => (violation, outcome),
@@ -189,12 +234,12 @@ impl Scaling {
     }
 }
 
-/// What the reduction reports of a component: the vector its scales came from, whether a Perron vector settled, and its clamp. Its block keeps it until factoring; the factor keeps the grounding's proof and the clamp, the fields its persisted format has.
+/// What the reduction reports of a component: the vector its scales came from, whether a Perron vector settled, and its clamp with a shifted block's near-null correction. Its block keeps it until factoring; the factor keeps the grounding's proof and the clamp, the fields its persisted format has.
 #[derive(Clone, Debug)]
 pub(crate) struct Report {
     vector: Stored,
     /// Boxed, as most components have none.
-    clamp: Option<Box<Clamp>>,
+    clamp: Option<Box<Clamping>>,
 }
 
 /// A [`ScaleVector`] as a block keeps it, a Perron vector's `settled` beside its iterations, in the tag's padding.
@@ -203,6 +248,7 @@ enum Stored {
     Identity,
     NullVector,
     PerronVector { iterations: usize, settled: bool },
+    Shifted { iterations: usize },
 }
 
 impl Report {
@@ -219,9 +265,25 @@ impl Report {
                 iterations,
                 settled,
             },
+            Scaling::Shifted { iterations, .. } => Stored::Shifted { iterations },
         };
-        let clamp = scaling.clamp(deficit).map(Box::new);
+        let clamp = (scaling.clamp(deficit)).map(|clamp| {
+            Box::new(Clamping {
+                clamp,
+                near_null: None,
+            })
+        });
         Self { vector, clamp }
+    }
+
+    /// Its factor corrected by `c (F·1)(F·1)ᵀ` where `near_null` is `c`; a shifted block always has a clamp to carry it.
+    pub(super) fn corrected(&mut self, near_null: Option<f64>) {
+        if let Some(near_null) = near_null {
+            let clamping = self.clamp.as_deref_mut();
+            clamping
+                .expect("a shifted block's clamp is its shift")
+                .near_null = Some(near_null);
+        }
     }
 
     pub(crate) fn vector(&self) -> ScaleVector {
@@ -229,6 +291,7 @@ impl Report {
             Stored::Identity => ScaleVector::Identity,
             Stored::NullVector => ScaleVector::NullVector,
             Stored::PerronVector { iterations, .. } => ScaleVector::PerronVector { iterations },
+            Stored::Shifted { iterations } => ScaleVector::Shifted { iterations },
         }
     }
 
@@ -238,11 +301,11 @@ impl Report {
     }
 
     pub(crate) fn clamp(&self) -> Option<&Clamp> {
-        self.clamp.as_deref()
+        self.clamp.as_deref().map(|c| &c.clamp)
     }
 
-    /// What a factor keeps of it: whether its grounding is unproven, and its clamp.
-    pub(crate) fn into_factor(self) -> (bool, Option<Box<Clamp>>) {
+    /// What a factor keeps of it: whether its grounding is unproven, and its clamp with its near-null correction.
+    pub(crate) fn into_factor(self) -> (bool, Option<Box<Clamping>>) {
         (self.grounding_unproven(), self.clamp)
     }
 }
@@ -273,7 +336,7 @@ pub(super) fn null_scaling<T: Real>(
 /// How far, in `ε`, a row ratio `Σ_j|a_ij|f_j / (a_ii f_i)` may sit from `1`: a settled residual and the dominance slack's floor.
 pub(super) const RATIO_BAND: f64 = 16.0;
 
-/// Scales from `N`'s Perron vector, iterated until `ρ < 1` is proven, pinned at `1`, or refuted past the tolerance.
+/// Scales from `N`'s Perron vector, iterated until `ρ < 1` is proven, pinned at `1`, or refuted past the tolerance; under a shift, until `ρ ≤ 1 + shift/2` is proven, on what is left of the budget otherwise.
 pub(super) fn relax<T: Real, I: Index>(
     off_diagonal: &OffDiagonal<T, I>,
     diagonal: &[T],
@@ -289,7 +352,21 @@ pub(super) fn relax<T: Real, I: Index>(
     let rounding = rows.iter().copied().fold(3.0 * f64::EPSILON, f64::max);
     let band = (RATIO_BAND * widen(T::epsilon())).max(rounding);
     let slack = policy.slack(widen(T::epsilon()));
-    let iteration = InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations);
-    let (y, vector) = iteration.map_err(Halt::Own)?.run(stage)?;
+    let mut iteration =
+        InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations)
+            .map_err(Halt::Own)?;
+    // The certificate leaves each row `shift/2`: at `2·band`, at least the iteration's rounding, so the raise does not vanish in it.
+    let shift = (policy.shift > 0.0).then(|| policy.shift.max(2.0 * band));
+    if let Some(shift) = shift {
+        if let Some((y, iterations)) = iteration.shifted(shift, stage)? {
+            let scaling = Scaling::Shifted {
+                band,
+                shift,
+                iterations,
+            };
+            return positive(n.scales(&y), scaling).map_err(Halt::Own);
+        }
+    }
+    let (y, vector) = iteration.run(stage)?;
     positive(n.scales(&y), vector).map_err(Halt::Own)
 }

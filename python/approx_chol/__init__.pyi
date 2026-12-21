@@ -115,22 +115,29 @@ class ScalingPolicy:
 
     ``tolerance`` is the relative dominance violation, in ``[0, 1)``, a row may
     show and still count as dominant; rounding is always tolerated. ``max_iterations`` is the scaling budget a
-    block may spend before it is reported unsettled. An argument left out or
-    ``None`` keeps the default, which the getters report.
+    block may spend before it is reported unsettled. ``shift``, in ``[0, 1)``,
+    scales a block short of dominance until ``(1 + shift)I − N`` is dominant
+    instead of settling whether it floats: it is grounded, its factor corrected
+    along its near-null vector, and it reports a ``"shifted"`` clamp of ``shift``,
+    which is not warned about; ``0``, the default, settles it. An argument left out or ``None`` keeps the default, which
+    the getters report.
 
     Raises:
-        ValueError: If ``tolerance`` is outside ``[0, 1)``.
+        ValueError: If ``tolerance`` or ``shift`` is outside ``[0, 1)``.
     """
 
     def __new__(
         cls,
         tolerance: float | None = ...,
         max_iterations: int | None = ...,
+        shift: float | None = ...,
     ) -> ScalingPolicy: ...
     @property
     def tolerance(self) -> float: ...
     @property
     def max_iterations(self) -> int: ...
+    @property
+    def shift(self) -> float: ...
 
 @final
 class Clamp:
@@ -140,14 +147,16 @@ class Clamp:
     finite and positive; ``scaling`` is what the scaling proved about it:
     dominant within the policy's tolerance (``"certified"``), not dominant
     past it (``"refuted"``), or neither, the iteration stopped first
-    (``"unsettled"``). Read-only, from :attr:`Component.clamp`.
+    (``"unsettled"``); a block scaled under the policy's shift reports
+    ``"shifted"``, its violation the shift, a raise rather than a deficit.
+    Read-only, from :attr:`Component.clamp`.
     """
 
     def __new__(cls, never: Never, /) -> Never: ...
     @property
     def violation(self) -> float: ...
     @property
-    def scaling(self) -> Literal["certified", "refuted", "unsettled"]: ...
+    def scaling(self) -> Literal["certified", "refuted", "unsettled", "shifted"]: ...
 
 @final
 class Component:

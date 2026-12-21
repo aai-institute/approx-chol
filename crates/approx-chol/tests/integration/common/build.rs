@@ -27,6 +27,17 @@ where
     approx_chol::factorize_with(input, config, scaling, Control::default())
 }
 
+/// [`factorize_with`] under the default config and the default policy without its shift, which settles.
+pub fn factorize_settled<'a, T, I, M>(input: M) -> Result<ApproxInverse<T>, BuildError>
+where
+    T: Real,
+    I: PrimInt + Sync + 'a,
+    M: Into<Input<'a, T, I>>,
+{
+    let settling = ScalingPolicy::default().with_shift(0.0);
+    factorize_with(input, Config::default(), settling.expect("a valid policy"))
+}
+
 /// [`approx_chol::factorize_complement`] under a default control.
 pub fn factorize_complement<T: Real, I: PrimInt + Sync>(
     input: BipartiteFactorWidth2<'_, T, I>,

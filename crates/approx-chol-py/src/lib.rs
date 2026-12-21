@@ -375,15 +375,21 @@ struct PyScalingPolicy(ScalingPolicy);
 #[pymethods]
 impl PyScalingPolicy {
     #[new]
-    #[pyo3(signature = (tolerance=None, max_iterations=None))]
-    fn new(tolerance: Option<f64>, max_iterations: Option<usize>) -> PyResult<Self> {
+    #[pyo3(signature = (tolerance=None, max_iterations=None, shift=None))]
+    fn new(
+        tolerance: Option<f64>,
+        max_iterations: Option<usize>,
+        shift: Option<f64>,
+    ) -> PyResult<Self> {
         let default = ScalingPolicy::default();
-        ScalingPolicy::new(
+        let policy = ScalingPolicy::new(
             tolerance.unwrap_or(default.tolerance()),
             max_iterations.unwrap_or(default.max_iterations()),
         )
-        .map(Self)
-        .ok_or_else(|| value_error("tolerance must be in [0, 1)"))
+        .ok_or_else(|| value_error("tolerance must be in [0, 1)"))?;
+        (policy.with_shift(shift.unwrap_or(default.shift())))
+            .map(Self)
+            .ok_or_else(|| value_error("shift must be in [0, 1)"))
     }
 
     #[getter]
@@ -394,6 +400,11 @@ impl PyScalingPolicy {
     #[getter]
     fn max_iterations(&self) -> usize {
         self.0.max_iterations()
+    }
+
+    #[getter]
+    fn shift(&self) -> f64 {
+        self.0.shift()
     }
 }
 
@@ -474,11 +485,14 @@ impl PyApproxInverse {
     }
 }
 
-/// Without this, a deficit the reduction clamped to make a block dominant is silent.
+/// Without this, a deficit the reduction clamped to make a block dominant is silent; a shifted block's clamp is its raise, not a deficit.
 fn warn_on_scaling(py: Python<'_>, factor: &ApproxInverse<f64>) -> PyResult<()> {
     let (mut clamped, mut worst, mut unsettled) = (0, 0.0f64, 0);
     for component in factor.components() {
-        if let Some(clamp) = component.clamp() {
+        let deficit = component
+            .clamp()
+            .filter(|c| c.scaling != ScalingOutcome::Shifted);
+        if let Some(clamp) = deficit {
             clamped += 1;
             worst = worst.max(clamp.violation);
         }
@@ -581,6 +595,7 @@ impl PyApproxInverse {
                         ScalingOutcome::Certified => "certified",
                         ScalingOutcome::Refuted => "refuted",
                         ScalingOutcome::Unsettled => "unsettled",
+                        ScalingOutcome::Shifted => "shifted",
                     },
                 });
                 let clamp = clamp.map(|clamp| Py::new(py, clamp)).transpose()?;

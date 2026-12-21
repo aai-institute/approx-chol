@@ -271,6 +271,12 @@ impl<'p, T: Real, I: Index> Congruent<'p, T, I> {
 }
 
 impl<T: Real, I: Index> IrreducibleBlock<T, I> {
+    /// Its factor corrected by `c (F·1)(F·1)ᵀ` where `near_null` is `c`.
+    pub(super) fn corrected(mut self, near_null: Option<f64>) -> Self {
+        self.report.corrected(near_null);
+        self
+    }
+
     /// Moved out, so each part is freed once its factor stops reading it.
     pub(crate) fn into_parts(self) -> BlockParts<T, I> {
         (

@@ -1,4 +1,4 @@
-//! Each irreducible block as an optional block elimination `L` and a Cholesky of what it leaves: `A_c⁺ ≈ P F L⁻ᵀ diag(D_e⁻¹, S⁺) L⁻¹ F P`, `P` projecting out `F·1` when the block floats, else `I`.
+//! Each irreducible block as an optional block elimination `L` and a Cholesky of what it leaves: `A_c⁺ ≈ P F L⁻ᵀ diag(D_e⁻¹, S⁺) L⁻¹ F P`, `P` projecting out `F·1` when the block floats, else `I`; a shifted block adds `c (F·1)(F·1)ᵀ`.
 
 mod apply;
 mod block_elimination;
@@ -29,7 +29,7 @@ pub use inflight::pack::{ColumnMajor, Columns, LayoutError, MatrixMut};
 #[cfg(feature = "serde")]
 use crate::order::Segment;
 use crate::order::{on_claimed, Order, Slots};
-use crate::sgdd::{BlockComplement, Congruence, CoupledBlock, IrreducibleBlock, Packed};
+use crate::sgdd::{BlockComplement, Clamping, Congruence, CoupledBlock, IrreducibleBlock, Packed};
 use crate::storage::OffDiagonal;
 use crate::{Batch, Build, Index, MemStack, Real, StackReq, Stage, Threads};
 use crate::{Clamp, Indexed};
@@ -266,7 +266,7 @@ pub(crate) struct FormedBlock<T, I> {
     streams: Streams,
     kept: Range<usize>,
     grounding_unproven: bool,
-    clamp: Option<Box<Clamp>>,
+    clamp: Option<Box<Clamping>>,
 }
 
 impl<T: Real, I: Index> BlockComplement<T, I> {
@@ -373,7 +373,7 @@ impl<'f, T: Real> Component<'f, T> {
 
     /// How the reduction clamped its rows to make it dominant, if it did; a complement's is its whole block's.
     pub fn clamp(self) -> Option<&'f Clamp> {
-        on!(&self.factor.blocks, blocks => blocks.get(self.k).and_then(|b| b.clamp.as_deref()))
+        on!(&self.factor.blocks, blocks => blocks.get(self.k).and_then(|b| b.clamp.as_deref().map(|c| &c.clamp)))
     }
 
     /// Whether it is folded and solved as singular, `A_c⁺b` or its complement's `S_c⁺b`.
@@ -397,7 +397,7 @@ pub(crate) struct Block<T, I> {
     elimination: Option<Box<BlockElimination<T, I>>>,
     cholesky: Cholesky<T, I>,
     grounding_unproven: bool,
-    clamp: Option<Box<Clamp>>,
+    clamp: Option<Box<Clamping>>,
 }
 
 impl<T: Real, I: Index> Block<T, I> {
@@ -450,6 +450,8 @@ impl<T: Real, I: Index> Block<T, I> {
     #[inline(always)]
     fn solve_unchecked<V: Batch<T>>(&self, x: &mut [V], stack: &mut MemStack, threads: Threads) {
         let singular = self.cholesky.singular();
+        let along = (self.clamp.as_deref().and_then(|c| c.near_null))
+            .map(|c| (c, self.congruence.along(x, threads)));
         self.congruence.restrict(x, singular, threads);
         match &self.elimination {
             None => self.cholesky.solve(x, stack),
@@ -458,6 +460,9 @@ impl<T: Real, I: Index> Block<T, I> {
             }),
         }
         self.congruence.prolongate(x, singular, threads);
+        if let Some((c, along)) = along {
+            self.congruence.correct(x, c, along, threads);
+        }
     }
 }
 
@@ -567,7 +572,12 @@ impl<T: Real, I: Index> Block<T, I> {
                 .checked_sub(elimination.n_eliminated())
                 .filter(|&kept| kept == elimination.n_kept()),
         };
-        kept.is_some_and(|kept| kept > 0 && self.congruence.holds(n) && self.cholesky.solves(kept))
+        // A build writes `c` only on a block it grounds: a floating one projects `F·1` out, which `c` would add back.
+        let near_null = (self.clamp.as_deref().and_then(|c| c.near_null))
+            .is_none_or(|c| c.is_finite() && c > 0.0 && !self.cholesky.singular());
+        kept.is_some_and(|kept| {
+            kept > 0 && near_null && self.congruence.holds(n) && self.cholesky.solves(kept)
+        })
     }
 }
 
@@ -891,7 +901,9 @@ mod budget {
         }
         let gram = FactorWidth2::new(first as usize, (&a, &x), (&b, &y)).expect("valid gram");
         for iterations in [0, 8] {
-            let policy = ScalingPolicy::new(1e-9, iterations).expect("valid policy");
+            let policy = (ScalingPolicy::new(1e-9, iterations))
+                .and_then(|p| p.with_shift(0.0))
+                .expect("valid policy");
             check(&|threads| {
                 fingerprint(factored(gram.into(), policy, &Config::default(), threads))
             });
@@ -971,7 +983,9 @@ mod budget {
         }
         let csr = CsrRef::new(n as usize, &ptrs, &columns, &values).expect("valid csr");
         for iterations in [0, 8, 100] {
-            let policy = ScalingPolicy::new(1e-9, iterations).expect("valid policy");
+            let policy = (ScalingPolicy::new(1e-9, iterations))
+                .and_then(|p| p.with_shift(0.0))
+                .expect("valid policy");
             check(&|threads| {
                 fingerprint(factored(csr.into(), policy, &Config::default(), threads))
             });
