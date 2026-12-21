@@ -7,7 +7,7 @@ import json, statistics, sys
 from collections import defaultdict
 from pathlib import Path
 
-ARMS = ["settle", "s3e-5", "s3e-6", "s3e-7", "rule3"]
+ARMS = ["settle", "s3e-5", "s3e-6", "s3e-7", "rule3", "rule3-2nd"]
 side, path = sys.argv[1], sys.argv[2]
 rows = [json.loads(l) for l in open(path) if l.strip()]
 groups = defaultdict(list)
