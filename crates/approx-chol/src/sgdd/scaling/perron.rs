@@ -183,7 +183,12 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             let start = self.best.0.iter().map(|&y| y / peak).collect();
             self.solve(top, start, reached);
         }
-        (self.best.1.high <= top && !self.refuted).then(|| std::mem::take(&mut self.best.0))
+        let reached = self.best.1.high <= top && !self.refuted;
+        if reached {
+            // PROTOTYPE(#623): a shifted block's CG steps; one that falls back to `run` counts there.
+            crate::sgdd::PROBE_ROUNDS.fetch_add(self.iterations, std::sync::atomic::Ordering::Relaxed);
+        }
+        reached.then(|| std::mem::take(&mut self.best.0))
     }
 
     /// `best` becomes the identity's `y = √d` where that leaves the smaller violation and at most [`IDENTITY_START`], the floor the higher of both, each a proven `ρ ≥ floor`.
@@ -224,6 +229,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             }
             self.patience = self.patience.saturating_mul(2);
         }
+        crate::sgdd::PROBE_ROUNDS.fetch_add(self.iterations, std::sync::atomic::Ordering::Relaxed);
         let (y, bracket) = self.best;
         let scaling = if bracket.certifies(tolerance) {
             ScalingOutcome::Certified
