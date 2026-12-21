@@ -357,6 +357,22 @@ pub(super) fn relax<T: Real, I: Index>(
         .and_then(|c| c.parse::<f64>().ok())
         .map_or(f64::INFINITY, |c| c / n.n() as f64);
     let shift = (policy.shift > 0.0).then(|| policy.shift.min(cap).max(2.0 * band));
+    // PROTOTYPE(#623): `PROBE_SETTLED_Y` shifts the settled `y`, to tell the correction's direction from the shift.
+    if let (Some(shift), true) = (
+        shift,
+        std::env::var("PROBE_SETTLED_Y").is_ok_and(|v| v == "1"),
+    ) {
+        let (y, vector) = iteration.run(stage)?;
+        let Scaling::PerronVector { iterations, .. } = vector else {
+            return positive(n.scales(&y), vector).map_err(Halt::Own);
+        };
+        let scaling = Scaling::Shifted {
+            band,
+            shift,
+            iterations,
+        };
+        return positive(n.scales(&y), scaling).map_err(Halt::Own);
+    }
     if let Some(shift) = shift {
         if let Some((y, iterations)) = iteration.shifted(shift, stage)? {
             let scaling = Scaling::Shifted {

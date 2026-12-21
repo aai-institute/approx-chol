@@ -189,6 +189,19 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             let start = self.best.0.iter().map(|&y| y / peak).collect();
             self.solve(top, start, stage, reached)?;
         }
+        // PROTOTYPE(#623): `PROBE_SECOND` runs one more solve from the reached `y`, as long as the first, adopting by eigen-residual: a nearer Perron direction for the correction.
+        if std::env::var("PROBE_SECOND").is_ok_and(|v| v == "1")
+            && reached(&self.best.1)
+            && !self.refuted
+        {
+            let first = self.iterations;
+            let budget = self.max_iterations;
+            self.max_iterations = (2 * first).min(budget);
+            let peak = self.best.0.iter().copied().fold(0.0f64, f64::max);
+            let start = self.best.0.iter().map(|&y| y / peak).collect();
+            self.solve(top, start, stage, |_| false)?;
+            self.max_iterations = budget;
+        }
         let certified = self.best.1.high <= top && !self.refuted;
         Ok(certified.then(|| (std::mem::take(&mut self.best.0), self.iterations)))
     }
