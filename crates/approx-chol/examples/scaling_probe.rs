@@ -200,11 +200,7 @@ fn gram_times(g: &disjoint::Disjoint, x: &[f64], out: &mut [f64]) {
 }
 
 /// PCG on `A x = b`, `b = A r` (consistent where `A` is singular), preconditioned by `inverse`: the iterations to `‖b − Ax‖ ≤ 1e-8 ‖b‖`, at most 1000, and the final relative residual.
-fn pcg(
-    times: &Times<'_>,
-    inverse: &ApproxInverse<f64>,
-    threads: Threads,
-) -> (usize, f64) {
+fn pcg(times: &Times<'_>, inverse: &ApproxInverse<f64>, threads: Threads) -> (usize, f64) {
     let n = inverse.n();
     let r0: Vec<f64> = (0..n).map(|i| ((i as f64) * 1.3 + 0.2).cos()).collect();
     let mut b = vec![0.0; n];

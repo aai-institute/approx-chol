@@ -183,10 +183,24 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             let start = self.best.0.iter().map(|&y| y / peak).collect();
             self.solve(top, start, reached);
         }
+        // PROTOTYPE(#623): `PROBE_SECOND` runs one more solve from the reached `y`, as long as the first, adopting by eigen-residual: a nearer Perron direction for the correction (ported from `prototype/623-shifted` c8bff439).
+        if std::env::var("PROBE_SECOND").is_ok_and(|v| v == "1")
+            && reached(&self.best.1)
+            && !self.refuted
+        {
+            let first = self.iterations;
+            let budget = self.max_iterations;
+            self.max_iterations = (2 * first).min(budget);
+            let peak = self.best.0.iter().copied().fold(0.0f64, f64::max);
+            let start = self.best.0.iter().map(|&y| y / peak).collect();
+            self.solve(top, start, |_| false);
+            self.max_iterations = budget;
+        }
         let reached = self.best.1.high <= top && !self.refuted;
         if reached {
             // PROTOTYPE(#623): a shifted block's CG steps; one that falls back to `run` counts there.
-            crate::sgdd::PROBE_ROUNDS.fetch_add(self.iterations, std::sync::atomic::Ordering::Relaxed);
+            crate::sgdd::PROBE_ROUNDS
+                .fetch_add(self.iterations, std::sync::atomic::Ordering::Relaxed);
         }
         reached.then(|| std::mem::take(&mut self.best.0))
     }
