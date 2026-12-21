@@ -181,11 +181,34 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         self.solve(1.0 + 0.5 * tolerance, unit, stage, |b| {
             b.certifies(tolerance) || b.refutes(ceiling)
         })?;
+        let trace = std::env::var_os("PROBE_TRACE").is_some(); // PROTOTYPE(#623)
+        if trace {
+            let b = &self.best.1;
+            eprintln!(
+                "first solve: {} steps, certified {}, high-1 {:e}, eres {:e}, band {:e}",
+                self.iterations,
+                b.certifies(tolerance),
+                b.high - 1.0,
+                b.eigen_residual,
+                band
+            );
+        }
         if !self.refuted {
             while !polished(&self.best.1)
                 && !near(&self.best.1)
                 && self.noda_step(stage, &polished)?
             {}
+        }
+        if trace {
+            let b = &self.best.1;
+            eprintln!(
+                "approach: {} steps, certified {}, high-1 {:e}, low-1 {:e}, eres {:e}",
+                self.iterations,
+                b.certifies(tolerance),
+                b.high - 1.0,
+                b.low - 1.0,
+                b.eigen_residual
+            );
         }
         // Certified, `ρ ≤ high ≤ ceiling` cannot refute, and a floor past `1 + band` cannot settle; uncertified, a restart may still certify or refute.
         let finished =
@@ -198,6 +221,17 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
                 break;
             }
             self.patience = self.patience.saturating_mul(2);
+        }
+        if trace {
+            let b = &self.best.1;
+            eprintln!(
+                "polish: {} steps, settled {}, high-1 {:e}, low-1 {:e}, eres {:e}",
+                self.iterations,
+                b.settled(tolerance, band),
+                b.high - 1.0,
+                b.low - 1.0,
+                b.eigen_residual
+            );
         }
         let (y, bracket) = self.best;
         let outcome = if bracket.certifies(tolerance) {
