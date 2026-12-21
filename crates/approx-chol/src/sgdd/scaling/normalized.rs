@@ -47,6 +47,21 @@ impl<'a, T: Real, I: Index> Normalized<'a, T, I> {
         self.inv_sqrt.len()
     }
 
+    /// PROTOTYPE(#623): `N`'s edges `(i, j, N_ij)`, each once, on a general block; `None` on a bipartite one.
+    pub(super) fn edges(&self) -> Option<Vec<(usize, usize, f64)>> {
+        let OffDiagonal::General(adjacency) = self.off_diagonal else {
+            return None;
+        };
+        let s = &self.inv_sqrt;
+        Some(
+            (0..adjacency.n())
+                .flat_map(|i| {
+                    (adjacency.upper(i)).map(move |(j, &a)| (i, j, widen(a.abs()) * s[i] * s[j]))
+                })
+                .collect(),
+        )
+    }
+
     /// `(αI − N) y = b` as CG solves it, with its right-hand side: a bipartite `N` on its kept side.
     pub(super) fn shifted<'s>(
         &'s self,

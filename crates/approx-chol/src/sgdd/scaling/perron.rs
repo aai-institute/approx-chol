@@ -137,6 +137,12 @@ pub(super) struct InverseIteration<'n, 'a, T, I> {
     best: (Vec<f64>, Bracket),
     /// The product of every product with `N`.
     work: Vec<f64>,
+    /// PROTOTYPE(#623): `1 − ρ ≥ band` proven by [`resistance_floor`], so the block grounds whatever `y` it ends with.
+    proven_ground: bool,
+    /// PROTOTYPE(#623): the last resistance floor's positive part `1/Σ y_i² R_i`, which a top past it cannot beat.
+    resistance: Option<f64>,
+    /// PROTOTYPE(#623): `N`'s edges, built on the first check.
+    edges: Option<Vec<(usize, usize, f64)>>,
     /// Steps a nearly settled `best` may go unimproved; doubles per restart and per stall before an adoption, so stalls cannot chain.
     patience: usize,
 }
@@ -168,6 +174,9 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             best: (unit, bracket),
             work,
             patience: 64,
+            proven_ground: false,
+            resistance: None,
+            edges: None,
         })
     }
 
@@ -177,6 +186,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         let polished = |b: &Bracket| b.settled(tolerance, band) || b.refutes(ceiling);
         // Hands over once the top, which bounds `ρ`, is within `64×` the band of `1` while `ρ ≤ 1 + band` is open: the polish's shift `max(1, high) + 1000ε` then sits that close to `ρ`, where main's polish is measured to settle. The approach's own measure, not `nearly_settled`'s eigen-residual; a block proven past `1 + band` keeps approaching, so its clamp falls to `ρ − 1`.
         let near = |b: &Bracket| b.open(tolerance, band) && b.high - 1.0 <= 64.0 * band;
+        let bound = std::env::var_os("PROBE_BOUND").is_some(); // PROTOTYPE(#623)
         let unit = vec![1.0; self.n.n()];
         self.solve(1.0 + 0.5 * tolerance, unit, stage, |b| {
             b.certifies(tolerance) || b.refutes(ceiling)
@@ -193,11 +203,19 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
                 band
             );
         }
+        if bound {
+            self.check_ground();
+        }
         if !self.refuted {
-            while !polished(&self.best.1)
+            while !self.proven_ground
+                && !polished(&self.best.1)
                 && !near(&self.best.1)
                 && self.noda_step(stage, &polished)?
-            {}
+            {
+                if bound {
+                    self.check_ground();
+                }
+            }
         }
         if trace {
             let b = &self.best.1;
@@ -213,12 +231,19 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         // Certified, `ρ ≤ high ≤ ceiling` cannot refute, and a floor past `1 + band` cannot settle; uncertified, a restart may still certify or refute.
         let finished =
             |b: &Bracket| polished(b) || b.certifies(tolerance) && !b.open(tolerance, band);
-        while !self.refuted && !finished(&self.best.1) && self.iterations < self.max_iterations {
+        while !self.proven_ground
+            && !self.refuted
+            && !finished(&self.best.1)
+            && self.iterations < self.max_iterations
+        {
             let (y, bracket) = &self.best;
             let peak = y.iter().copied().fold(0.0f64, f64::max);
             let rhs = y.iter().map(|&y| y / peak).collect();
             if !self.solve(bracket.shift(), rhs, stage, finished)? {
                 break;
+            }
+            if bound {
+                self.check_ground();
             }
             self.patience = self.patience.saturating_mul(2);
         }
@@ -246,7 +271,7 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             violation: bracket.violation(),
             outcome,
             iterations: self.iterations,
-            settled: bracket.settled(tolerance, band),
+            settled: bracket.settled(tolerance, band) || self.proven_ground,
         };
         Ok((y, scaling))
     }
@@ -375,6 +400,37 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         })
     }
 
+    /// PROTOTYPE(#623): sets `proven_ground` once a certified `best` proves `1 − ρ` past the band by [`resistance_floor`]. Recomputed only once the top has fallen under the last floor's positive part, so a block pays a graph pass a few times, not per step.
+    fn check_ground(&mut self) {
+        let (tolerance, band) = (self.tolerance, self.band);
+        let b = self.best.1;
+        if self.proven_ground || !b.certifies(tolerance) || b.settled(tolerance, band) {
+            return;
+        }
+        let deficit = (b.high - 1.0).max(0.0);
+        if self.resistance.is_some_and(|p| deficit + 2.0 * band >= p) {
+            return;
+        }
+        if self.edges.is_none() {
+            self.edges = self.n.edges();
+        }
+        let Some(edges) = self.edges.as_deref() else {
+            return;
+        };
+        let t = std::time::Instant::now();
+        let positive = resistance_floor(self.n, edges, &self.best.0, &self.rows, &mut self.work);
+        let floor = positive.map(|p| p - deficit);
+        if std::env::var_os("PROBE_TRACE").is_some() {
+            eprintln!(
+                "resistance: at {} steps, 1/Σy²R {positive:?}, high-1 {deficit:e}, floor {floor:?}, {:.3} s",
+                self.iterations,
+                t.elapsed().as_secs_f64()
+            );
+        }
+        self.resistance = positive;
+        self.proven_ground = floor.is_some_and(|f| f > 2.0 * band);
+    }
+
     /// `y`'s bracket if positive, its floor and best's raised to the higher: what any `y` proved of `ρ` holds for every bracket, and spares the Rayleigh pass once it is past `1 + band`.
     fn bracket(&mut self, y: &[f64]) -> Option<Bracket> {
         let open = (self.tolerance, self.band, self.best.1.floor);
@@ -409,6 +465,101 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         }
         better
     }
+}
+
+/// PROTOTYPE(#623): `1/Σ_i y_i² R_i`, a lower bound on `λ_min(I − N) + max_i (Ny/y − 1)⁺`, `None` when no row has a surplus.
+///
+/// With `Y = diag(y)`, `M = Y(I − N)Y = L_w + diag(s)`, `w_ij = y_i N_ij y_j`, `s_i = y_i(y_i − (Ny)_i)`. Split `s = s⁺ − s⁻`: `zᵀMz ≥ zᵀM⁺z − max_i (s⁻_i/y_i²) zᵀY²z`, and the pencil `(M⁺, Y²)`'s least eigenvalue is `≥ 1/tr(Y M⁺⁻¹ Y) = 1/Σ y_i² (M⁺⁻¹)_ii`. `(M⁺⁻¹)_ii` is the effective resistance from `i` to a ground joined to each `j` by conductance `s⁺_j`, at most any path's resistance: Dijkstra from the ground, lengths `1/w_ij` and `1/s⁺_j`. Each `(Ny)_i` is charged its row's rounding before `s` is formed, and the sum widened by `4nε`.
+fn resistance_floor<T: Real, I: Index>(
+    n: &Normalized<'_, T, I>,
+    edges: &[(usize, usize, f64)],
+    y: &[f64],
+    rows: &[f64],
+    work: &mut [f64],
+) -> Option<f64> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let m = y.len();
+    let scales = n.unscaled(y, &mut work[..m]);
+    let mut distance: Vec<f64> = (0..m)
+        .map(|i| {
+            let ny = scales[i] * work[i] * (1.0 + rows[i]);
+            let s = y[i] * (y[i] - ny);
+            if s > 0.0 {
+                1.0 / s
+            } else {
+                f64::INFINITY
+            }
+        })
+        .collect();
+    let mut start: Vec<usize> = vec![0; m + 1];
+    for &(i, j, _) in edges {
+        start[i + 1] += 1;
+        start[j + 1] += 1;
+    }
+    for i in 0..m {
+        start[i + 1] += start[i];
+    }
+    let mut fill = start.clone();
+    let mut adjacency = vec![(0usize, 0.0f64); start[m]];
+    for &(i, j, nij) in edges {
+        let length = 1.0 / (y[i] * nij * y[j]);
+        adjacency[fill[i]] = (j, length);
+        fill[i] += 1;
+        adjacency[fill[j]] = (i, length);
+        fill[j] += 1;
+    }
+    // Surplus as conductance to the ground: `S = Σ s⁺`, `π_j = s⁺_j / S`.
+    let surplus: Vec<f64> = distance
+        .iter()
+        .map(|&d| if d.is_finite() { 1.0 / d } else { 0.0 })
+        .collect();
+    let total_surplus: f64 = surplus.iter().sum();
+    if total_surplus.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    // Shortest-path tree from the root `r` (largest `y`) by resistance: `R(i, r)` and each vertex's parent edge.
+    let root = (0..m).fold(0, |r, i| if y[i] > y[r] { i } else { r });
+    distance.iter_mut().for_each(|d| *d = f64::INFINITY);
+    distance[root] = 0.0;
+    let mut parent: Vec<(usize, f64)> = vec![(usize::MAX, 0.0); m];
+    let mut order: Vec<usize> = Vec::with_capacity(m);
+    // Nonnegative finite `f64`s order as their bits.
+    let mut heap: BinaryHeap<Reverse<(u64, usize)>> = BinaryHeap::new();
+    heap.push(Reverse((0f64.to_bits(), root)));
+    while let Some(Reverse((bits, i))) = heap.pop() {
+        let d = f64::from_bits(bits);
+        if d > distance[i] {
+            continue;
+        }
+        order.push(i);
+        for &(j, length) in &adjacency[start[i]..start[i + 1]] {
+            let next = d + length;
+            if next < distance[j] {
+                distance[j] = next;
+                parent[j] = (i, length);
+                heap.push(Reverse((next.to_bits(), j)));
+            }
+        }
+    }
+    if order.len() < m {
+        return None;
+    }
+    // A unit flow `i → r` along the tree, `r → π` over the tree, `π → ground` over the surplus edges: `R_eff(i, g) ≤ 3 (R(i, r) + E_tree + 1/S)` by Thomson's principle and `(a + b + c)² ≤ 3(a² + b² + c²)`.
+    let mut below: Vec<f64> = surplus.iter().map(|s| s / total_surplus).collect();
+    let mut tree_energy = 0.0;
+    for &c in order.iter().rev() {
+        let (p, length) = parent[c];
+        if p != usize::MAX {
+            tree_energy += length * below[c] * below[c];
+            below[p] += below[c];
+        }
+    }
+    let norm: f64 = y.iter().map(|y| y * y).sum();
+    let paths: f64 = y.iter().zip(&distance).map(|(y, d)| y * y * d).sum();
+    let total = 3.0 * (paths + norm * (tree_energy + 1.0 / total_surplus));
+    let widened = total * (1.0 + 8.0 * (m as f64) * f64::EPSILON);
+    (widened.is_finite() && widened > 0.0).then(|| 1.0 / widened)
 }
 
 /// A Noda step's CG on a [`Shifted`] system from `y = 0`.
