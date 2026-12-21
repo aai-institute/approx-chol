@@ -84,7 +84,21 @@ fn scaled_ring(n: usize, ground: f64, seed: u64) -> OwnedCsr {
     OwnedCsr::from_rows(rows)
 }
 
-fn pcg(a: &OwnedCsr, factor: &ApproxInverse, b: &[f64], tol: f64, threads: Threads) -> usize {
+/// FNV-1a over the bits of `x`.
+fn checksum(x: &[f64]) -> u64 {
+    x.iter().fold(0xcbf29ce484222325u64, |h, v| {
+        (h ^ v.to_bits()).wrapping_mul(0x100000001b3)
+    })
+}
+
+fn pcg(
+    a: &OwnedCsr,
+    factor: &ApproxInverse,
+    b: &[f64],
+    tol: f64,
+    threads: Threads,
+) -> (usize, u64, f64) {
+    let t = Instant::now();
     let dot = |x: &[f64], y: &[f64]| x.iter().zip(y).map(|(a, b)| a * b).sum::<f64>();
     let mut x = vec![0.0; b.len()];
     let mut r = b.to_vec();
@@ -99,7 +113,7 @@ fn pcg(a: &OwnedCsr, factor: &ApproxInverse, b: &[f64], tol: f64, threads: Threa
         x.iter_mut().zip(&p).for_each(|(x, p)| *x += alpha * p);
         r.iter_mut().zip(&ap).for_each(|(r, ap)| *r -= alpha * ap);
         if dot(&r, &r).sqrt() <= tol * b_norm {
-            return it;
+            return (it, checksum(&x), t.elapsed().as_secs_f64());
         }
         z.copy_from_slice(&r);
         factor.apply(&mut z[..], threads).expect("solves");
@@ -109,7 +123,7 @@ fn pcg(a: &OwnedCsr, factor: &ApproxInverse, b: &[f64], tol: f64, threads: Threa
             .for_each(|(p, z)| *p = z + rz_next / rz * *p);
         rz = rz_next;
     }
-    1000
+    (1000, checksum(&x), t.elapsed().as_secs_f64())
 }
 
 fn main() {
@@ -158,8 +172,8 @@ fn main() {
         b = a.matvec(&b);
         let _ = ones;
     }
-    let pcg_iterations = pcg(&a, &factor, &b, 1e-8, threads);
+    let (pcg_iterations, checksum, pcg_s) = pcg(&a, &factor, &b, 1e-8, threads);
     println!(
-        "{{\"k\":{k},\"ground\":{ground},\"budget\":{budget},\"shift\":{shift:e},\"vector\":\"{vector}\",\"iterations\":{iterations},\"unproven\":{unproven},\"floats\":{floats},\"clamp\":{clamp:e},\"reduce_s\":{reduce_s:.4},\"factor_s\":{factor_s:.4},\"pcg\":{pcg_iterations}}}"
+        "{{\"k\":{k},\"ground\":{ground},\"budget\":{budget},\"shift\":{shift:e},\"vector\":\"{vector}\",\"iterations\":{iterations},\"unproven\":{unproven},\"floats\":{floats},\"clamp\":{clamp:e},\"reduce_s\":{reduce_s:.4},\"factor_s\":{factor_s:.4},\"pcg\":{pcg_iterations},\"pcg_s\":{pcg_s:.4},\"checksum\":\"{checksum:016x}\"}}"
     );
 }
