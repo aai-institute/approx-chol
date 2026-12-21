@@ -18,7 +18,7 @@ impl Header {
     /// The header this build writes for an `ApproxInverse<T>`, and the only one it reads.
     pub fn of<T: Real>() -> Header {
         Header {
-            version: 0x4143_0010,
+            version: 0x4143_0011,
             scalar: T::SCALAR,
         }
     }

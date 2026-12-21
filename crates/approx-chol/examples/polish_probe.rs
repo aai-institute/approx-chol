@@ -1,7 +1,8 @@
 //! PROTOTYPE(#623): a scaled grid `D·L·D`, grounded at one vertex, reduced and factored under a budget; prints one JSON line.
 //!
-//! `polish_probe <k> <ground> <budget> <threads>`: `L` the `k × k` grid Laplacian, `ground` added to vertex 0's
-//! diagonal before scaling (`0` leaves it singular), `D` log-uniform over two decades.
+//! `polish_probe <k> <ground> <budget> <threads> [shift]`: `L` the `k × k` grid Laplacian, `ground` added to vertex 0's
+//! diagonal before scaling (`0` leaves it singular), `D` log-uniform over two decades; `shift` (default `0`) the
+//! policy's [`ScalingPolicy::with_shift`].
 #[path = "../benches/common/csr.rs"]
 #[allow(dead_code, reason = "the probe builds only scaled grids")]
 mod csr;
@@ -84,16 +85,20 @@ fn main() {
     let threads =
         Threads::Count(NonZeroUsize::new(args[4].parse().expect("threads")).expect("> 0"));
     let a = scaled_grid(k, ground, 0x623);
-    let policy = ScalingPolicy::new(1e-9, budget).expect("policy");
+    let shift: f64 = args.get(5).map_or(0.0, |s| s.parse().expect("shift"));
+    let policy = (ScalingPolicy::new(1e-9, budget))
+        .and_then(|p| p.with_shift(shift))
+        .expect("policy");
     let t = Instant::now();
     let reduced = Sgdd::reduce(a.csr(), policy, threads, Control::default()).expect("reduces");
     let reduce_s = t.elapsed().as_secs_f64();
     let c = reduced.components().next().expect("one component");
-    let iterations = match c.scale_vector() {
-        ScaleVector::PerronVector { iterations, .. } => iterations as i64,
-        ScaleVector::Identity => -1,
-        ScaleVector::NullVector => -2,
-        _ => -3,
+    let (vector, iterations) = match c.scale_vector() {
+        ScaleVector::PerronVector { iterations, .. } => ("perron", iterations as i64),
+        ScaleVector::Shifted { iterations, .. } => ("shifted", iterations as i64),
+        ScaleVector::Identity => ("identity", -1),
+        ScaleVector::NullVector => ("null", -2),
+        _ => ("other", -3),
     };
     let unproven = c.grounding_unproven();
     let clamp = c.clamp().map_or(0.0, |c| c.violation);
@@ -117,6 +122,6 @@ fn main() {
     }
     let pcg_iterations = pcg(&a, &factor, &b, 1e-8, threads);
     println!(
-        "{{\"k\":{k},\"ground\":{ground},\"budget\":{budget},\"iterations\":{iterations},\"unproven\":{unproven},\"floats\":{floats},\"clamp\":{clamp:e},\"reduce_s\":{reduce_s:.4},\"factor_s\":{factor_s:.4},\"pcg\":{pcg_iterations}}}"
+        "{{\"k\":{k},\"ground\":{ground},\"budget\":{budget},\"shift\":{shift:e},\"vector\":\"{vector}\",\"iterations\":{iterations},\"unproven\":{unproven},\"floats\":{floats},\"clamp\":{clamp:e},\"reduce_s\":{reduce_s:.4},\"factor_s\":{factor_s:.4},\"pcg\":{pcg_iterations}}}"
     );
 }

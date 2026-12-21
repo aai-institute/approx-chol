@@ -1,6 +1,6 @@
 use approx_chol::input::{CsrNames, CsrRef, InputError};
 use approx_chol::{
-    factorize_progress, ApproxInverse, Build, BuildError, Config, Control, CoverSurplus,
+    factorize_progress, ApproxInverse, Build, BuildError, Clamp, Config, Control, CoverSurplus,
     FrustratedRoute, Header, MatrixMut, Sampling, ScalingOutcome, ScalingPolicy, Sgdd, Threads,
 };
 use inflight::{interruptible_with, try_run, Limits, ProgressCallback};
@@ -375,15 +375,21 @@ struct PyScalingPolicy(ScalingPolicy);
 #[pymethods]
 impl PyScalingPolicy {
     #[new]
-    #[pyo3(signature = (tolerance=None, max_iterations=None))]
-    fn new(tolerance: Option<f64>, max_iterations: Option<usize>) -> PyResult<Self> {
+    #[pyo3(signature = (tolerance=None, max_iterations=None, shift=None))]
+    fn new(
+        tolerance: Option<f64>,
+        max_iterations: Option<usize>,
+        shift: Option<f64>,
+    ) -> PyResult<Self> {
         let default = ScalingPolicy::default();
-        ScalingPolicy::new(
+        let policy = ScalingPolicy::new(
             tolerance.unwrap_or(default.tolerance()),
             max_iterations.unwrap_or(default.max_iterations()),
         )
-        .map(Self)
-        .ok_or_else(|| value_error("tolerance must be in [0, 1)"))
+        .ok_or_else(|| value_error("tolerance must be in [0, 1)"))?;
+        (policy.with_shift(shift.unwrap_or(default.shift())))
+            .map(Self)
+            .ok_or_else(|| value_error("shift must be in [0, 1)"))
     }
 
     #[getter]
@@ -394,6 +400,11 @@ impl PyScalingPolicy {
     #[getter]
     fn max_iterations(&self) -> usize {
         self.0.max_iterations()
+    }
+
+    #[getter]
+    fn shift(&self) -> f64 {
+        self.0.shift()
     }
 }
 
@@ -474,11 +485,12 @@ impl PyApproxInverse {
     }
 }
 
-/// Without this, a deficit the reduction clamped to make a block dominant is silent.
-fn warn_on_scaling(py: Python<'_>, factor: &ApproxInverse<f64>) -> PyResult<()> {
+/// Without this, a deficit the reduction clamped to make a block dominant is silent; a certified clamp no larger than the policy's `shift` is the shift itself, not a deficit.
+fn warn_on_scaling(py: Python<'_>, factor: &ApproxInverse<f64>, shift: f64) -> PyResult<()> {
     let (mut clamped, mut worst, mut unsettled) = (0, 0.0f64, 0);
+    let shifted = |c: &Clamp| c.scaling == ScalingOutcome::Certified && c.violation <= shift;
     for component in factor.components() {
-        if let Some(clamp) = component.clamp() {
+        if let Some(clamp) = component.clamp().filter(|c| !shifted(c)) {
             clamped += 1;
             worst = worst.max(clamp.violation);
         }
@@ -732,6 +744,7 @@ impl CsrArrays<'_> {
         drop(self);
         let config = config.map_or_else(Config::default, |config| config.0);
         let scaling = scaling.map_or_else(ScalingPolicy::default, |scaling| scaling.0);
+        let shift = scaling.shift();
         let entries = StoredEntries(data.len());
         let inner = entries.interruptible(py, limits, progress, |control| {
             // One call of both stages, as `factorize_with` makes it, so a listener hears them as one build.
@@ -752,7 +765,7 @@ impl CsrArrays<'_> {
                 Err(error) => Err(build_error(error)),
             }
         })?;
-        warn_on_scaling(py, &inner)?;
+        warn_on_scaling(py, &inner, shift)?;
         Ok(PyApproxInverse::new(inner, entries, threads))
     }
 }
