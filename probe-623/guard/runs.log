@@ -1,0 +1,232 @@
+2026-12-21T17:03:24 load=111.6 elapsed=4.235s exit=0 instructions=68192395705 peak=157221440 cmd=/tmp/arms/main 500 1e-3 2048 4
+2026-12-21T17:03:28 load=107.8 elapsed=0.674s exit=0 instructions=10101911550 peak=152502824 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:03:29 load=107.8 elapsed=0.852s exit=0 instructions=16696542459 peak=152371776 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-6
+2026-12-21T17:03:30 load=107.8 elapsed=0.934s exit=0 instructions=17735148942 peak=150176296 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-7
+2026-12-21T17:03:31 load=100.6 elapsed=0.653s exit=0 instructions=11690826639 peak=152617536 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:03:32 load=100.6 elapsed=2.378s exit=0 instructions=57077342534 peak=140640784 cmd=/tmp/arms/main 500 0 2048 4
+2026-12-21T17:03:34 load=100.6 elapsed=0.523s exit=0 instructions=8751524361 peak=140149312 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:03:35 load=100.6 elapsed=0.702s exit=0 instructions=14962232374 peak=149914176 cmd=/tmp/arms/shifted 500 0 2048 4 3e-6
+2026-12-21T17:03:35 load=93.4 elapsed=0.796s exit=0 instructions=16915302030 peak=150307368 cmd=/tmp/arms/shifted 500 0 2048 4 3e-7
+2026-12-21T17:03:36 load=93.4 elapsed=0.556s exit=0 instructions=10507007002 peak=142770776 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:03:37 load=93.4 elapsed=11.218s exit=0 instructions=284317261290 peak=475530176 cmd=/tmp/arms/main 1000 1e-3 2048 4
+2026-12-21T17:03:48 load=80.8 elapsed=3.081s exit=0 instructions=48012988361 peak=523469760 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:03:51 load=77.6 elapsed=4.281s exit=0 instructions=71962873637 peak=523191232 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-6
+2026-12-21T17:03:55 load=74.3 elapsed=5.403s exit=0 instructions=116167370783 peak=522109888 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-7
+2026-12-21T17:04:01 load=69.9 elapsed=3.655s exit=0 instructions=71913798204 peak=520029120 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:04:05 load=69.9 elapsed=9.902s exit=0 instructions=260101897155 peak=443155344 cmd=/tmp/arms/main 1000 0 2048 4
+2026-12-21T17:04:15 load=64.5 elapsed=2.393s exit=0 instructions=39673796792 peak=478741392 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:04:17 load=62.4 elapsed=3.495s exit=0 instructions=67041508423 peak=477873016 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-6
+2026-12-21T17:04:21 load=62.6 elapsed=7.321s exit=0 instructions=111806191208 peak=478167928 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-7
+2026-12-21T17:04:28 load=61.8 elapsed=3.776s exit=0 instructions=67551022935 peak=477971344 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:04:32 load=58.6 elapsed=4.261s exit=0 instructions=32019471263 peak=279806768 cmd=/tmp/arms/main 500 1e-3 2048 4
+2026-12-21T17:04:36 load=60.8 elapsed=3.706s exit=0 instructions=22637103910 peak=280314648 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:04:40 load=60.8 elapsed=2.772s exit=0 instructions=23301810629 peak=283427632 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-6
+2026-12-21T17:04:43 load=59.6 elapsed=2.950s exit=0 instructions=23910925093 peak=274891568 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-7
+2026-12-21T17:04:46 load=57.7 elapsed=2.674s exit=0 instructions=23261011608 peak=276005680 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:04:48 load=57.7 elapsed=4.786s exit=0 instructions=36470502050 peak=258032384 cmd=/tmp/arms/main 500 0 2048 4
+2026-12-21T17:04:53 load=58.0 elapsed=2.100s exit=0 instructions=17777102489 peak=269976272 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:04:55 load=60.9 elapsed=2.822s exit=0 instructions=20430207446 peak=268026576 cmd=/tmp/arms/shifted 500 0 2048 4 3e-6
+2026-12-21T17:04:58 load=60.9 elapsed=2.230s exit=0 instructions=21821713830 peak=265732840 cmd=/tmp/arms/shifted 500 0 2048 4 3e-7
+2026-12-21T17:05:01 load=57.7 elapsed=2.048s exit=0 instructions=19156382046 peak=268600016 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:05:03 load=57.7 elapsed=14.129s exit=0 instructions=150214580937 peak=1153435256 cmd=/tmp/arms/main 1000 1e-3 2048 4
+2026-12-21T17:05:17 load=57.1 elapsed=11.925s exit=0 instructions=105590298642 peak=1157596816 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:05:29 load=50.3 elapsed=11.338s exit=0 instructions=107063173821 peak=1156531808 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-6
+2026-12-21T17:05:40 load=44.4 elapsed=11.140s exit=0 instructions=108297418990 peak=1152566880 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-7
+2026-12-21T17:05:52 load=39.3 elapsed=12.131s exit=0 instructions=107199104021 peak=1156580960 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:06:04 load=35.3 elapsed=13.200s exit=0 instructions=172160345514 peak=1025426896 cmd=/tmp/arms/main 1000 0 2048 4
+2026-12-21T17:06:17 load=33.0 elapsed=9.077s exit=0 instructions=81178820750 peak=1100563992 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:06:26 load=33.5 elapsed=9.561s exit=0 instructions=92914862044 peak=1096746496 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-6
+2026-12-21T17:06:36 load=31.1 elapsed=9.342s exit=0 instructions=98199060121 peak=1102480920 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-7
+2026-12-21T17:06:45 load=29.7 elapsed=9.408s exit=0 instructions=92821710407 peak=1097745944 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:06:55 load=28.0 elapsed=0.620s exit=0 instructions=10060609896 peak=152601152 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:06:55 load=27.1 elapsed=0.920s exit=0 instructions=16690127386 peak=148505152 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-6
+2026-12-21T17:06:56 load=27.1 elapsed=0.890s exit=0 instructions=17742084377 peak=150635072 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-7
+2026-12-21T17:06:57 load=27.1 elapsed=0.626s exit=0 instructions=11655128042 peak=152142400 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:06:58 load=27.1 elapsed=2.825s exit=0 instructions=68448333359 peak=155288128 cmd=/tmp/arms/main 500 1e-3 2048 4
+2026-12-21T17:07:01 load=25.9 elapsed=0.553s exit=0 instructions=8773333702 peak=142590528 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:07:01 load=25.9 elapsed=0.735s exit=0 instructions=14972122887 peak=141935168 cmd=/tmp/arms/shifted 500 0 2048 4 3e-6
+2026-12-21T17:07:02 load=25.9 elapsed=1.258s exit=0 instructions=17142740614 peak=142410304 cmd=/tmp/arms/shifted 500 0 2048 4 3e-7
+2026-12-21T17:07:03 load=25.9 elapsed=0.731s exit=0 instructions=10652275362 peak=142033496 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:07:04 load=25.9 elapsed=3.737s exit=0 instructions=58433819021 peak=138936872 cmd=/tmp/arms/main 500 0 2048 4
+2026-12-21T17:07:08 load=25.5 elapsed=3.495s exit=0 instructions=48270599129 peak=522027968 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:07:11 load=24.7 elapsed=4.775s exit=0 instructions=72368849316 peak=520029096 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-6
+2026-12-21T17:07:16 load=23.3 elapsed=8.170s exit=0 instructions=117037344322 peak=525698008 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-7
+2026-12-21T17:07:25 load=30.1 elapsed=4.952s exit=0 instructions=72459720213 peak=525697960 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:07:30 load=29.2 elapsed=12.786s exit=0 instructions=284896082035 peak=475497384 cmd=/tmp/arms/main 1000 1e-3 2048 4
+2026-12-21T17:07:42 load=25.4 elapsed=3.004s exit=0 instructions=39935203319 peak=477774712 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:07:46 load=25.7 elapsed=3.688s exit=0 instructions=67239146170 peak=478937976 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-6
+2026-12-21T17:07:49 load=25.7 elapsed=5.181s exit=0 instructions=111150323034 peak=479134584 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-7
+2026-12-21T17:07:54 load=24.1 elapsed=3.693s exit=0 instructions=67307739453 peak=477954960 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:07:58 load=23.1 elapsed=10.947s exit=0 instructions=260752415390 peak=443089784 cmd=/tmp/arms/main 1000 0 2048 4
+2026-12-21T17:08:09 load=20.9 elapsed=2.312s exit=0 instructions=22604682078 peak=278922056 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:08:12 load=20.0 elapsed=2.348s exit=0 instructions=23285255645 peak=278020912 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-6
+2026-12-21T17:08:14 load=20.0 elapsed=2.364s exit=0 instructions=23945597149 peak=274907952 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-7
+2026-12-21T17:08:16 load=18.9 elapsed=2.315s exit=0 instructions=23322869725 peak=276431664 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:08:19 load=18.9 elapsed=2.718s exit=0 instructions=31994333026 peak=279610184 cmd=/tmp/arms/main 500 1e-3 2048 4
+2026-12-21T17:08:22 load=19.0 elapsed=1.798s exit=0 instructions=17717287529 peak=267928320 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:08:23 load=19.0 elapsed=2.140s exit=0 instructions=20381747323 peak=274268904 cmd=/tmp/arms/shifted 500 0 2048 4 3e-6
+2026-12-21T17:08:26 load=18.1 elapsed=2.365s exit=0 instructions=21751609304 peak=267584232 cmd=/tmp/arms/shifted 500 0 2048 4 3e-7
+2026-12-21T17:08:28 load=18.1 elapsed=2.035s exit=0 instructions=19076190098 peak=269124352 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:08:30 load=18.1 elapsed=2.571s exit=0 instructions=36145715757 peak=259359464 cmd=/tmp/arms/main 500 0 2048 4
+2026-12-21T17:08:33 load=17.3 elapsed=12.957s exit=0 instructions=105588166583 peak=1150846584 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:08:46 load=15.3 elapsed=12.646s exit=0 instructions=107119267649 peak=1151010424 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-6
+2026-12-21T17:08:58 load=15.5 elapsed=11.599s exit=0 instructions=108266783130 peak=1152517728 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-7
+2026-12-21T17:09:10 load=14.7 elapsed=13.026s exit=0 instructions=107274877698 peak=1156564600 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:09:23 load=13.1 elapsed=13.224s exit=0 instructions=150148403180 peak=1152321120 cmd=/tmp/arms/main 1000 1e-3 2048 4
+2026-12-21T17:09:36 load=12.0 elapsed=8.855s exit=0 instructions=81139519072 peak=1100531224 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:09:45 load=11.5 elapsed=9.452s exit=0 instructions=92848840466 peak=1096795648 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-6
+2026-12-21T17:09:55 load=10.9 elapsed=9.829s exit=0 instructions=98270446836 peak=1102431768 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-7
+2026-12-21T17:10:05 load=10.4 elapsed=9.935s exit=0 instructions=92927853820 peak=1096779264 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:10:15 load=10.0 elapsed=13.436s exit=0 instructions=172177592263 peak=1025476048 cmd=/tmp/arms/main 1000 0 2048 4
+2026-12-21T17:10:28 load=9.4 elapsed=0.927s exit=0 instructions=16672137752 peak=150503976 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-6
+2026-12-21T17:10:29 load=9.4 elapsed=0.928s exit=0 instructions=17757994481 peak=148357696 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-7
+2026-12-21T17:10:30 load=9.4 elapsed=0.652s exit=0 instructions=11675654176 peak=155959848 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:10:31 load=9.2 elapsed=2.830s exit=0 instructions=68146658347 peak=147030544 cmd=/tmp/arms/main 500 1e-3 2048 4
+2026-12-21T17:10:34 load=9.2 elapsed=0.621s exit=0 instructions=10063773474 peak=149291560 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:10:34 load=9.2 elapsed=0.723s exit=0 instructions=14951358489 peak=138101336 cmd=/tmp/arms/shifted 500 0 2048 4 3e-6
+2026-12-21T17:10:35 load=9.2 elapsed=0.830s exit=0 instructions=16861796328 peak=140198488 cmd=/tmp/arms/shifted 500 0 2048 4 3e-7
+2026-12-21T17:10:36 load=8.9 elapsed=0.556s exit=0 instructions=10488467727 peak=137675328 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:10:37 load=8.9 elapsed=2.652s exit=0 instructions=57100280918 peak=137151016 cmd=/tmp/arms/main 500 0 2048 4
+2026-12-21T17:10:39 load=8.9 elapsed=0.519s exit=0 instructions=8773972184 peak=141869656 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:10:40 load=8.9 elapsed=4.370s exit=0 instructions=72156375131 peak=525698008 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-6
+2026-12-21T17:10:44 load=10.2 elapsed=7.613s exit=0 instructions=116527934607 peak=518898624 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-7
+2026-12-21T17:10:52 load=16.6 elapsed=4.029s exit=0 instructions=72132296811 peak=525648808 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:10:56 load=19.0 elapsed=16.419s exit=0 instructions=286483657669 peak=476595112 cmd=/tmp/arms/main 1000 1e-3 2048 4
+2026-12-21T17:11:13 load=24.0 elapsed=3.349s exit=0 instructions=48113460511 peak=517800896 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:11:16 load=23.9 elapsed=3.695s exit=0 instructions=67297522871 peak=478937976 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-6
+2026-12-21T17:11:20 load=23.9 elapsed=5.139s exit=0 instructions=111179049025 peak=478135160 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-7
+2026-12-21T17:11:25 load=25.5 elapsed=3.806s exit=0 instructions=67254939879 peak=478823312 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:11:29 load=29.0 elapsed=14.563s exit=0 instructions=260842496812 peak=444040056 cmd=/tmp/arms/main 1000 0 2048 4
+2026-12-21T17:11:44 load=48.6 elapsed=3.139s exit=0 instructions=39870630630 peak=477758352 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:11:47 load=52.5 elapsed=2.303s exit=0 instructions=23238342027 peak=280101704 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-6
+2026-12-21T17:11:49 load=52.5 elapsed=2.096s exit=0 instructions=23820682076 peak=276579144 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-7
+2026-12-21T17:11:51 load=55.2 elapsed=2.732s exit=0 instructions=23252490908 peak=283689776 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:11:54 load=55.2 elapsed=3.083s exit=0 instructions=32138130943 peak=279905096 cmd=/tmp/arms/main 500 1e-3 2048 4
+2026-12-21T17:11:57 load=59.6 elapsed=2.633s exit=0 instructions=22682393386 peak=278479664 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:12:00 load=59.6 elapsed=2.077s exit=0 instructions=20230650815 peak=275710672 cmd=/tmp/arms/shifted 500 0 2048 4 3e-6
+2026-12-21T17:12:02 load=61.8 elapsed=1.984s exit=0 instructions=21596399956 peak=263471872 cmd=/tmp/arms/shifted 500 0 2048 4 3e-7
+2026-12-21T17:12:04 load=61.8 elapsed=1.831s exit=0 instructions=19110976480 peak=269140688 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:12:06 load=63.9 elapsed=2.680s exit=0 instructions=36061194646 peak=259883752 cmd=/tmp/arms/main 500 0 2048 4
+2026-12-21T17:12:09 load=63.9 elapsed=1.754s exit=0 instructions=17605932178 peak=262963920 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:12:10 load=64.3 elapsed=11.069s exit=0 instructions=107058115445 peak=1158661728 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-6
+2026-12-21T17:12:22 load=61.2 elapsed=11.577s exit=0 instructions=108575165096 peak=1152616032 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-7
+2026-12-21T17:12:33 load=53.8 elapsed=13.451s exit=0 instructions=107636985228 peak=1155368568 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:12:47 load=47.8 elapsed=16.052s exit=0 instructions=150636203612 peak=1159038536 cmd=/tmp/arms/main 1000 1e-3 2048 4
+2026-12-21T17:13:03 load=41.0 elapsed=11.567s exit=0 instructions=105482805283 peak=1153681016 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:13:15 load=36.2 elapsed=10.233s exit=0 instructions=92892779342 peak=1097811456 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-6
+2026-12-21T17:13:25 load=33.5 elapsed=10.797s exit=0 instructions=98390818602 peak=1102448128 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-7
+2026-12-21T17:13:36 load=28.3 elapsed=10.728s exit=0 instructions=93099707988 peak=1097860608 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:13:47 load=25.6 elapsed=15.488s exit=0 instructions=172835681703 peak=1024755176 cmd=/tmp/arms/main 1000 0 2048 4
+2026-12-21T17:14:02 load=22.6 elapsed=9.015s exit=0 instructions=81140564058 peak=1102218752 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:14:11 load=24.7 elapsed=0.892s exit=0 instructions=17735311170 peak=149799464 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-7
+2026-12-21T17:14:12 load=24.7 elapsed=0.656s exit=0 instructions=11636227131 peak=146358824 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:14:13 load=24.7 elapsed=2.964s exit=0 instructions=68409812255 peak=154714688 cmd=/tmp/arms/main 500 1e-3 2048 4
+2026-12-21T17:14:16 load=23.2 elapsed=0.594s exit=0 instructions=10074488908 peak=148062784 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:14:16 load=23.2 elapsed=0.827s exit=0 instructions=16674930667 peak=147489320 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-6
+2026-12-21T17:14:17 load=23.2 elapsed=0.881s exit=0 instructions=16891327597 peak=148406872 cmd=/tmp/arms/shifted 500 0 2048 4 3e-7
+2026-12-21T17:14:18 load=23.2 elapsed=0.546s exit=0 instructions=10495670481 peak=142328384 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:14:19 load=23.2 elapsed=2.282s exit=0 instructions=56999087802 peak=140558864 cmd=/tmp/arms/main 500 0 2048 4
+2026-12-21T17:14:21 load=21.9 elapsed=0.494s exit=0 instructions=8754710132 peak=146981464 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:14:22 load=21.9 elapsed=0.752s exit=0 instructions=14965232560 peak=150504000 cmd=/tmp/arms/shifted 500 0 2048 4 3e-6
+2026-12-21T17:14:23 load=21.9 elapsed=5.272s exit=0 instructions=116179603821 peak=519996352 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-7
+2026-12-21T17:14:28 load=20.7 elapsed=3.664s exit=0 instructions=71932627185 peak=525730800 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:14:32 load=19.9 elapsed=10.799s exit=0 instructions=284079038805 peak=479757248 cmd=/tmp/arms/main 1000 1e-3 2048 4
+2026-12-21T17:14:42 load=17.7 elapsed=3.031s exit=0 instructions=47948480087 peak=525583296 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:14:45 load=19.9 elapsed=3.556s exit=0 instructions=71915751453 peak=518931368 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-6
+2026-12-21T17:14:49 load=19.9 elapsed=4.804s exit=0 instructions=110971709616 peak=479150968 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-7
+2026-12-21T17:14:54 load=20.7 elapsed=3.245s exit=0 instructions=67043688030 peak=478774136 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:14:57 load=19.7 elapsed=9.781s exit=0 instructions=260048113919 peak=443089808 cmd=/tmp/arms/main 1000 0 2048 4
+2026-12-21T17:15:07 load=18.0 elapsed=2.410s exit=0 instructions=39648772160 peak=478364536 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:15:10 load=18.0 elapsed=3.231s exit=0 instructions=66974648213 peak=477922192 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-6
+2026-12-21T17:15:13 load=17.0 elapsed=2.062s exit=0 instructions=23837322766 peak=274547528 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-7
+2026-12-21T17:15:15 load=17.0 elapsed=2.077s exit=0 instructions=23161443546 peak=277775152 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:15:17 load=16.5 elapsed=2.342s exit=0 instructions=31762915506 peak=279888688 cmd=/tmp/arms/main 500 1e-3 2048 4
+2026-12-21T17:15:19 load=16.5 elapsed=2.107s exit=0 instructions=22548298459 peak=285967152 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:15:22 load=15.5 elapsed=2.016s exit=0 instructions=23189834223 peak=286147400 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-6
+2026-12-21T17:15:24 load=15.5 elapsed=1.713s exit=0 instructions=21558798762 peak=272040704 cmd=/tmp/arms/shifted 500 0 2048 4 3e-7
+2026-12-21T17:15:25 load=16.5 elapsed=1.680s exit=0 instructions=18990096153 peak=273367760 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:15:27 load=16.5 elapsed=2.433s exit=0 instructions=36050652144 peak=261391080 cmd=/tmp/arms/main 500 0 2048 4
+2026-12-21T17:15:30 load=16.5 elapsed=1.719s exit=0 instructions=17600894198 peak=276054760 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:15:31 load=15.6 elapsed=1.769s exit=0 instructions=20170792134 peak=268632832 cmd=/tmp/arms/shifted 500 0 2048 4 3e-6
+2026-12-21T17:15:33 load=15.6 elapsed=10.881s exit=0 instructions=108127997070 peak=1150469728 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-7
+2026-12-21T17:15:44 load=14.9 elapsed=11.028s exit=0 instructions=106954348095 peak=1150977656 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:15:55 load=13.7 elapsed=12.232s exit=0 instructions=149924727361 peak=1151895136 cmd=/tmp/arms/main 1000 1e-3 2048 4
+2026-12-21T17:16:08 load=12.8 elapsed=11.503s exit=0 instructions=105447356088 peak=1155417696 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:16:19 load=12.8 elapsed=11.187s exit=0 instructions=107003054130 peak=1150961272 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-6
+2026-12-21T17:16:30 load=17.4 elapsed=9.820s exit=0 instructions=98255703261 peak=1102513664 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-7
+2026-12-21T17:16:40 load=16.5 elapsed=9.433s exit=0 instructions=92870783244 peak=1096795672 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:16:50 load=15.2 elapsed=12.885s exit=0 instructions=172065869202 peak=1023706600 cmd=/tmp/arms/main 1000 0 2048 4
+2026-12-21T17:17:03 load=14.1 elapsed=9.225s exit=0 instructions=81119838229 peak=1102235136 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:17:12 load=14.3 elapsed=9.601s exit=0 instructions=92845170439 peak=1097762304 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-6
+2026-12-21T17:17:22 load=15.4 elapsed=0.641s exit=0 instructions=11630481088 peak=152224296 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:17:22 load=15.4 elapsed=2.681s exit=0 instructions=68143975526 peak=150340136 cmd=/tmp/arms/main 500 1e-3 2048 4
+2026-12-21T17:17:25 load=15.4 elapsed=0.599s exit=0 instructions=10066464582 peak=150143528 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:17:26 load=14.7 elapsed=0.823s exit=0 instructions=16653685018 peak=156009000 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-6
+2026-12-21T17:17:26 load=14.7 elapsed=0.850s exit=0 instructions=17695502276 peak=149783104 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-7
+2026-12-21T17:17:27 load=14.7 elapsed=0.562s exit=0 instructions=10489398987 peak=138035776 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:17:28 load=14.7 elapsed=2.398s exit=0 instructions=56937079223 peak=142098984 cmd=/tmp/arms/main 500 0 2048 4
+2026-12-21T17:17:30 load=14.5 elapsed=0.496s exit=0 instructions=8727145361 peak=139575896 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:17:31 load=14.5 elapsed=0.723s exit=0 instructions=14936106746 peak=138412608 cmd=/tmp/arms/shifted 500 0 2048 4 3e-6
+2026-12-21T17:17:32 load=14.5 elapsed=0.869s exit=0 instructions=16850057860 peak=141361728 cmd=/tmp/arms/shifted 500 0 2048 4 3e-7
+2026-12-21T17:17:33 load=14.5 elapsed=3.584s exit=0 instructions=71958514401 peak=518947752 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:17:36 load=13.6 elapsed=10.981s exit=0 instructions=284297052160 peak=480134056 cmd=/tmp/arms/main 1000 1e-3 2048 4
+2026-12-21T17:17:47 load=12.5 elapsed=3.077s exit=0 instructions=47989691544 peak=525599680 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:17:50 load=12.7 elapsed=3.636s exit=0 instructions=71939919276 peak=521487272 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-6
+2026-12-21T17:17:54 load=12.7 elapsed=5.222s exit=0 instructions=116204966298 peak=525632424 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-7
+2026-12-21T17:17:59 load=12.3 elapsed=3.221s exit=0 instructions=67041656795 peak=478938000 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:18:03 load=11.9 elapsed=9.958s exit=0 instructions=260209559050 peak=443007864 cmd=/tmp/arms/main 1000 0 2048 4
+2026-12-21T17:18:13 load=11.2 elapsed=2.409s exit=0 instructions=39684596329 peak=477758352 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:18:15 load=11.2 elapsed=3.265s exit=0 instructions=67070767109 peak=477905784 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-6
+2026-12-21T17:18:18 load=11.1 elapsed=4.764s exit=0 instructions=111059038185 peak=478167952 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-7
+2026-12-21T17:18:23 load=10.9 elapsed=2.153s exit=0 instructions=23193634436 peak=284623664 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:18:25 load=10.8 elapsed=2.380s exit=0 instructions=31794752869 peak=273793816 cmd=/tmp/arms/main 500 1e-3 2048 4
+2026-12-21T17:18:28 load=10.8 elapsed=2.153s exit=0 instructions=22560371286 peak=282477360 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:18:30 load=10.8 elapsed=2.006s exit=0 instructions=23216925062 peak=279347992 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-6
+2026-12-21T17:18:32 load=11.2 elapsed=2.056s exit=0 instructions=23856018140 peak=282247984 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-7
+2026-12-21T17:18:34 load=11.2 elapsed=1.733s exit=0 instructions=19020611457 peak=267272912 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:18:36 load=11.0 elapsed=2.464s exit=0 instructions=36075055814 peak=260637416 cmd=/tmp/arms/main 500 0 2048 4
+2026-12-21T17:18:39 load=11.0 elapsed=1.693s exit=0 instructions=17632520894 peak=272024296 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:18:40 load=11.0 elapsed=1.766s exit=0 instructions=20199980943 peak=274137832 cmd=/tmp/arms/shifted 500 0 2048 4 3e-6
+2026-12-21T17:18:42 load=10.6 elapsed=1.827s exit=0 instructions=21582169338 peak=264012496 cmd=/tmp/arms/shifted 500 0 2048 4 3e-7
+2026-12-21T17:18:44 load=10.6 elapsed=11.379s exit=0 instructions=106998074912 peak=1151075936 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:18:55 load=10.9 elapsed=12.893s exit=0 instructions=150169301527 peak=1159087736 cmd=/tmp/arms/main 1000 1e-3 2048 4
+2026-12-21T17:19:08 load=10.4 elapsed=11.870s exit=0 instructions=105511615373 peak=1155434104 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:19:20 load=14.1 elapsed=11.209s exit=0 instructions=107076715031 peak=1156613728 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-6
+2026-12-21T17:19:32 load=12.9 elapsed=10.997s exit=0 instructions=108243251606 peak=1150502496 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-7
+2026-12-21T17:19:43 load=13.0 elapsed=9.714s exit=0 instructions=92956546488 peak=1097827840 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:19:52 load=12.3 elapsed=12.946s exit=0 instructions=172109113198 peak=1025476072 cmd=/tmp/arms/main 1000 0 2048 4
+2026-12-21T17:20:05 load=11.8 elapsed=9.042s exit=0 instructions=81141571132 peak=1100563968 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:20:14 load=11.5 elapsed=9.550s exit=0 instructions=92852683213 peak=1097795096 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-6
+2026-12-21T17:20:24 load=11.0 elapsed=10.128s exit=0 instructions=98331874085 peak=1103398424 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-7
+2026-12-21T17:24:16 load=7.5 elapsed=3.024s exit=0 instructions=68059096276 peak=155026008 cmd=/tmp/arms/main 500 1e-3 2048 4
+2026-12-21T17:24:19 load=7.5 elapsed=0.589s exit=0 instructions=10074543778 peak=150061608 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:24:20 load=7.5 elapsed=0.829s exit=0 instructions=16654022294 peak=150110784 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-6
+2026-12-21T17:24:20 load=7.5 elapsed=0.937s exit=0 instructions=17735155723 peak=155157032 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-7
+2026-12-21T17:24:21 load=7.5 elapsed=0.656s exit=0 instructions=11650442805 peak=157024832 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:24:22 load=7.5 elapsed=2.301s exit=0 instructions=57097986072 peak=139526696 cmd=/tmp/arms/main 500 0 2048 4
+2026-12-21T17:24:25 load=7.5 elapsed=0.487s exit=0 instructions=8746969518 peak=138101312 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:24:25 load=7.5 elapsed=0.786s exit=0 instructions=15018145243 peak=140395072 cmd=/tmp/arms/shifted 500 0 2048 4 3e-6
+2026-12-21T17:24:26 load=7.8 elapsed=0.773s exit=0 instructions=16869255573 peak=149701208 cmd=/tmp/arms/shifted 500 0 2048 4 3e-7
+2026-12-21T17:24:27 load=7.8 elapsed=0.554s exit=0 instructions=10496199457 peak=139018840 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:24:27 load=7.8 elapsed=11.320s exit=0 instructions=284299794320 peak=474465168 cmd=/tmp/arms/main 1000 1e-3 2048 4
+2026-12-21T17:24:54 load=7.9 elapsed=3.031s exit=0 instructions=47976983728 peak=517817280 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:25:42 load=7.9 elapsed=3.535s exit=0 instructions=71935347424 peak=522093480 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-6
+2026-12-21T17:25:45 load=7.9 elapsed=5.205s exit=0 instructions=116268454895 peak=520012736 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-7
+2026-12-21T17:25:51 load=7.8 elapsed=3.838s exit=0 instructions=72061628471 peak=518947752 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
+2026-12-21T17:25:55 load=7.8 elapsed=11.689s exit=0 instructions=260708596485 peak=443024224 cmd=/tmp/arms/main 1000 0 2048 4
+2026-12-21T17:26:36 load=7.5 elapsed=2.609s exit=0 instructions=39672732153 peak=478790520 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:26:39 load=7.5 elapsed=3.672s exit=0 instructions=67137352619 peak=478954360 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-6
+2026-12-21T17:28:58 load=8.0 elapsed=4.998s exit=0 instructions=111237073771 peak=479183736 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-7
+2026-12-21T17:29:03 load=8.0 elapsed=3.418s exit=0 instructions=67161018284 peak=478921592 cmd=/tmp/arms/shifted 1000 0 2048 4 3e-5
+2026-12-21T17:29:21 load=7.9 elapsed=2.474s exit=0 instructions=31856273843 peak=278463256 cmd=/tmp/arms/main 500 1e-3 2048 4
+2026-12-21T17:29:24 load=7.9 elapsed=2.409s exit=0 instructions=22617392685 peak=287163208 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:30:56 load=8.0 elapsed=2.492s exit=0 instructions=23323891139 peak=280003352 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-6
+2026-12-21T17:30:59 load=8.0 elapsed=2.344s exit=0 instructions=23887880842 peak=273908528 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-7
+2026-12-21T17:31:01 load=7.7 elapsed=2.317s exit=0 instructions=23201009074 peak=280609584 cmd=/tmp/arms/shifted 500 1e-3 2048 4 3e-5
+2026-12-21T17:31:04 load=7.7 elapsed=2.911s exit=0 instructions=36321463915 peak=263111400 cmd=/tmp/arms/main 500 0 2048 4
+2026-12-21T17:31:07 load=7.8 elapsed=1.757s exit=0 instructions=17647605010 peak=265847528 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:31:08 load=7.8 elapsed=2.042s exit=0 instructions=20220156963 peak=268796624 cmd=/tmp/arms/shifted 500 0 2048 4 3e-6
+2026-12-21T17:31:11 load=7.8 elapsed=2.029s exit=0 instructions=21645397333 peak=259392232 cmd=/tmp/arms/shifted 500 0 2048 4 3e-7
+2026-12-21T17:31:13 load=7.9 elapsed=1.982s exit=0 instructions=19068781226 peak=271172328 cmd=/tmp/arms/shifted 500 0 2048 4 3e-5
+2026-12-21T17:31:15 load=7.9 elapsed=14.811s exit=0 instructions=150293552452 peak=1159038536 cmd=/tmp/arms/main 1000 1e-3 2048 4
+2026-12-21T17:34:45 load=7.7 elapsed=12.138s exit=0 instructions=105628737002 peak=1151534712 cmd=/tmp/arms/shifted 1000 1e-3 2048 4 3e-5
