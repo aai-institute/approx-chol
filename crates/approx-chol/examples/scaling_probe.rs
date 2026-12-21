@@ -249,12 +249,17 @@ fn pcg(
 struct Reduction {
     outcomes: [usize; 3],
     violation: f64,
+    /// The three largest clamped components: vertices, clamp.
+    largest: Vec<(usize, f64)>,
     factor: Box<dyn FnOnce(Config, Threads) -> ApproxInverse<f64>>,
 }
 
-fn summary<'c>(clamps: impl Iterator<Item = approx_chol::Clamped<'c>>) -> ([usize; 3], f64) {
-    let (mut outcomes, mut violation) = ([0; 3], 0.0f64);
+fn summary<'c>(
+    clamps: impl Iterator<Item = approx_chol::Clamped<'c>>,
+) -> ([usize; 3], f64, Vec<(usize, f64)>) {
+    let (mut outcomes, mut violation, mut sizes) = ([0; 3], 0.0f64, Vec::new());
     for c in clamps {
+        sizes.push((c.vertices().len(), c.clamp().violation));
         let clamp = c.clamp();
         let k = match clamp.scaling {
             ScalingOutcome::Certified => 0,
@@ -264,23 +269,27 @@ fn summary<'c>(clamps: impl Iterator<Item = approx_chol::Clamped<'c>>) -> ([usiz
         outcomes[k] += 1;
         violation = violation.max(clamp.violation);
     }
-    (outcomes, violation)
+    sizes.sort_by(|a, b| b.0.cmp(&a.0));
+    sizes.truncate(3);
+    (outcomes, violation, sizes)
 }
 
 fn of_complement(c: Complement<f64>) -> Reduction {
-    let (outcomes, violation) = summary(c.clamps());
+    let (outcomes, violation, largest) = summary(c.clamps());
     Reduction {
         outcomes,
         violation,
+        largest,
         factor: Box::new(move |config, threads| c.factor(config, threads)),
     }
 }
 
 fn of_sgdd(s: Sgdd<f64>) -> Reduction {
-    let (outcomes, violation) = summary(s.clamps());
+    let (outcomes, violation, largest) = summary(s.clamps());
     Reduction {
         outcomes,
         violation,
+        largest,
         factor: Box::new(move |config, threads| s.factor(config, threads)),
     }
 }
@@ -348,8 +357,13 @@ fn main() {
     let Reduction {
         outcomes,
         violation,
+        largest,
         factor,
     } = reduction;
+    let largest = (largest.iter())
+        .map(|(n, v)| format!("[{n}, {v:e}]"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let start = Instant::now();
     let (inverse, factor_peak) = peak::peak_while(|| factor(Config::default(), threads));
     let factor_s = start.elapsed().as_secs_f64();
@@ -374,7 +388,7 @@ fn main() {
     ]);
     let sum = checksum(bits);
     println!(
-        "{{\"case\": \"{case}\", \"threads\": \"{}\", \"n\": {n}, \"reduce_s\": {reduce_s:.6}, \"factor_s\": {factor_s:.6}, \"reduce_peak\": {reduce_peak}, \"factor_peak\": {factor_peak}, \"rounds\": {rounds}, \"shift\": \"{}\", \"certified\": {}, \"refuted\": {}, \"unsettled\": {}, \"violation\": {violation:e}, \"pcg\": {pcg_iterations}, \"pcg_residual\": {pcg_residual:e}, \"pcg_s\": {pcg_s:.6}, \"checksum\": \"{sum:016x}\"}}",
+        "{{\"case\": \"{case}\", \"threads\": \"{}\", \"n\": {n}, \"reduce_s\": {reduce_s:.6}, \"factor_s\": {factor_s:.6}, \"reduce_peak\": {reduce_peak}, \"factor_peak\": {factor_peak}, \"rounds\": {rounds}, \"shift\": \"{}\", \"certified\": {}, \"refuted\": {}, \"unsettled\": {}, \"violation\": {violation:e}, \"largest\": [{largest}], \"pcg\": {pcg_iterations}, \"pcg_residual\": {pcg_residual:e}, \"pcg_s\": {pcg_s:.6}, \"checksum\": \"{sum:016x}\"}}",
         args[2],
         std::env::var("PROBE_SHIFT").unwrap_or_default(),
         outcomes[0],
