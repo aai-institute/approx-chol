@@ -34,6 +34,8 @@ pub struct Case<T> {
     pub tolerance: f64,
     // A budget near `usize::MAX` on an uncertifiable block never returns.
     pub max_iterations: u16,
+    // Not `new`'s inherited default, so the fuzzer reaches the settling iteration as well as the shifted one.
+    pub shift: f64,
     pub build: Build,
 }
 
@@ -136,7 +138,8 @@ impl<T: Real> Side<T> {
 impl<T: Real> Case<T> {
     pub fn factor(&self) -> Result<ApproxInverse<T>, Box<dyn Error>> {
         let policy = ScalingPolicy::new(self.tolerance, self.max_iterations.into())
-            .ok_or("tolerance outside [0, 1)")?;
+            .and_then(|p| p.with_shift(self.shift))
+            .ok_or("tolerance or shift outside [0, 1)")?;
         let config = self.build.config();
         Ok(match &self.view {
             View::Csr(r) => {
@@ -147,12 +150,9 @@ impl<T: Real> Case<T> {
                 let csr = TriangleCsrRef::upper(r.n.into(), &r.row_ptrs, &r.columns, &r.values)?;
                 factorize_with(csr, config, policy, Control::default())?
             }
-            View::Laplacian(edges) => factorize_with(
-                edges.laplacian()?,
-                config,
-                policy,
-                Control::default(),
-            )?,
+            View::Laplacian(edges) => {
+                factorize_with(edges.laplacian()?, config, policy, Control::default())?
+            }
             View::Sddm(edges, surplus) => factorize_with(
                 Sddm::new(edges.laplacian()?, surplus)?,
                 config,

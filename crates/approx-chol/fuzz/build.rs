@@ -182,6 +182,8 @@ fn case<T>(view: View<T>, build: Build) -> Case<T> {
         view,
         tolerance: 1e-9,
         max_iterations: 2048,
+        // Settled, as the seeds were written; the fuzzer mutates its way to a shift.
+        shift: 0.0,
         build,
     }
 }

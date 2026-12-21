@@ -531,7 +531,7 @@ fn a_banded_laplacian_preconditions_within_16_iterations(#[values(1, 2)] copies:
     }
 }
 
-/// The person × firm panels whose people pivot first: fixest's difficult band, a frustrated panel on either route, and a floating one, plain or scaled so its gauge never pivots first.
+/// The person × firm panels whose people pivot first: fixest's difficult band, a frustrated panel on either route, and a singular one, plain and floating or scaled so its gauge never pivots first and grounded by the default shift.
 #[derive(Clone, Copy, Debug)]
 enum Panel {
     Band,
@@ -558,6 +558,8 @@ fn a_person_firm_panel_pivots_its_people_first(#[case] panel: Panel, #[case] cop
         _ => (20_000, 5, 1, 25),
     };
     let frustrated = matches!(panel, Panel::Signed | Panel::Cover);
+    let singular = matches!(panel, Panel::Floating | Panel::Gauged);
+    // The default shift grounds a singular block it scales; an unscaled one floats on its null vector.
     let floats = matches!(panel, Panel::Floating);
     let firms = people / 23;
     let edges =
@@ -567,7 +569,7 @@ fn a_person_firm_panel_pivots_its_people_first(#[case] panel: Panel, #[case] cop
         false => Edge::negative(a, b, 1.0),
     });
     let mut graph = Graph::new(people + firms, edges.collect());
-    graph.ground[0] = if floats { 0.0 } else { 1.0 };
+    graph.ground[0] = if singular { 0.0 } else { 1.0 };
     // `d` down to `10⁻⁹`: the scaling's `f = D⁻¹·1` spans past `1/√ε`, and its largest `|f|` is the gauge.
     let (ptrs, columns, values) = match panel {
         Panel::Gauged => dld(&graph, &mut Lcg(1), -9.0),

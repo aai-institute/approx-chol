@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** a persisted factor is format `0x4143_0011`: each block carries its near-null correction. A factor saved by 0.10 is rejected by its version.
 - **BREAKING:** a persisted `ScalingPolicy` carries its shift, so one persisted before it no longer reads.
 - **BREAKING:** `ScalingOutcome` gains `Shifted`, the outcome of a block scaled under a shift; a `match` over it needs the arm. ([#623])
-- **BREAKING:** the default `ScalingPolicy` shifts by `3e-6`: a singular block that needs scaling is grounded rather than floated, and results change on every block short of dominance; `with_shift(0.0)` keeps the settling iteration. On scaled grids the build runs 0.27–0.32× of settling's time though the factor takes up to 52% longer and 9% more peak memory; grounded rings' PCG takes up to 30% more iterations. ([#623])
+- **BREAKING:** the default `ScalingPolicy` shifts by `3e-6`, and so does a policy from `ScalingPolicy::new` or Python's `ScalingPolicy(tolerance, max_iterations)`, which keep the default's shift: a singular block that needs scaling is grounded rather than floated, and results change on every block that is short of dominance past the tolerance and not certified by its null vector; `with_shift(0.0)` (Python: `shift=0.0`) keeps 0.10's settling iteration. On scaled grids the build runs 0.27–0.32× of settling's time though the factor takes up to 52% longer and 9% more peak memory; grounded rings' PCG takes up to 30% more iterations. ([#623])
 
 ## [0.10.0] - 2026-12-16
 

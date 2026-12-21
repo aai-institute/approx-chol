@@ -17,7 +17,7 @@ pub fn settling_with(tolerance: f64, iterations: usize) -> Option<ScalingPolicy>
 
 /// No scaling step and no tolerance: every block short of dominance is clamped.
 pub fn exhausted() -> ScalingPolicy {
-    ScalingPolicy::new(0.0, 0).expect("a valid policy")
+    settling_with(0.0, 0).expect("a valid policy")
 }
 
 /// `graph`'s `A` as `D A D` in CSR, both triangles, `D` drawn from `lcg` over `decades`.

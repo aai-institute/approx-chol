@@ -364,7 +364,8 @@ mod tests {
     fn the_wide_index_reads_the_clamps_the_narrow_one_reads() {
         let (ptrs, columns, values) = clamped();
         let csr = CsrRef::new(ptrs.len() - 1, &ptrs, &columns, &values).expect("valid csr");
-        let policy = ScalingPolicy::new(0.0, 0).expect("valid policy");
+        let policy =
+            (ScalingPolicy::new(0.0, 0).and_then(|p| p.with_shift(0.0))).expect("valid policy");
         let narrow: Reduced<f64, u32> = reduced(csr.into(), policy, Threads::All);
         let wide: Reduced<f64, u64> = reduced(csr.into(), policy, Threads::All);
         let narrow: Indexed<_, PackedSgdd<f64, u64>> = Indexed::U32(narrow.pack());
