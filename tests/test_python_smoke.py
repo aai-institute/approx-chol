@@ -65,7 +65,7 @@ def test_scaling_policy_defaults_getters_and_range():
     with pytest.raises(ValueError, match=r"tolerance must be in \[0, 1\)"):
         approx_chol.ScalingPolicy(tolerance=1.0)
     settling = approx_chol.ScalingPolicy(shift=0.0)
-    assert (default.shift, settling.shift) == (0.0, 0.0)
+    assert (default.shift, settling.shift) == (3e-6, 0.0)
     with pytest.raises(ValueError, match=r"shift must be in \[0, 1\)"):
         approx_chol.ScalingPolicy(shift=1.0)
 
@@ -137,23 +137,21 @@ def test_a_slight_deficit_warns_only_that_it_was_clamped():
     assert message.endswith("the deficit was clamped")
 
 
-def test_a_deficit_within_the_tolerance_warns_under_a_shift():
+def test_a_deficit_within_the_tolerance_warns_under_the_default_shift():
     # Dominant to the tolerance, so never scaled nor shifted: its clamp is a deficit.
-    message = _warning(_pair(-(1.0 + 1e-10)), approx_chol.ScalingPolicy(shift=3e-6))
+    message = _warning(_pair(-(1.0 + 1e-10)), approx_chol.ScalingPolicy())
     assert message.startswith("1 block(s) fell short of diagonal dominance by up to")
 
 
 def test_a_shifted_block_does_not_warn():
-    # Short of dominance by 1e-3, scaled under a shift: its clamp is the raise.
+    # Short of dominance by 1e-3, scaled under the default shift: its clamp is the raise.
     a = 1.0 + 1e-3
     matrix = np.array(
         [[2.0, -a, 0.0], [-a, 2.0, -a], [0.0, -a, 2.0 * a * a / 2.0 + 1e-9]]
     )
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        factor = approx_chol.factorize(
-            sp.csr_matrix(matrix), scaling=approx_chol.ScalingPolicy(shift=3e-6)
-        )
+        factor = approx_chol.factorize(sp.csr_matrix(matrix))
     (component,) = factor.components
     assert component.clamp.scaling == "shifted"
 

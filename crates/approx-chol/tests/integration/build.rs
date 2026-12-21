@@ -11,7 +11,7 @@ use crate::common::disjoint::Disjoint;
 use crate::common::graph::{Edge, Graph};
 use crate::common::grid::grid;
 use crate::common::lcg::Lcg;
-use crate::common::scaling::{dld, exhausted};
+use crate::common::scaling::{dld, exhausted, settling};
 
 /// `copies` disjoint 8×8 grids, a lone grounded vertex after each.
 fn grids(copies: usize) -> Graph {
@@ -115,14 +115,15 @@ fn a_reductions_components_name_each_blocks_vector_and_iterations() {
             .map(|c| (c.scale_vector(), c.grounding_unproven()))
             .collect()
     };
-    let settled = read(ScalingPolicy::default());
+    let settled = read(settling());
     let [(ScaleVector::NullVector, false), (ScaleVector::PerronVector { iterations, .. }, false)] =
         settled[..]
     else {
         panic!("{settled:?}")
     };
     let tolerance = ScalingPolicy::default().tolerance();
-    let stopped = read(ScalingPolicy::new(tolerance, iterations - 1).expect("a valid policy"));
+    let capped = crate::common::scaling::settling_with(tolerance, iterations - 1);
+    let stopped = read(capped.expect("a valid policy"));
     let [(ScaleVector::NullVector, false), (
         ScaleVector::PerronVector {
             iterations: capped, ..

@@ -32,7 +32,7 @@ fn unit_interval<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f6
 }
 
 impl ScalingPolicy {
-    /// `None` unless `0 ≤ tolerance < 1`.
+    /// `None` unless `0 ≤ tolerance < 1`; the shift is the default's.
     pub fn new(tolerance: f64, max_iterations: usize) -> Option<Self> {
         admits(tolerance).then_some(Self {
             tolerance,
@@ -62,12 +62,13 @@ impl ScalingPolicy {
     }
 }
 
+/// Shifted by `3e-6`, measured in #623 against settling (4 threads, median of 5): within's near-shared and mobility blocks reduced 1.8–2.8× faster, within's solves 0.77–0.93× with up to 4 more iterations (104 → 108); scaled grids reduced 4.8–5.7× faster and rings 2.0–2.9×, every block proven where 2048 settling steps left 1000² grids unproven; grounded rings' PCG up to +30% (33 → 43). Grounding every row costs the factor: up to +52% factor time and +9% peak on scaled grids, the whole still 0.27–0.32× of settling's time there. `3e-5` halves the near-shared reduce again for 9 more within iterations.
 impl Default for ScalingPolicy {
     fn default() -> Self {
         Self {
             tolerance: 1e-9,
             max_iterations: 2048,
-            shift: 0.0,
+            shift: 3e-6,
         }
     }
 }

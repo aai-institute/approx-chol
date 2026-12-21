@@ -120,8 +120,9 @@ class ScalingPolicy:
     dominant instead of settling whether it floats: its diagonal is raised by
     ``1 + shift``, it is grounded, its factor corrected
     along its near-null vector, and it reports a ``"shifted"`` clamp of ``shift``,
-    which is not warned about; ``0``, the default, settles it. An argument left out or ``None`` keeps the default, which
-    the getters report.
+    which is not warned about; ``0`` settles it, and the default shifts by
+    ``3e-6``. An argument left out or ``None`` keeps the default, which the
+    getters report.
 
     Raises:
         ValueError: If ``tolerance`` or ``shift`` is outside ``[0, 1)``.
