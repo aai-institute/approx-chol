@@ -99,6 +99,7 @@ impl core::marker::Copy for approx_chol::input::CsrNames
 impl core::marker::StructuralPartialEq for approx_chol::input::CsrNames
 pub struct approx_chol::input::CsrRef<'a, T, I>(_)
 impl<'a, T: approx_chol::Real, I: num_traits::int::PrimInt> approx_chol::input::CsrRef<'a, T, I>
+pub fn approx_chol::input::CsrRef<'a, T, I>::in_place(usize, &'a mut [I], &'a mut [I], &'a mut [T], approx_chol::input::CsrNames) -> core::result::Result<Self, approx_chol::input::InputError>
 pub fn approx_chol::input::CsrRef<'a, T, I>::named(usize, &'a [I], &'a [I], &'a [T], approx_chol::input::CsrNames) -> core::result::Result<Self, approx_chol::input::InputError>
 pub fn approx_chol::input::CsrRef<'a, T, I>::new(usize, &'a [I], &'a [I], &'a [T]) -> core::result::Result<Self, approx_chol::input::InputError>
 impl<'a, T: approx_chol::Real, I: faer::Index + num_traits::int::PrimInt> core::convert::TryFrom<faer::sparse::csr::numeric::generic::SparseRowMat<faer::sparse::csr::numeric::Ref<'a, I, T>>> for approx_chol::input::CsrRef<'a, T, I>

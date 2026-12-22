@@ -57,6 +57,35 @@ impl<'a, T: Real, I: PrimInt> CsrRef<'a, T, I> {
             .check_mirrors(names.values)?;
         Ok(Self(arrays))
     }
+
+    /// [`CsrRef::named`] for arrays the caller gives up: unsorted rows are sorted and their repeated columns summed in them once, not in a copy at each read.
+    ///
+    /// Afterwards the first `row_ptrs[n]` entries are the matrix, and any past them are stale.
+    ///
+    /// # Errors
+    /// [`CsrRef::named`]'s, a position in the arrays as passed. They can be left half rewritten, still a valid CSR but of another matrix: discard them, or fill them again before another call.
+    pub fn in_place(
+        n: usize,
+        row_ptrs: &'a mut [I],
+        col_indices: &'a mut [I],
+        values: &'a mut [T],
+        names: CsrNames,
+    ) -> Result<Self, InputError> {
+        let kept = match CsrArrays::shaped(n, row_ptrs, col_indices, values, names)?.order {
+            Order::Canonical => values.len(),
+            Order::Unsorted => coalesce(names.values, row_ptrs, col_indices, values)?,
+        };
+        let arrays = CsrArrays {
+            row_ptrs,
+            col_indices: &col_indices[..kept],
+            values: &values[..kept],
+            order: Order::Canonical,
+        };
+        arrays
+            .canonical(names.values)?
+            .check_mirrors(names.values)?;
+        Ok(Self(arrays))
+    }
 }
 
 /// Borrowed CSR of the upper triangle of a symmetric `A`, diagonal included, checked whole by [`TriangleCsrRef::upper`].
@@ -139,7 +168,7 @@ impl<'a, T: Real, I: PrimInt> CsrArrays<'a, T, I> {
         self.row_ptrs.len() - 1
     }
 
-    /// Unsorted rows are rewritten here, at construction to check them and again to factor: keeping the copy would cost `Input` its `Copy`.
+    /// Unsorted rows are rewritten here, at construction to check them and again to factor: keeping the copy would cost `Input` its `Copy`. [`CsrRef::in_place`] leaves none.
     fn canonical(&self, values: &'static str) -> Result<Canonical<'a, T, I>, InputError> {
         match self.order {
             Order::Canonical => Ok(Canonical {
@@ -363,23 +392,41 @@ fn is_canonical<I: PrimInt>(
     Ok(canonical)
 }
 
-/// Sorts and coalesces each row into a copy in the input's own index type; each value, and each repeated column's sum, is checked at the caller's position.
+/// [`coalesce`]d into a copy, in the input's own index type.
 fn rewrite<'a, T: Real, I: PrimInt>(
     parameter: &'static str,
     csr: &CsrArrays<'_, T, I>,
 ) -> Result<Canonical<'a, T, I>, InputError> {
-    let nnz = csr.col_indices.len();
-    let mut row_ptrs = Vec::with_capacity(csr.row_ptrs.len());
-    let mut col_indices = Vec::with_capacity(nnz);
-    let mut values = Vec::with_capacity(nnz);
+    let mut row_ptrs = csr.row_ptrs.to_vec();
+    let mut col_indices = csr.col_indices.to_vec();
+    let mut values = csr.values.to_vec();
+    let nnz = coalesce(parameter, &mut row_ptrs, &mut col_indices, &mut values)?;
+    col_indices.truncate(nnz);
+    values.truncate(nnz);
+    Ok(Canonical {
+        row_ptrs: Cow::Owned(row_ptrs),
+        col_indices: Cow::Owned(col_indices),
+        values: Cow::Owned(values),
+    })
+}
+
+/// Sorts and coalesces each row where it stands, and counts the entries kept, which lead the arrays; each value, and each repeated column's sum, is checked at the position it was passed at.
+fn coalesce<T: Real, I: PrimInt>(
+    parameter: &'static str,
+    row_ptrs: &mut [I],
+    col_indices: &mut [I],
+    values: &mut [T],
+) -> Result<usize, InputError> {
     let mut entries: Vec<(I, T, usize)> = Vec::new();
-    row_ptrs.push(I::zero());
-    for bounds in csr.row_ptrs.windows(2) {
+    let (mut start, mut kept) = (0, 0);
+    for bound in &mut row_ptrs[1..] {
         entries.clear();
-        for at in index(bounds[0])..index(bounds[1]) {
-            let value = value_in_range(parameter, csr.values, at)?;
-            entries.push((csr.col_indices[at], value, at));
+        let end = index(*bound);
+        for (at, &col) in (start..end).zip(&col_indices[start..end]) {
+            let value = value_in_range(parameter, values, at)?;
+            entries.push((col, value, at));
         }
+        start = end;
         // One row's degree, not nnz. Stable, so duplicates sum in stored order.
         entries.sort_by_key(|&(col, _, _)| col);
         for group in entries.chunk_by(|left, right| left.0 == right.0) {
@@ -392,15 +439,13 @@ fn rewrite<'a, T: Real, I: PrimInt>(
                     entry: at,
                 });
             }
-            col_indices.push(col);
-            values.push(folded);
+            // Never past the row read into `entries`, so no unread entry is overwritten.
+            col_indices[kept] = col;
+            values[kept] = folded;
+            kept += 1;
         }
-        // At most the caller's own `nnz`, which its last row pointer already holds in `I`.
-        row_ptrs.push(I::from(col_indices.len()).expect("a coalesced count fits the input's type"));
+        // At most the pointer it replaces, which `I` holds.
+        *bound = I::from(kept).expect("a coalesced count fits the input's type");
     }
-    Ok(Canonical {
-        row_ptrs: Cow::Owned(row_ptrs),
-        col_indices: Cow::Owned(col_indices),
-        values: Cow::Owned(values),
-    })
+    Ok(kept)
 }

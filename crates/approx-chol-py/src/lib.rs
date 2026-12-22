@@ -721,12 +721,12 @@ impl CsrArrays<'_> {
         (threads, limits, progress): (Threads, &Limits, &BuildProgress),
     ) -> PyResult<PyApproxInverse> {
         let (py, n) = (self.np.py(), self.n);
-        let indptr = owned(&as_contiguous::<J>(&self.np, &self.indptr)?, SCIPY.row_ptrs)?;
-        let indices = owned(
+        let mut indptr = owned(&as_contiguous::<J>(&self.np, &self.indptr)?, SCIPY.row_ptrs)?;
+        let mut indices = owned(
             &as_contiguous::<J>(&self.np, &self.indices)?,
             SCIPY.col_indices,
         )?;
-        let data = owned(&self.data, SCIPY.values)?;
+        let mut data = owned(&self.data, SCIPY.values)?;
         drop(self);
         let config = config.map_or_else(Config::default, |config| config.0);
         let scaling = scaling.map_or_else(ScalingPolicy::default, |scaling| scaling.0);
@@ -734,7 +734,7 @@ impl CsrArrays<'_> {
         let inner = entries.interruptible(py, limits, progress, |control| {
             // One call of both stages, as `factorize_with` makes it, so a listener hears them as one build.
             let built = try_run(control, Build::Factorize, |call| {
-                let csr = match CsrRef::named(n, &indptr, &indices, &data, SCIPY) {
+                let csr = match CsrRef::in_place(n, &mut indptr, &mut indices, &mut data, SCIPY) {
                     Ok(csr) => csr,
                     Err(error) => return Ok(Err(error)),
                 };

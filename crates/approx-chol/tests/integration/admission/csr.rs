@@ -130,6 +130,12 @@ fn out_of_class_input_is_rejected_at_its_reported_position(
     let observed = CsrRef::new(row_ptrs.len() - 1, row_ptrs, columns, values)
         .expect_err("rejected at construction");
     assert_names_a_defect(observed, defects);
+    let (mut row_ptrs, mut columns, mut values) =
+        (row_ptrs.to_vec(), columns.to_vec(), values.to_vec());
+    let names = CsrNames::CSR_REF;
+    let n = row_ptrs.len() - 1;
+    let in_place = CsrRef::in_place(n, &mut row_ptrs, &mut columns, &mut values, names);
+    assert_eq!(in_place.expect_err("rejected in place"), observed);
 }
 
 #[rstest]
@@ -288,6 +294,55 @@ fn in_class_input_is_admitted_on_both_paths(
     let given = reduce(row_ptrs, columns, values).expect("as given");
     let copied = reduce(row_ptrs, &reversed_columns, &reversed_values).expect("reversed");
     assert_eq!(format!("{given:?}"), format!("{copied:?}"));
+}
+
+/// Repeats whose sum depends on its order, in rows sorted and not: in place leaves the canonical rows first and factors to the copy's bits.
+#[rstest]
+#[case::unsorted_with_repeats(
+    &[0, 5, 6, 10],
+    &[2, 0, 2, 0, 2, 1, 2, 0, 0, 0],
+    &[1e16, 4.0, -1e16, 3.0, -1.0, 5.0, 9.0, 1e16, -1e16, -1.0],
+    &[0, 2, 3, 5],
+    &[0, 2, 1, 0, 2],
+    &[7.0, -1.0, 5.0, -1.0, 9.0],
+)]
+#[case::empty_row_between(
+    &[0, 2, 2, 5],
+    &[2, 0, 2, 0, 2],
+    &[-1.0, 2.0, 1.0, -1.0, 1.0],
+    &[0, 2, 2, 4],
+    &[0, 2, 0, 2],
+    &[2.0, -1.0, -1.0, 2.0],
+)]
+#[case::sorted(
+    &[0, 2, 4],
+    &[0, 1, 0, 1],
+    &[2.0, -1.0, -1.0, 2.0],
+    &[0, 2, 4],
+    &[0, 1, 0, 1],
+    &[2.0, -1.0, -1.0, 2.0],
+)]
+fn in_place_factors_as_the_copy_and_leaves_canonical_rows(
+    #[case] row_ptrs: &[u32],
+    #[case] columns: &[u32],
+    #[case] values: &[f64],
+    #[case] kept_ptrs: &[u32],
+    #[case] kept_columns: &[u32],
+    #[case] kept_values: &[f64],
+) {
+    let n = row_ptrs.len() - 1;
+    let rhs: Vec<f64> = (1..=n).map(|i| i as f64).collect();
+    let copied = reduce(row_ptrs, columns, values).expect("admitted");
+    let (mut ptrs, mut cols, mut vals) = (row_ptrs.to_vec(), columns.to_vec(), values.to_vec());
+    let csr = CsrRef::in_place(n, &mut ptrs, &mut cols, &mut vals, CsrNames::CSR_REF);
+    let in_place = factorize(csr.expect("admitted in place")).expect("factors");
+    assert_eq!(
+        debug_and_bits(&in_place, &rhs),
+        debug_and_bits(&copied, &rhs)
+    );
+    let kept = kept_columns.len();
+    assert_eq!(ptrs, kept_ptrs);
+    assert_eq!((&cols[..kept], &vals[..kept]), (kept_columns, kept_values));
 }
 
 #[rstest]
