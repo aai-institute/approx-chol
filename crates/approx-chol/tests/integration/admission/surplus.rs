@@ -243,3 +243,33 @@ fn genuine_surplus_at_either_scale_is_augmented_and_solves(
     assert!(factor.components().all(|component| !component.floats()));
     solves_to(&factor, &rhs, &expected);
 }
+
+/// The path `0 —w— 1 —1— 2 —1— 3`, vertex 0 grounded by `5e-10·w`, 3 by `2e-9` and 2 short by `deficit`, within the default tolerance. Clamping that adds at most `1.8e-9` to grounds summing to `5e-10·w`, so `e₀` still responds by `1/Σ g`: a deficit on a light row is no reason to drop a heavy row's larger ground.
+#[rstest]
+#[case::no_deficit(1e6, 0.0)]
+#[case::light_deficit(1e6, 1.8e-9)]
+#[case::light_deficit_beside_a_lighter_edge(1e4, 1.8e-9)]
+#[case::light_deficit_beside_a_heavier_edge(1e8, 1.8e-9)]
+fn a_light_deficit_keeps_a_larger_ground_on_a_heavy_row(#[case] w: f64, #[case] deficit: f64) {
+    let (heavy, light) = (5e-10 * w, 2e-9);
+    let factor = reduce(
+        &[0, 2, 5, 8, 10],
+        &[0, 1, 0, 1, 2, 1, 2, 3, 2, 3],
+        &[
+            w + heavy,
+            -w,
+            -w,
+            w + 1.0,
+            -1.0,
+            -1.0,
+            2.0 - deficit,
+            -1.0,
+            -1.0,
+            1.0 + light,
+        ],
+    )
+    .expect("admitted");
+    assert_eq!(factor.clamps().is_empty(), deficit == 0.0);
+    assert_eq!(floats(&factor), [false]);
+    solves_to(&factor, &[1.0, 0.0, 0.0, 0.0], &[1.0 / (heavy + light); 4]);
+}

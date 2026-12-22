@@ -381,7 +381,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         (ones, trace)
     }
 
-    /// The rows whose surplus is a ground, outweighing its coupling, past its band less the clamp beside it, `rounding`'s or the flat one without, and the surplus a negative shift of its own explains, or `stated` with a positive residue; `None` when every one is rounding.
+    /// The rows whose surplus is a ground, outweighing its coupling, past its band less the clamp beside it, `rounding`'s or the flat one without, at most the block's whole deficit, and the surplus a negative shift of its own explains, or `stated` with a positive residue; `None` when every one is rounding.
     #[inline(always)]
     fn ground_rows(
         &self,
@@ -392,13 +392,19 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         let diagonal = &self.rows.diagonal;
         let clamp = rounding.map_or(self.clamped, |r| r.clamp);
         let ground = self.held(surplus.clone(), stated);
-        let excess = (surplus.zip(diagonal)).map(move |(s, &d)| s - clamp * widen(d));
+        // A twin is no larger than the deficits it pairs with: a light row's clamp, scaled to a heavy row, is.
+        let owed: f64 = match self.clamped > 0.0 {
+            true => self.rows.deficits().map(|e| e.max(0.0)).sum(),
+            false => 0.0,
+        };
+        let twin = move |clamp: f64, d: f64| (clamp * d).min(owed);
+        let excess = (surplus.zip(diagonal)).map(move |(s, &d)| s - twin(clamp, widen(d)));
         match rounding {
             None => self.rows_past(ground, excess),
             // A residue is `−shift` to first order; an unknown shift leaves the row on the flat clamp, as `reported` does.
             Some(NullRounding { shifts, .. }) => {
                 let lift = |r: f64, d: f64| match r.is_nan() {
-                    true => (self.clamped - clamp) * d,
+                    true => twin(self.clamped, d) - twin(clamp, d),
                     false => (-r).max(0.0),
                 };
                 let excess = (excess.zip(shifts.iter().zip(diagonal)))

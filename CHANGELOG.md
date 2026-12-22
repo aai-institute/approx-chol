@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Real` requires `Default`, which inflight's packs fill spare columns with; it is sealed, so no impl breaks.
 - Rows of `[T; K]` wider than 8 are solved in packs of 8, copied straight from their rows (inflight 0.7.1), where they were solved in place at once: `scratch` asks at most one pack's, whatever the columns, and no longer overflows for a huge count. `pack_scratch` beyond 8 columns asks what that copy takes, from inflight's `pack_scratch`, the rule `apply` routes by.
 
+### Fixed
+
+- A row short of dominance within the tolerance no longer drops a larger ground on a much heavier row of its block: a row loses at most the block's whole deficit to a clamp. Such a block could be left on a far smaller ground, its solution too large by the ratio of the two; factors of unclamped inputs keep their bytes. ([#627])
+
 ## [0.10.0] - 2026-12-16
 
 Breaking: builds take an inflight `Control`, reductions list components, and `Threads` is inflight 0.6's. Upgrading: [MIGRATING.md](MIGRATING.md).
@@ -403,3 +407,4 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#591]: https://github.com/aai-institute/approx-chol/issues/591
 [#606]: https://github.com/aai-institute/approx-chol/issues/606
 [#620]: https://github.com/aai-institute/approx-chol/issues/620
+[#627]: https://github.com/aai-institute/approx-chol/issues/627
