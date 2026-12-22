@@ -90,8 +90,13 @@ struct Edge<I, C> {
     to: I,
     mirror: u32,
     copies: C,
-    weight: f64,
+    weight: Weight,
 }
+
+/// An `f64` at `u32`'s alignment: at its own, an AC2 edge pads 20 bytes to 24.
+#[derive(Clone, Copy, Debug)]
+#[repr(Rust, packed(4))]
+struct Weight(f64);
 
 /// The mutable graph minimum-degree eliminates; a grounded one carries its ground as the last vertex. Its weights are `f64` whatever the scalar: a pair's fill merges into it pivot after pivot, and a running `f32` sum drifts with them (#631).
 pub(super) struct EliminationGraph<I, C: Copies> {
@@ -145,7 +150,7 @@ impl<I: Index, C: Copies> EliminationGraph<I, C> {
             to: I::from_index(0),
             mirror: 0,
             copies: split,
-            weight: 0.0,
+            weight: Weight(0.0),
         };
         self.lists.load(room, unused);
         self.degrees.load(room.len());
@@ -166,7 +171,10 @@ impl<I: Index, C: Copies> EliminationGraph<I, C> {
     }
 
     pub(super) fn neighbors(&self, v: usize) -> impl ExactSizeIterator<Item = (I, C, f64)> + '_ {
-        self.lists.get(v).iter().map(|e| (e.to, e.copies, e.weight))
+        self.lists
+            .get(v)
+            .iter()
+            .map(|e| (e.to, e.copies, e.weight.0))
     }
 
     /// Drops `v`'s edges from both sides.
@@ -193,7 +201,7 @@ impl<I: Index, C: Copies> EliminationGraph<I, C> {
             to,
             mirror,
             copies,
-            weight,
+            weight: Weight(weight),
         };
         self.lists.push(u.index(), edge(v, len_v));
         self.lists.push(v.index(), edge(u, len_u));
@@ -222,7 +230,7 @@ impl<I: Index, C: Copies> EliminationGraph<I, C> {
             return self.push_at(u, v, lens, copies, weight);
         };
         let edge = self.lists.get(a.index())[at];
-        let (mut sum, mut merged) = (edge.copies, edge.weight);
+        let (mut sum, mut merged) = (edge.copies, edge.weight.0);
         let cancelled = absorb(sign, split, (&mut sum, &mut merged), (copies, weight));
         for end in [a, b] {
             self.degrees.remove(end.index(), edge.copies.get());
@@ -235,9 +243,9 @@ impl<I: Index, C: Copies> EliminationGraph<I, C> {
                 self.degrees.add(end.index(), sum.get());
             }
             let half = &mut self.lists.get_mut(a.index())[at];
-            (half.copies, half.weight) = (sum, merged);
+            (half.copies, half.weight) = (sum, Weight(merged));
             let half = &mut self.lists.get_mut(b.index())[edge.mirror as usize];
-            (half.copies, half.weight) = (sum, merged);
+            (half.copies, half.weight) = (sum, Weight(merged));
         }
         if let Some(ground) = sign.ground().filter(|_| cancelled != 0.0) {
             self.ground_both((a, b), ground, cancelled, search, split, sign);
@@ -274,12 +282,15 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::{EliminationGraph, FillSearch, Landings};
+    use super::{Edge, EliminationGraph, FillSearch, Landings};
     use crate::factor::cholesky::approximate::REUSED_UP_TO;
     use crate::factor::clique_tree::{Copies, Multi, Single};
     use crate::factor::sign::{Signed, Unsigned};
 
     const N: usize = 8;
+
+    /// An AC2 edge carries no padding.
+    const _: () = assert!(size_of::<Edge<u32, Multi>>() == 20);
 
     /// A fresh pivot's search, every list within reach and the remainder sparse: it searches until it misses thrice.
     fn searching() -> FillSearch {
