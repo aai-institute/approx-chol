@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - A build's progress moves inside a large block: its approximate elimination counts its share of the block's vertices every 256 pivots, so a build of one large component reports more than its two ends. Dense blocks and a complement's forming still count once a block is made. ([#606])
+- **BREAKING:** a block short of diagonal dominance, and not a Gram whose columns certify its null vector, is scaled only until every row holds to the policy's tolerance, and the energy its clamped rows add is taken out of the surplus again, first within the strongly joined rows around them. `ScalingPolicy::default()` is `3e-5` in at most `256` steps, from `1e-9` in `2048`. Building a scaled 1M grid is 5 times faster, at about as many PCG iterations. ([#623])
+  - Such a block floats only where its scaled rows balance exactly: otherwise a singular one is grounded. `solve` then no longer projects its null vector out of the right-hand side, so pass one in the matrix's range, or the matrix as a `FactorWidth2`, which still floats.
+  - A small block factored exactly is no longer a direct solver at the default: the nearer it is to singular, the more of a right-hand side one solve can miss, up to all of it, which PCG recovers. For a direct solve pass a tight tolerance, such as `ScalingPolicy::new(1e-13, 100_000)`.
+  - Most scaled blocks now report a `Clamp`, `Certified` with a violation within the tolerance. `Refuted` and `Unsettled` name those past it, and Python warns only of these.
+  - `grounding_unproven` says a component's clamp is `Unsettled`: its scaling stopped before it proved the tolerance either way.
 - **BREAKING:** `MatrixMut`, `ColumnMajor`, `Columns` and `LayoutError` are inflight 0.7's `pack` types, re-exported at the same paths; the faer, ndarray and nalgebra blocks come with inflight's features of those names, which this crate's enable. `Columns` takes its element type, `Columns<'s, T, C>`, so the rows it checks are those of the columns it solves; `Columns::new(&mut columns)` infers it. A layout states its fast path through `MatrixMut::layout_mut`.
 - **BREAKING:** `Threads`, `Control` and `Interruption` are inflight 0.7's; a crate that passes its own takes inflight 0.7.
 - `Real` requires `Default`, which inflight's packs fill spare columns with; it is sealed, so no impl breaks.
@@ -403,3 +408,4 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#591]: https://github.com/aai-institute/approx-chol/issues/591
 [#606]: https://github.com/aai-institute/approx-chol/issues/606
 [#620]: https://github.com/aai-institute/approx-chol/issues/620
+[#623]: https://github.com/aai-institute/approx-chol/issues/623

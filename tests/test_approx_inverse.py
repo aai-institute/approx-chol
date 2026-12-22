@@ -275,7 +275,8 @@ def test_components_list_each_components_vertices():
 def test_a_clamped_component_reads_its_clamp(off_diagonal, scaling):
     pair = sp.csr_matrix(np.array([[1.0, off_diagonal], [off_diagonal, 1.0]]))
     dominant = sp.csr_matrix(np.array([[2.0, -1.0], [-1.0, 2.0]]))
-    with pytest.warns(RuntimeWarning):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
         factor = approx_chol.factorize(
             sp.csr_matrix(block_diag(pair.toarray(), dominant.toarray()))
         )

@@ -474,26 +474,24 @@ impl PyApproxInverse {
     }
 }
 
-/// Without this, a deficit the reduction clamped to make a block dominant is silent.
+/// Without this, a block left short of dominance past the policy's tolerance is silent; a certified one is as short as the caller asked.
 fn warn_on_scaling(py: Python<'_>, factor: &ApproxInverse<f64>) -> PyResult<()> {
-    let (mut clamped, mut worst, mut unsettled) = (0, 0.0f64, 0);
-    for component in factor.components() {
-        if let Some(clamp) = component.clamp() {
-            clamped += 1;
-            worst = worst.max(clamp.violation);
-        }
-        unsettled += usize::from(component.grounding_unproven());
-    }
+    let short_of = |outcome: ScalingOutcome| {
+        let clamps = factor.components().filter_map(|c| c.clamp());
+        let short = clamps.filter(|c| c.scaling == outcome);
+        short.fold((0, 0.0f64), |(n, worst), c| (n + 1, worst.max(c.violation)))
+    };
     let mut causes = Vec::new();
-    if clamped > 0 {
+    if let (refuted @ 1.., worst) = short_of(ScalingOutcome::Refuted) {
         causes.push(format!(
-            "{clamped} block(s) fell short of diagonal dominance by up to {worst:.3e} \
+            "{refuted} block(s) fell short of diagonal dominance by up to {worst:.3e} \
              of a diagonal; the deficit was clamped"
         ));
     }
-    if unsettled > 0 {
+    if let (unsettled @ 1.., worst) = short_of(ScalingOutcome::Unsettled) {
         causes.push(format!(
-            "{unsettled} block(s) did not settle, so a singular one may have been grounded"
+            "{unsettled} block(s) stopped scaling short of diagonal dominance by up to \
+             {worst:.3e} of a diagonal; the deficit was clamped"
         ));
     }
     if causes.is_empty() {

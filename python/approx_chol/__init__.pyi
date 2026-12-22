@@ -113,9 +113,14 @@ class Config:
 class ScalingPolicy:
     """How a block short of diagonal dominance is scaled before it is factored.
 
-    ``tolerance`` is the relative dominance violation, in ``[0, 1)``, a row may
-    show and still count as dominant; rounding is always tolerated. ``max_iterations`` is the scaling budget a
-    block may spend before it is reported unsettled. An argument left out or
+    ``tolerance`` is the relative dominance violation, in ``[0, 1)``, the scaling
+    may leave a row; rounding is always tolerated. ``max_iterations`` is the
+    scaling budget a block may spend; past it the block is factored on the best
+    scales found and reported unsettled. The defaults suit a preconditioner; a
+    direct solver needs a tight ``tolerance``, such as ``1e-13``, as one solve
+    with a near singular block can otherwise miss much of its right-hand side.
+    A scaled singular block is grounded, unless its scaled rows balance
+    exactly, and then does not project a right-hand side outside its range. An argument left out or
     ``None`` keeps the default, which the getters report.
 
     Raises:
@@ -299,7 +304,7 @@ def factorize(
             bool.
 
     Warns:
-        RuntimeWarning: If a block falls short of diagonal dominance after
-            scaling, so its deficit was clamped, or its scaling did not settle,
-            so a singular block may have been grounded.
+        RuntimeWarning: If a block falls short of diagonal dominance by more
+            than ``scaling.tolerance``, so its deficit was clamped: no scaling
+            makes it dominant, or it stopped first, as at ``scaling.max_iterations``.
     """
