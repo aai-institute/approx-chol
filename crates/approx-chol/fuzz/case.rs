@@ -147,12 +147,9 @@ impl<T: Real> Case<T> {
                 let csr = TriangleCsrRef::upper(r.n.into(), &r.row_ptrs, &r.columns, &r.values)?;
                 factorize_with(csr, config, policy, Control::default())?
             }
-            View::Laplacian(edges) => factorize_with(
-                edges.laplacian()?,
-                config,
-                policy,
-                Control::default(),
-            )?,
+            View::Laplacian(edges) => {
+                factorize_with(edges.laplacian()?, config, policy, Control::default())?
+            }
             View::Sddm(edges, surplus) => factorize_with(
                 Sddm::new(edges.laplacian()?, surplus)?,
                 config,

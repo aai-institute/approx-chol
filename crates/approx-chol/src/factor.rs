@@ -349,7 +349,7 @@ impl<'f, T: Real> Component<'f, T> {
         self.slots().vertices()
     }
 
-    /// Whether it was grounded or floated on a scaling that did not settle, so a singular component may have been grounded.
+    /// Whether its clamp's scaling is [`Unsettled`](crate::ScalingOutcome::Unsettled): it stopped, as at the policy's budget, before it proved the tolerance either way, so its ground stands on rows short of dominance by more.
     pub fn grounding_unproven(self) -> bool {
         on!(&self.factor.blocks, blocks => blocks.get(self.k).is_some_and(|b| b.grounding_unproven))
     }
@@ -394,7 +394,8 @@ impl<T: Real, I: Index> Block<T, I> {
             congruence,
             elimination,
             cholesky,
-            grounding_unproven: report.grounding_unproven(),
+            // The clamp holds it; the persisted format has it as its own field.
+            grounding_unproven: report.unsettled(),
             clamp: report.into_clamp(),
         }
     }

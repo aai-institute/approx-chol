@@ -18,7 +18,7 @@ use csr::OwnedCsr;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
-/// `D L D`, `L` a ring plus `chords` random edges a vertex with weights over `decades`, `D` over two: singular and short of dominance, so `Sgdd::reduce` runs the Perron inverse iteration.
+/// `D L D`, `L` a ring plus `chords` random edges a vertex with weights over `decades`, `D` over two: singular and short of dominance, so `Sgdd::reduce` scales it by the Perron inverse iteration.
 fn scaled_ring(n: usize, chords: usize, decades: f64, seed: u64) -> OwnedCsr {
     let mut rng = SmallRng::seed_from_u64(seed);
     let d: Vec<f64> = (0..n)
@@ -40,12 +40,12 @@ fn scaled_ring(n: usize, chords: usize, decades: f64, seed: u64) -> OwnedCsr {
     OwnedCsr::congruent_laplacian(&d, edges)
 }
 
-/// Once a case, untimed: how many blocks took each vector, the Perron vectors' iterations, and how many left their grounding unproven.
+/// Once a case, untimed: how many blocks took each vector, the Perron vectors' iterations, and how many ended unsettled.
 fn report(case: &str, sgdd: &Sgdd) {
-    let (mut identity, mut null, mut perron, mut iterations, mut most, mut unproven) =
+    let (mut identity, mut null, mut perron, mut iterations, mut most, mut unsettled) =
         (0, 0, 0, 0, 0, 0);
     for component in sgdd.components() {
-        unproven += usize::from(component.grounding_unproven());
+        unsettled += usize::from(component.grounding_unproven());
         match component.scale_vector() {
             ScaleVector::Identity => identity += 1,
             ScaleVector::NullVector => null += 1,
@@ -55,7 +55,7 @@ fn report(case: &str, sgdd: &Sgdd) {
             _ => unreachable!("a vector this bench does not count"),
         }
     }
-    eprintln!("{case}: identity {identity}, null vector {null}, perron {perron}: iterations {iterations} (most {most}), grounding unproven {unproven}");
+    eprintln!("{case}: identity {identity}, null vector {null}, perron {perron}: iterations {iterations} (most {most}), unsettled {unsettled}");
 }
 
 /// #362's case: about five edges a vertex, weights over six decades; an iteration takes seconds.

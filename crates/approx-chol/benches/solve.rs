@@ -8,6 +8,7 @@ mod panel;
 use std::hint::black_box;
 use std::time::Duration;
 
+use approx_chol::input::FactorWidth2;
 use approx_chol::{
     factorize, ApplyError, ApproxInverse, ColumnMajor, Columns, Config, MatrixMut, MemBuffer,
     MemStack, Threads,
@@ -281,13 +282,21 @@ fn bench_solve(c: &mut Criterion) {
 /// Vertices in [`bench_sums`]' chains at every length, so short chains add up to sums worth timing.
 const CHAIN_VERTICES: usize = 1 << 18;
 
-/// `D L D` for `CHAIN_VERTICES / length` chains of `length` vertices, `D` powers of two over three decades so every chain is exactly singular: each a floating component with a scaled congruence.
-fn scaled_chains(length: usize) -> OwnedCsr {
-    let d: Vec<f64> = (0..CHAIN_VERTICES)
-        .map(|i| 2f64.powi((i * 7 % 11) as i32 - 5))
-        .collect();
-    let links = (1..CHAIN_VERTICES).filter(|i| i % length != 0);
-    OwnedCsr::congruent_laplacian(&d, links.map(|i| (i - 1, i, 1.0 + (i % 3) as f64)))
+/// The ends and values of a `V` with `VVᵀ = D L D` for `CHAIN_VERTICES / length` chains of `length` vertices, `D` powers of two over three decades: `V` certifies every chain singular, so each is a floating component with a scaled congruence.
+fn scaled_chains(length: usize) -> ([Vec<u32>; 2], [Vec<f64>; 2]) {
+    let d = |i: usize| 2f64.powi((i * 7 % 11) as i32 - 5);
+    let links: Vec<usize> = (1..CHAIN_VERTICES).filter(|i| i % length != 0).collect();
+    let root = |i: usize| (1.0 + (i % 3) as f64).sqrt();
+    (
+        [
+            links.iter().map(|&i| i as u32 - 1).collect(),
+            links.iter().map(|&i| i as u32).collect(),
+        ],
+        [
+            links.iter().map(|&i| d(i - 1) * root(i)).collect(),
+            links.iter().map(|&i| -d(i) * root(i)).collect(),
+        ],
+    )
 }
 
 /// The compensated sums of floating components' projections, `x·u` with `u` read by index, where they run: one-thread applies on chains of each length, from below `compensated_sum`'s serial cutoff (20) to past `chunked_sum`'s chunk (2^15), at k = 1, 2, 4, 8. A block of one chain sums its projection twice an apply; a block of several fixes each chain's gauge instead. A spill in `Sum2`'s accumulators shows as time per vertex and column.
@@ -297,7 +306,13 @@ fn bench_sums(c: &mut Criterion) {
     group.warm_up_time(Duration::from_millis(200));
     group.measurement_time(Duration::from_secs(1));
     for length in [16, 20, 32, 128, 1024, CHAIN_VERTICES] {
-        let factor = build(scaled_chains(length).csr(), Config::default());
+        let ([a, b], [x, y]) = scaled_chains(length);
+        let gram = FactorWidth2::new(CHAIN_VERTICES, (&a, &x), (&b, &y)).expect("valid columns");
+        let factor = build(gram, Config::default());
+        assert!(
+            factor.components().all(|c| c.floats()),
+            "chains of {length}"
+        );
         let rhs: Vec<f64> = (0..factor.n())
             .map(|i| ((i * 31) % 101) as f64 - 50.0)
             .collect();
