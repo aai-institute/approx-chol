@@ -2,15 +2,24 @@
 
 ## From 0.10 to 0.11
 
-Each 0.10 item that changed and what takes its place; [CHANGELOG.md](CHANGELOG.md) states the behavior. Python code needs no change.
+Each 0.10 item that changed and what takes its place; [CHANGELOG.md](CHANGELOG.md) states the behavior. Python code runs as it is, but the scaling's new default reaches it too.
 
-### inflight 0.7
+### Blocks short of diagonal dominance
 
-- `approx_chol::Threads`, `Control` and `Interruption` are inflight 0.7's, at the same paths and spelled as before. A crate that also depends on inflight takes inflight 0.7 to pass its own straight through.
+- `ScalingPolicy::default()` now suits a preconditioner. For a direct solve pass `ScalingPolicy::new(1e-13, 100_000)`, in Python `ScalingPolicy(tolerance=1e-13, max_iterations=100_000)`.
+- A scaled singular block is usually grounded: pass a right-hand side in the matrix's range, or the matrix as a `FactorWidth2`.
+- Match on a `Clamp`'s `scaling`: only `Refuted` and `Unsettled` are past the tolerance.
+
+### inflight 0.8
+
+- `approx_chol::Threads`, `Control` and `Interruption` are inflight 0.8's, at the same paths and spelled as before. A crate that also depends on inflight takes inflight 0.8 to pass its own straight through.
+- A `Listen<Build>` of your own takes the level first, `fn event(&self, level: Level, event: &BuildEvent)`, and hears events only at the levels its `hears` returns `true` for.
+- A `Progress` has a `unit` too: destructure it with `..`.
+- A `Reduce` counts no vertices. For one count over a build use `factorize_progress(n)`.
 
 ### Blocks of right-hand sides
 
-- `MatrixMut`, `ColumnMajor`, `Columns` and `LayoutError` are inflight 0.7's `pack` types, at the same paths. A layout of your own keeps its `rows`, `columns`, `read_column` and `write_column`.
+- `MatrixMut`, `ColumnMajor`, `Columns` and `LayoutError` are inflight 0.8's `pack` types, at the same paths. A layout of your own keeps its `rows`, `columns`, `read_column` and `write_column`.
 - `Columns<'s, C>` is `Columns<'s, T, C>`, with the element type. `Columns::new(&mut columns)` still infers it; where it was given, it moves from the function to the type.
 
 ```rust

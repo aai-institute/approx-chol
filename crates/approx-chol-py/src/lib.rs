@@ -1,10 +1,9 @@
 use approx_chol::input::{CsrNames, CsrRef, InputError};
 use approx_chol::{
-    factorize_progress, ApproxInverse, Build, BuildError, Config, Control, CoverSurplus,
-    FrustratedRoute, Header, MatrixMut, Sampling, Scalar, ScalingOutcome, ScalingPolicy, Sgdd,
-    Threads,
+    ApproxInverse, Build, BuildError, Config, Control, CoverSurplus, FrustratedRoute, Header,
+    MatrixMut, Sampling, Scalar, ScalingOutcome, ScalingPolicy, Sgdd, Threads,
 };
-use inflight::{interruptible_with, try_run, Limits, ProgressCallback};
+use inflight::{try_run, Interrupting, Interruption, Limits};
 use num_traits::PrimInt;
 use numpy::ndarray::{ArrayRef, Dimension, Ix1, Ix2};
 use numpy::{
@@ -17,7 +16,6 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyTuple, PyType};
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[inline]
@@ -67,6 +65,33 @@ fn build_error(error: BuildError) -> PyErr {
     PyErr::new::<raised::BuildError, _>((error.to_string(), kind, vertex))
 }
 
+/// Why a call built no factor: who listens hears it failed, or interrupted.
+enum Refused {
+    Input(InputError),
+    Build(BuildError),
+}
+
+impl From<BuildError> for Refused {
+    fn from(error: BuildError) -> Self {
+        Self::Build(error)
+    }
+}
+
+impl From<Interruption> for Refused {
+    fn from(reason: Interruption) -> Self {
+        BuildError::from(reason).into()
+    }
+}
+
+impl Interrupting for Refused {
+    fn interruption(&self) -> Option<Interruption> {
+        match self {
+            Self::Input(_) => None,
+            Self::Build(error) => error.interruption(),
+        }
+    }
+}
+
 /// A matrix's stored entries, which size every call on it and its factor.
 #[derive(Clone, Copy)]
 struct StoredEntries(usize);
@@ -88,40 +113,28 @@ impl StoredEntries {
         }
     }
 
-    /// As [`detach`](Self::detach), `build` under `limits`, heard by `progress`; where it releases the GIL, a signal interrupts it too, and `progress` reports on the main thread at each wake, else once at the end. A build that failed reports nothing more, so the callable cannot hide its error.
-    fn interruptible<T: Send>(
+    /// As [`detach`](Self::detach), `build` within `limits`, which began with the call, logged to the `approx_chol` logger at its level, with a bar at INFO on a console; where it releases the GIL, a signal interrupts it too and the log goes out as it runs, else once at the end.
+    fn logged<T: Send>(
         self,
         py: Python<'_>,
         limits: &Limits,
-        progress: &BuildProgress,
         build: impl FnOnce(Control<'_, Build>) -> PyResult<T> + Send,
     ) -> PyResult<T> {
-        if self.detaches() {
-            let failed = AtomicBool::new(false);
-            interruptible_with(
-                py,
-                // The work's end is published before the last wake, so that wake sees `failed`.
-                |py| match failed.load(Ordering::Relaxed) {
-                    true => Ok(()),
-                    false => progress.report(py),
-                },
-                |signal| {
-                    let interrupt = (signal, limits);
-                    let built = build(Control::new(&interrupt, progress));
-                    failed.store(built.is_err(), Ordering::Relaxed);
-                    built
-                },
-            )
-        } else {
-            let built = build(Control::new(limits, progress))?;
-            progress.report(py)?;
-            Ok(built)
+        let build = |control: Control<'_, Build>| {
+            build(Control::new(
+                &(limits, control.interrupt()),
+                control.listen(),
+            ))
+        };
+        match self.detaches() {
+            true => inflight::logged(py, LOGGER, None, build),
+            false => inflight::logged_here(py, LOGGER, None, build),
         }
     }
 }
 
-/// A build's progress handed to `progress(done, total)`, counted as [`factorize_progress`] counts it.
-type BuildProgress = ProgressCallback<Build>;
+/// The logger a build logs to.
+const LOGGER: &str = "approx_chol";
 
 #[inline]
 fn borrow_error(name: &str, err: BorrowError) -> PyErr {
@@ -636,7 +649,7 @@ impl PyApproxInverse {
 }
 
 #[pyfunction]
-#[pyo3(signature = (matrix, config, scaling, threads, timeout, progress))]
+#[pyo3(signature = (matrix, config, scaling, threads, timeout))]
 fn factorize(
     py: Python<'_>,
     matrix: &Bound<'_, PyAny>,
@@ -644,10 +657,9 @@ fn factorize(
     scaling: Option<&PyScalingPolicy>,
     threads: Option<&Bound<'_, PyAny>>,
     timeout: Option<f64>,
-    progress: Option<Bound<'_, PyAny>>,
 ) -> PyResult<PyApproxInverse> {
-    let threads = self::threads(threads)?;
     let limits = Limits::new(timeout)?;
+    let threads = self::threads(threads)?;
     let matrix = csr(py, matrix)?;
     let (n, columns) = matrix.getattr("shape")?.extract::<(usize, usize)>()?;
     if n != columns {
@@ -673,8 +685,7 @@ fn factorize(
         np,
     };
     drop((data, matrix));
-    let progress = ProgressCallback::from_tally(progress, factorize_progress(n));
-    arrays.factorize(config, scaling, (threads, &limits, &progress))
+    arrays.factorize(config, scaling, (threads, &limits))
 }
 
 /// The CSR `matrix` is read as: a scipy sparse matrix's `tocsr()`, else any object with a CSR's arrays and `shape`.
@@ -722,7 +733,7 @@ impl CsrArrays<'_> {
         self,
         config: Option<&PyConfig>,
         scaling: Option<&PyScalingPolicy>,
-        threads: (Threads, &Limits, &BuildProgress),
+        threads: (Threads, &Limits),
     ) -> PyResult<PyApproxInverse> {
         let dtypes = (
             self.indptr.getattr("dtype")?,
@@ -744,7 +755,7 @@ impl CsrArrays<'_> {
         self,
         config: Option<&PyConfig>,
         scaling: Option<&PyScalingPolicy>,
-        (threads, limits, progress): (Threads, &Limits, &BuildProgress),
+        (threads, limits): (Threads, &Limits),
     ) -> PyResult<PyApproxInverse> {
         let (py, n, rounded_to) = (self.np.py(), self.n, self.rounded_to);
         let mut indptr = owned(&as_contiguous::<J>(&self.np, &self.indptr)?, SCIPY.row_ptrs)?;
@@ -757,31 +768,21 @@ impl CsrArrays<'_> {
         let config = config.map_or_else(Config::default, |config| config.0);
         let scaling = scaling.map_or_else(ScalingPolicy::default, |scaling| scaling.0);
         let entries = StoredEntries(data.len());
-        let inner = entries.interruptible(py, limits, progress, |control| {
+        let inner = entries.logged(py, limits, |control| {
             // One call of both stages, as `factorize_with` makes it, so a listener hears them as one build.
             let built = try_run(control, Build::Factorize, |call| {
-                let csr = match CsrRef::in_place(
-                    n,
-                    &mut indptr,
-                    &mut indices,
-                    &mut data,
-                    SCIPY,
-                    rounded_to,
-                ) {
-                    Ok(csr) => csr,
-                    Err(error) => return Ok(Err(error)),
-                };
+                let csr =
+                    CsrRef::in_place(n, &mut indptr, &mut indices, &mut data, SCIPY, rounded_to)
+                        .map_err(Refused::Input)?;
                 let sgdd = call.nest(|control| Sgdd::reduce(csr, scaling, threads, control))?;
                 // Freed before factoring: the copy never coexists with the factor's fill.
                 drop((indptr, indices, data));
-                call.nest(|control| sgdd.factor(config, threads, control))
-                    .map(Ok)
+                Ok(call.nest(|control| sgdd.factor(config, threads, control))?)
             });
-            match built.and_then(|outcome| Ok(outcome.into_result()?)) {
-                Ok(Ok(inner)) => Ok(inner),
-                Ok(Err(error)) => Err(input_error(error)),
-                Err(error) => Err(build_error(error)),
-            }
+            built.map_err(|refused| match refused {
+                Refused::Input(error) => input_error(error),
+                Refused::Build(error) => build_error(error),
+            })
         })?;
         warn_on_scaling(py, &inner)?;
         Ok(PyApproxInverse::new(inner, entries, threads))
@@ -792,6 +793,8 @@ impl CsrArrays<'_> {
 // GIL-free is sound: pyclass state is `Sync` and immutable, the module holds none, and `detach` touches only owned copies.
 #[pymodule(gil_used = false)]
 fn _approx_chol(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // The logger's finest lines say `TRACE`, and `setLevel("TRACE")` works.
+    inflight::name_trace_level(m.py())?;
     m.add_class::<PyApproxInverse>()?;
     m.add_class::<PyClamp>()?;
     m.add_class::<PyComponent>()?;

@@ -1,6 +1,6 @@
 //! The build: one call on every thread, or a reduction and its factoring as two stages under a named budget.
 
-use inflight::{try_run, Control, Outcome, Scope};
+use inflight::{try_run, Control, Scope};
 use num_traits::PrimInt;
 use rayon::iter::Either;
 
@@ -39,10 +39,10 @@ where
     I: PrimInt + Sync + 'a,
     M: Into<Input<'a, T, I>>,
 {
-    ended(try_run(control, Build::Factorize, |call| {
+    try_run(control, Build::Factorize, |call| {
         let sgdd = call.nest(|control| Sgdd::reduce(input, scaling, Threads::All, control))?;
         call.nest(|control| sgdd.factor(config, Threads::All, control))
-    }))
+    })
 }
 
 /// Factors a bipartite `A`'s Schur complement onto its `kept` side on every thread under `control`: [`Complement::reduce_onto`], then [`Complement::factor`], each a scope of a [`Build::Factorize`]. An interrupted build leaves nothing behind.
@@ -56,16 +56,11 @@ pub fn factorize_complement<T: Real, I: PrimInt + Sync>(
     scaling: ScalingPolicy,
     control: Control<'_, Build>,
 ) -> Result<ApproxInverse<T>, BuildError> {
-    ended(try_run(control, Build::Factorize, |call| {
+    try_run(control, Build::Factorize, |call| {
         let complement = call
             .nest(|control| Complement::reduce_onto(input, kept, scaling, Threads::All, control))?;
         call.nest(|control| complement.factor(config, Threads::All, control))
-    }))
-}
-
-/// The build's result, its interruption a [`BuildError::Interrupted`].
-fn ended<R>(built: Result<Outcome<R>, BuildError>) -> Result<R, BuildError> {
-    Ok(built?.into_result()?)
+    })
 }
 
 /// Built only by [`Sgdd::reduce`]: `A` in symmetric generalized diagonally dominant form, each irreducible block scaled to dominance.
@@ -141,14 +136,14 @@ impl<T: Real> Sgdd<T> {
         M: Into<Input<'a, T, I>>,
     {
         let input = input.into();
-        ended(try_run(control, Build::Reduce, |scope| {
-            let reduced = Stage::counting(scope, threads, input.n(), |stage| {
+        try_run(control, Build::Reduce, |scope| {
+            let reduced = Stage::checking(scope, threads, |stage| {
                 let narrow = || Reduced::reduce(input, scaling, stage).map(Summands::pack);
                 let wide = || Reduced::reduce(input, scaling, stage).map(Summands::pack);
                 Indexed::of(input.n(), narrow, wide)
             })?;
             Ok(Self(reduced))
-        }))
+        })
     }
 
     /// One per coupled component of `A`, in the order [`ApproxInverse::components`] will list them, ahead of the isolated vertices.
@@ -168,9 +163,9 @@ impl<T: Real> Sgdd<T> {
         threads: Threads,
         control: Control<'_, Build>,
     ) -> Result<ApproxInverse<T>, BuildError> {
-        ended(try_run(control, Build::Factor, |scope| {
+        try_run(control, Build::Factor, |scope| {
             self.0.factor(&config, threads, scope)
-        }))
+        })
     }
 }
 
@@ -186,8 +181,8 @@ impl<T: Real> Complement<T> {
         threads: Threads,
         control: Control<'_, Build>,
     ) -> Result<Self, BuildError> {
-        ended(try_run(control, Build::Reduce, |scope| {
-            let reduced = Stage::counting(scope, threads, input.n(), |stage| {
+        try_run(control, Build::Reduce, |scope| {
+            let reduced = Stage::checking(scope, threads, |stage| {
                 let narrow = || {
                     ReducedComplement::reduce_onto(input, kept, scaling, stage).map(Summands::pack)
                 };
@@ -197,7 +192,7 @@ impl<T: Real> Complement<T> {
                 Indexed::of(input.n(), narrow, wide)
             })?;
             Ok(Self(reduced))
-        }))
+        })
     }
 
     /// One per coupled component of `A`, on its kept vertices, in the order [`ApproxInverse::components`] will list them, ahead of the isolated vertices.
@@ -217,7 +212,7 @@ impl<T: Real> Complement<T> {
         threads: Threads,
         control: Control<'_, Build>,
     ) -> Result<FormedComplement<T>, BuildError> {
-        ended(try_run(control, Build::Form, |scope| {
+        try_run(control, Build::Form, |scope| {
             let n = on!(&self.0, packed => packed.order.n());
             let blocks = Stage::counting(scope, threads, n, |stage| match self.0 {
                 Indexed::U32(packed) => packed
@@ -228,7 +223,7 @@ impl<T: Real> Complement<T> {
                     .map(Indexed::U64),
             })?;
             Ok(FormedComplement { blocks, config })
-        }))
+        })
     }
 
     /// Forms each block's complement under [`Config::complement`] and factors it under `threads`, each block's input freed once that block is factored, as [`Sgdd::factor`] frees it; the factor's vertex `k` is the kept side's `k`-th. Bit for bit [`form`](Self::form) then [`FormedComplement::factor`], whose peak holds every block's formed complement at once.
@@ -243,9 +238,9 @@ impl<T: Real> Complement<T> {
         threads: Threads,
         control: Control<'_, Build>,
     ) -> Result<ApproxInverse<T>, BuildError> {
-        ended(try_run(control, Build::Factor, |scope| {
+        try_run(control, Build::Factor, |scope| {
             self.0.factor(&config, threads, scope)
-        }))
+        })
     }
 }
 
@@ -261,9 +256,9 @@ impl<T: Real> FormedComplement<T> {
         threads: Threads,
         control: Control<'_, Build>,
     ) -> Result<ApproxInverse<T>, BuildError> {
-        ended(try_run(control, Build::Factor, |scope| {
+        try_run(control, Build::Factor, |scope| {
             self.blocks.factor(&self.config, threads, scope)
-        }))
+        })
     }
 }
 

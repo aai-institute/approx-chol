@@ -2,15 +2,15 @@
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use inflight::{parallel::Threads, Interruption, Reports, Scope, Tally};
+use inflight::{parallel::Threads, Interruption, Part, Reports, Scope, Tally};
 
-/// Which part of a build a scope is: the root of each staged call, and the one-shot call above its two stages. A stage counts each block's vertices once the block is made, a pivot loop's as it passes each safe point, heard about a thousandth of them at a time however many blocks there are, and every vertex once it completes.
+/// Which part of a build a scope is: the root of each staged call, and the one-shot call above its two stages. A [`Form`](Self::Form) and a [`Factor`](Self::Factor) count vertices: a block's once it is made, a large one's as its pivots go, and all of them once the stage completes. A long count is heard a few thousand times at most, however many blocks there are.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Build {
     /// [`factorize_with`](crate::factorize_with) or [`factorize_complement`](crate::factorize_complement): a [`Reduce`](Self::Reduce), then a [`Factor`](Self::Factor), inside it.
     Factorize,
-    /// [`Sgdd::reduce`](crate::Sgdd::reduce) or [`Complement::reduce_onto`](crate::Complement::reduce_onto), counted in the input's vertices.
+    /// [`Sgdd::reduce`](crate::Sgdd::reduce) or [`Complement::reduce_onto`](crate::Complement::reduce_onto). It counts nothing: how long it takes does not follow from the vertices.
     Reduce,
     /// [`Complement::form`](crate::Complement::form), counted in the kept side's vertices.
     Form,
@@ -22,6 +22,18 @@ pub enum Build {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BuildEvent {}
+
+impl std::fmt::Display for Build {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl std::fmt::Display for BuildEvent {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {}
+    }
+}
 
 impl Reports for Build {
     type Event = BuildEvent;
@@ -36,7 +48,7 @@ impl Reports for Build {
     }
 }
 
-/// One count over a [`factorize_with`](crate::factorize_with) build of an `n`-vertex matrix: its [`Reduce`](Build::Reduce), then its [`Factor`](Build::Factor), each counting the `n` vertices, so `total` is `2n` from the first count. Hand it a closure with [`Tally::on_progress`], or poll it.
+/// One count over a [`factorize_with`](crate::factorize_with) build of an `n`-vertex matrix: its [`Factor`](Build::Factor)'s `n` vertices, as its [`Reduce`](Build::Reduce) counts none. Hand it a closure with [`Tally::on_progress`], or poll it. The closure runs under the count's lock: one that uses rayon can steal another block of the build and wait there for itself.
 ///
 /// ```
 /// # use approx_chol::{factorize_progress, factorize_with, input::CsrRef, Config, Control, ScalingPolicy};
@@ -47,7 +59,7 @@ impl Reports for Build {
 /// ```
 #[must_use]
 pub fn factorize_progress(n: usize) -> Tally<Build> {
-    Tally::summing(|stage| matches!(stage, Build::Reduce | Build::Factor)).with_total(2 * n as u64)
+    Tally::summing(|stage| matches!(stage, Build::Factor)).with_total(n as u64)
 }
 
 /// Pivots between two safe points of a pivot loop. `wallclock_banded` (160k vertices, one block): a check at every pivot retires 0.70% more instructions than none, at every 2⁸th 0.02%, within the 0.2% spread, and its pivots take about 0.3 µs each, so a stop lands within about 0.1 ms.
@@ -61,45 +73,28 @@ const VERTICES_PER_CHECK: u64 = 32;
 pub(crate) struct Stage<'s> {
     scope: &'s Scope<'s, Build>,
     threads: Threads,
-    vertices: u64,
-    /// Vertices the scope hears at a time, so many small blocks take its lock about [`REPORTS`] times, not once a block.
-    step: u64,
-    /// Each pool thread's counts.
+    /// `None` for a stage whose vertices are not its work: it checks as any stage does and reports no count.
+    count: Option<inflight::Work<'s, Build>>,
+    /// The pivots of the block being made, which fill its part of the count as they go.
+    pivots: Option<inflight::Work<'s, Build>>,
+    /// The block's part of the count.
+    block: Option<&'s Part<'s, Build>>,
+    /// Vertices of blocks each pool thread began since its last safe point before a block, [`VERTICES_PER_CHECK`]'s count; a thread of another pool sharing the slot may lose one, which only moves a check.
     slots: &'s [Slot],
-    /// The block being made, whose pivot loops count its vertices as they go.
-    block: Option<&'s BlockCount>,
 }
 
-/// A block's vertices, the pivots its elimination will make, which may be more (a frustrated block pivots both sheets of its cover), and the pivots its checks passed: each check counts the block's vertices in proportion, so the count reaches them only as the elimination ends.
-struct BlockCount {
-    vertices: u64,
-    /// Zero until the elimination states them: then a pivot counts as a vertex.
-    pivots: AtomicU64,
-    passed: AtomicU64,
-    /// Vertices counted so far, never past `vertices`.
-    counted: AtomicU64,
-}
-
-/// One thread's counts, on a cache line of its own: on one shared counter, 2¹⁸ blocks of 4 vertices built 31% slower on four threads.
+/// One thread's count, on a cache line of its own.
 #[derive(Default)]
 #[repr(align(128))]
-struct Slot {
-    /// Vertices done that the scope has not heard.
-    unheard: AtomicU64,
-    /// Vertices of blocks begun since the thread's last safe point before a block, [`VERTICES_PER_CHECK`]'s count; a thread of another pool sharing the slot may lose one, which only moves a check.
-    unchecked: AtomicU64,
-}
+struct Slot(AtomicU64);
 
-/// A slot for each thread of the pool a stage under `threads` runs in, or one for the calling thread alone, which asks no pool: outside one, rayon would build its global pool.
+/// A slot for each thread of the pool a stage under `threads` runs in, or one for the calling thread alone, which asks no pool: outside one, rayon would build its global pool. A forked child whose parent used that pool has one too.
 fn slots(threads: Threads) -> usize {
     match threads {
         Threads::ONE => 1,
-        _ => rayon::current_num_threads(),
+        _ => Threads::All.tasks(),
     }
 }
-
-/// Reports a stage makes of its progress, about: a thread's last vertices short of a step wait for the stage's end.
-const REPORTS: u64 = 1 << 10;
 
 impl<'s> Stage<'s> {
     /// Runs `body` as a stage of `vertices` in `scope` under `threads`, after a safe point of its own, which a stage of isolated vertices, checking before no block, would otherwise lack; then counts every vertex done, isolated ones included, which no block counts.
@@ -112,18 +107,41 @@ impl<'s> Stage<'s> {
         vertices: usize,
         body: impl FnOnce(Stage<'_>) -> Result<R, E>,
     ) -> Result<R, E> {
+        Self::run(scope, threads, Some(vertices), body)
+    }
+
+    /// As [`counting`](Self::counting), reporting no count: for a stage whose time its vertices do not measure, as a reduction's, which goes into the scalings its components need.
+    ///
+    /// # Errors
+    /// The call's interruption, once one has interrupted it, or `body`'s error.
+    pub(crate) fn checking<R, E: From<Interruption>>(
+        scope: &Scope<'_, Build>,
+        threads: Threads,
+        body: impl FnOnce(Stage<'_>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        Self::run(scope, threads, None, body)
+    }
+
+    fn run<R, E: From<Interruption>>(
+        scope: &Scope<'_, Build>,
+        threads: Threads,
+        counted: Option<usize>,
+        body: impl FnOnce(Stage<'_>) -> Result<R, E>,
+    ) -> Result<R, E> {
         scope.check()?;
-        let vertices = vertices as u64;
+        let count = counted.map(|vertices| scope.count(vertices, "vertices"));
         let slots: Box<[Slot]> = (0..slots(threads)).map(|_| Slot::default()).collect();
         let made = body(Stage {
             scope,
             threads,
-            vertices,
-            step: (vertices / REPORTS).max(1),
-            slots: &slots,
+            count,
+            pivots: None,
             block: None,
+            slots: &slots,
         })?;
-        scope.progress(vertices, Some(vertices));
+        if let Some(count) = count {
+            count.complete();
+        }
         Ok(made)
     }
 
@@ -155,54 +173,31 @@ impl<'s> Stage<'s> {
         vertices: usize,
         make: impl FnOnce(Stage<'_>) -> Result<R, E>,
     ) -> Result<R, E> {
-        self.block_as(vertices, make, |_| true)
-    }
-
-    /// As [`block`](Self::block), its vertices counted only if `done` holds of what `make` made: a block left to settle later is counted by a [`block`](Self::block) of its own once it settles.
-    ///
-    /// # Errors
-    /// The call's interruption, once one has interrupted it, or `make`'s error.
-    #[inline]
-    pub(crate) fn block_as<R, E: From<Interruption>>(
-        self,
-        vertices: usize,
-        make: impl FnOnce(Stage<'_>) -> Result<R, E>,
-        done: impl FnOnce(&R) -> bool,
-    ) -> Result<R, E> {
-        let (slot, vertices) = (self.slot(), vertices as u64);
-        let unchecked = slot.unchecked.load(Relaxed) + vertices;
+        let part = self.count.map(|count| count.part(vertices));
+        let (Slot(slot), vertices) = (self.slot(), vertices as u64);
+        let unchecked = slot.load(Relaxed) + vertices;
         if unchecked >= VERTICES_PER_CHECK {
             // Due until a check passes, so after an interruption every block fails its own.
-            slot.unchecked.store(VERTICES_PER_CHECK, Relaxed);
+            slot.store(VERTICES_PER_CHECK, Relaxed);
             self.check()?;
-            slot.unchecked.store(vertices, Relaxed);
+            slot.store(vertices, Relaxed);
         } else {
-            slot.unchecked.store(unchecked, Relaxed);
+            slot.store(unchecked, Relaxed);
         }
-        let block = BlockCount {
-            vertices,
-            pivots: AtomicU64::new(0),
-            passed: AtomicU64::new(0),
-            counted: AtomicU64::new(0),
-        };
         let made = make(Stage {
-            block: Some(&block),
+            block: part.as_ref(),
             ..self
         })?;
-        let counted = block.counted.into_inner();
-        if done(&made) {
-            self.advance(slot, vertices - counted);
-        } else {
-            debug_assert_eq!(counted, 0, "a block left to settle counts in full later");
+        if let Some(part) = part {
+            part.complete();
         }
         Ok(made)
     }
 
-    /// States the pivots the block's elimination will make, in every loop it runs, so [`every_pivots`](Self::every_pivots) counts each check's share of the block's vertices.
-    pub(crate) fn pivoting(self, pivots: usize) {
-        if let Some(block) = self.block {
-            block.pivots.store(pivots as u64, Relaxed);
-        }
+    /// The same stage, whose block makes `pivots` in every loop it runs, which may be more than its vertices (a frustrated block pivots both sheets of its cover): [`every_pivots`](Self::every_pivots) counts them.
+    pub(crate) fn pivoting(self, pivots: usize) -> Self {
+        let pivots = self.block.map(|block| block.count(pivots));
+        Self { pivots, ..self }
     }
 
     /// A safe point before every [`PIVOTS_PER_CHECK`]-th of a loop's pivots, `pivot` the zero-based index, so the pivots already completed in this loop; a block of fewer pivots has none inside. Each counts the pivots completed since the last one as their share of the block's vertices, so one large block moves its stage's progress as it goes.
@@ -214,20 +209,9 @@ impl<'s> Stage<'s> {
         if pivot % PIVOTS_PER_CHECK != PIVOTS_PER_CHECK - 1 {
             return Ok(());
         }
-        if let Some(block) = self.block {
+        if let Some(pivots) = self.pivots {
             // The first check in each loop follows 255 pivots, later checks follow 256.
-            let completed = pivot.min(PIVOTS_PER_CHECK) as u64;
-            let passed = block.passed.fetch_add(completed, Relaxed) + completed;
-            let pivots = match block.pivots.load(Relaxed) {
-                0 => block.vertices,
-                pivots => pivots,
-            };
-            let share = u128::from(block.vertices) * u128::from(passed) / u128::from(pivots.max(1));
-            let target = block.vertices.min(share as u64);
-            let before = block.counted.fetch_max(target, Relaxed);
-            if target > before {
-                self.advance(self.slot(), target - before);
-            }
+            pivots.advance(pivot.min(PIVOTS_PER_CHECK));
         }
         self.check()
     }
@@ -236,18 +220,6 @@ impl<'s> Stage<'s> {
     fn slot(self) -> &'s Slot {
         &self.slots[rayon::current_thread_index().unwrap_or(0) % self.slots.len()]
     }
-
-    /// Counts `vertices` more done on `slot`, which the scope hears once a step of them is.
-    fn advance(self, slot: &Slot, vertices: u64) {
-        let unheard = &slot.unheard;
-        if unheard.fetch_add(vertices, Relaxed) + vertices >= self.step {
-            // A thread sharing the slot may have taken them since.
-            match unheard.swap(0, Relaxed) {
-                0 => {}
-                by => self.scope.advance(by, Some(self.vertices)),
-            }
-        }
-    }
 }
 
 /// Runs `body` under a default control, which never interrupts and which nothing hears: for tests of a build's parts.
@@ -255,10 +227,7 @@ impl<'s> Stage<'s> {
 pub(crate) fn unheard<R, E: inflight::Interrupting>(
     body: impl FnOnce(&Scope<'_, Build>) -> Result<R, E>,
 ) -> Result<R, E> {
-    let outcome = inflight::try_run(inflight::Control::default(), Build::Factorize, body)?;
-    Ok(outcome
-        .completed()
-        .expect("a default control never interrupts"))
+    inflight::try_run(inflight::Control::default(), Build::Factorize, body)
 }
 
 /// Runs `body` as a stage of `vertices` under `threads` and a default control: for tests of a stage's parts.

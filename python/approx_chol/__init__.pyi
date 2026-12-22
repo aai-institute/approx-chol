@@ -1,6 +1,5 @@
 """Type stubs for approx_chol."""
 
-from collections.abc import Callable
 from typing import Any, Literal, TypeAlias, final
 
 import numpy as np
@@ -257,7 +256,6 @@ def factorize(
     scaling: ScalingPolicy | None = None,
     threads: int | None = None,
     timeout: float | None = None,
-    progress: Callable[[int, int], object] | None = None,
 ) -> ApproxInverse:
     """Factorize an SDDM matrix from a scipy sparse matrix or a CSR's arrays.
 
@@ -280,25 +278,24 @@ def factorize(
     at ``threads``, which the operator then holds; every budget builds to the
     same bits.
 
+    The build logs to the ``approx_chol`` logger, at ``INFO`` each stage as it
+    opens and closes. Above 32768 stored entries the log goes out as the build
+    runs, and at ``INFO`` on a console a stage open for half a second gets a
+    ``tqdm`` row; below, it goes out once the build ends. An exception from a
+    handler propagates to the caller, and stops a build still running.
+
     Args:
         matrix: A 2-D scipy sparse array or matrix, or a CSR's ``indptr``,
             ``indices`` and ``data``, any integer index dtype, and its
             2-D ``shape``.
         config: Optional factorization configuration.
         scaling: Optional scaling policy for blocks short of diagonal dominance.
-        threads: The thread budget, ``None`` every core.
+        threads: The thread budget, ``None`` every core. A fork does not copy
+            the threads of a pool its parent used, so in a child forked between
+            calls the work then runs on one thread, to the same result.
         timeout: Seconds the call may take, ``None`` without a limit,
             counted from the call, so reading and copying the matrix count
             too; the build stops at its next safe point past them.
-        progress: Called as ``progress(done, total)`` on the calling thread.
-            ``total`` is ``2 * n``, the vertices of both stages, the same in
-            every call; ``done`` only grows toward it. Counts in between may
-            be skipped, and a successful build ends with a call at
-            ``(total, total)``. Exceptions from the callback stop the build
-            and propagate to the caller. Currently, above 32768 stored
-            entries ``factorize`` checks about every 50 ms and calls
-            ``progress`` when the count changed, and at or below it calls
-            ``progress`` once, on success; neither is a promise.
 
     Raises:
         InputError: If the matrix is not square or symmetric, has a value
