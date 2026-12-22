@@ -8,18 +8,11 @@ AC(k) was introduced and analyzed by Gao, Kyng, and Spielman (2025), "AC(k): Rob
 
 ## Install
 
-```toml
-[dependencies]
-approx-chol = "0.7"
-```
-
-Or with Cargo:
-
 ```
 cargo add approx-chol
 ```
 
-Upgrading from 0.9, 0.8 or 0.7: [MIGRATING.md](https://github.com/aai-institute/approx-chol/blob/main/MIGRATING.md).
+Upgrading from an earlier release: [MIGRATING.md](https://github.com/aai-institute/approx-chol/blob/main/MIGRATING.md).
 
 ## Example
 
