@@ -145,6 +145,40 @@ fn csr_star_whose_row_sum_rounds_up_to_its_diagonal_grounds() {
     assert!(backward <= 16.0 * f64::EPSILON, "{backward:e}");
 }
 
+/// A leaf short by 20ε clamps the star, whose centre's surplus only compensated sums find: it still grounds.
+#[test]
+fn clamped_star_whose_row_sum_rounds_up_to_its_diagonal_grounds() {
+    let mut a = rounding_up_star(100, false);
+    a[50][50] -= 20.0 * f64::EPSILON;
+    let rhs: Vec<f64> = (0..a.len()).map(|i| (i % 5) as f64 - 1.0).collect();
+    let backward = backward_error(&a, &rhs);
+    assert!(backward <= 64.0 * f64::EPSILON, "{backward:e}");
+}
+
+/// The path 0-1-2, vertex 0 grounded by a column of its own; edge 1-2's ends differ by `5e-10`, so row 1 is clamped and row 2 has as much surplus, 1000 times the ground.
+#[test]
+fn a_gram_clamped_unscaled_keeps_its_stated_ground() {
+    let (ground, off) = (1e-10f64, 1.0 + 1e-9);
+    let (x, y) = ([100.0, 10.0, ground.sqrt()], [-100.0, -10.0 * off, 0.0]);
+    let gram = FactorWidth2::new(3, (&[0u32, 1, 0], &x), (&[1u32, 2, 1], &y)).unwrap();
+    let factor = factorize(gram).unwrap();
+    let solution = factor.solve(&[1.0, 0.0, 0.0]).unwrap();
+    assert!((solution[0] * ground - 1.0).abs() < 1e-3, "{solution:?}");
+}
+
+/// Proportional columns are singular, whatever their squares' rounding leaves the assembled rows.
+#[test]
+fn a_gram_of_proportional_columns_floats_clamped() {
+    let (scale, off) = (3.0 * 2f64.powi(-28), 1.0 - 2f64.powi(-32));
+    let mut x = vec![scale; 65];
+    x[0] = 1.0;
+    let y: Vec<f64> = x.iter().map(|x| -x * off).collect();
+    let gram = FactorWidth2::new(2, (&[0u32; 65], &x), (&[1u32; 65], &y)).unwrap();
+    let factor = factorize(gram).unwrap();
+    assert_eq!(factor.clamps().len(), 1, "a deficit past rounding");
+    assert!(only(&factor).floats());
+}
+
 /// Ungrounded, a frustrated block's two-sheet cover is still definite on `[z; −z]`.
 #[test]
 fn frustrated_star_whose_surplus_rounds_to_zero_solves_its_matrix() {

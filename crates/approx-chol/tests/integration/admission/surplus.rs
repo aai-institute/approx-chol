@@ -1,5 +1,5 @@
 use crate::common::clamps::{Clamped, Clamps};
-use approx_chol::{ApproxInverse, Real, ScalingOutcome};
+use approx_chol::{ApproxInverse, BuildError, Real, ScalingOutcome};
 use rstest::rstest;
 
 use super::reduce;
@@ -267,4 +267,95 @@ fn genuine_surplus_at_either_scale_is_augmented_and_solves(
     let factor = reduce(row_ptrs, columns, values).expect("genuine surplus");
     assert!(factor.components().all(|component| !component.floats()));
     solves_to(&factor, &rhs, &expected);
+}
+
+/// The path 0-1-2 by edges of `1e11` and 1: rows 0 and 1 cancel, and only vertex 2's `1e-3` grounds it. A share of `tr M` would be more than that ground.
+#[test]
+fn a_heavy_edge_leaves_a_light_ground_its_size() {
+    let heavy = 1e11_f64;
+    let values = [
+        heavy + 10.0,
+        -heavy,
+        -heavy,
+        heavy - 9.0,
+        -1.0,
+        -1.0,
+        1.0 + 1e-3,
+    ];
+    let factor = reduce(&[0, 2, 5, 7], &[0, 1, 0, 1, 2, 1, 2], &values).expect("admitted");
+    assert_eq!(factor.clamps().len(), 1, "a deficit past rounding");
+    let x = factor.solve(&[1.0, 0.0, 0.0]).expect("solves");
+    // From rationals.
+    let exact = 1001.0;
+    assert!((x[0] / exact - 1.0_f64).abs() < 5e-3, "{:e}", x[0]);
+}
+
+/// A surplus in range that the clamps' energy would take below it stays whole.
+#[test]
+fn a_surplus_at_the_range_floor_is_not_relieved_away() {
+    let d = 1e-282_f64;
+    let values = [d * (1.0 + 1.5e-10), -d, -d, d * (1.0 - 1e-10)];
+    let factor = reduce(&[0, 2, 4], &[0, 1, 0, 1], &values).expect("in range");
+    assert_eq!(floats(&factor), [false]);
+}
+
+/// `M1`'s `residues` on the path whose edges are `weights`, as CSR rows.
+fn path(weights: &[f64], residues: &[f64]) -> Result<ApproxInverse<f64>, BuildError> {
+    let n = residues.len();
+    let (mut ptrs, mut columns, mut values) = (vec![0u32], vec![], vec![]);
+    for (i, residue) in residues.iter().enumerate() {
+        let before = i.checked_sub(1).map_or(0.0, |e| weights[e]);
+        let after = weights.get(i).copied().unwrap_or(0.0);
+        let diagonal = before + after + residue;
+        let row = [(i.wrapping_sub(1), -before), (i, diagonal), (i + 1, -after)];
+        for (j, value) in row.into_iter().filter(|&(j, _)| j < n) {
+            columns.push(j as u32);
+            values.push(value);
+        }
+        ptrs.push(columns.len() as u32);
+    }
+    reduce(&ptrs, &columns, &values)
+}
+
+/// Its surplus is the deficit's twin but for 8ε, so the pair is singular to rounding.
+#[test]
+fn a_clamped_pair_singular_to_rounding_floats() {
+    let short = 2f64.powi(-32);
+    let factor = path(&[1.0], &[-short, short + 8.0 * f64::EPSILON]).expect("admitted");
+    assert_eq!(factor.clamps().len(), 1, "a deficit past rounding");
+    assert_eq!(floats(&factor), [true]);
+}
+
+/// Eight surpluses of `2^1021` add up past `f64::MAX`.
+#[test]
+fn surpluses_whose_sum_overflows_still_ground() {
+    let weight = 2f64.powi(1019);
+    let mut residues = [2f64.powi(1021); 9];
+    residues[8] = -weight * 2f64.powi(-31);
+    let factor = path(&[weight; 8], &residues).expect("in range");
+    assert_eq!(floats(&factor), [false]);
+}
+
+/// Row 0's ground is half the range floor: reported, though rows 1 and 2 leave a surplus in range.
+#[test]
+fn a_ground_below_the_range_is_reported_beside_a_clamp() {
+    let floor = 2f64.powi(-970);
+    let residues = [0.5, 2.0, -(2f64.powi(-31))].map(|r| r * floor);
+    let error = path(&[floor, 2.0 * floor], &residues).err();
+    assert!(
+        matches!(error, Some(BuildError::OutOfRange { vertex: 0 })),
+        "{error:?}"
+    );
+}
+
+/// A bridge of `2^-52` joins a pair whose surplus is its deficit's twin to a real ground, beside an edge of 1024: the pair keeps no more than the bridge carries.
+#[test]
+fn a_twin_behind_a_weak_bridge_grounds_no_more_than_the_bridge() {
+    let twin = 2f64.powi(-31);
+    let weights = [1.0, 2f64.powi(-52), 2f64.powi(-7), 1024.0];
+    let factor = path(&weights, &[-twin, twin, twin, 0.0, 0.0]).expect("admitted");
+    let x = factor.solve(&[0.0, 1.0, 0.0, 0.0, 0.0]).expect("solves");
+    // From rationals.
+    let exact = 4.5080041e15;
+    assert!((0.4..1.1).contains(&(x[1] / exact)), "{:e}", x[1]);
 }

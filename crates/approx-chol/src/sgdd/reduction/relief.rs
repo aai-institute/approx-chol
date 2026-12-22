@@ -1,4 +1,4 @@
-//! Which surpluses pay for the clamps of a block on a Perron vector.
+//! Which surpluses pay for the clamps of a balanced block, scaled to its Perron vector or within the row slack of dominance.
 
 use std::cmp::Reverse;
 
@@ -7,7 +7,7 @@ use crate::sgdd::forest::Forest;
 use crate::storage::OffDiagonal;
 use crate::{narrow, widen, Index, Real};
 
-/// `surplus` brought down to a sum of `least`, `1ᵀM1` or a floor, so by the energy `M`'s clamped deficits add along `1`: first each strongly joined set of rows pays its own deficits, as far as the edges that leave it could not carry them ([`kept`]); then every row pays by one factor what is left.
+/// `surplus` brought down to a sum of `least/ε`, `1ᵀM1` or a floor, so by the energy `M`'s clamped deficits add along `1`: first each strongly joined set of rows pays its own deficits, as far as the edges that leave it could not carry them ([`kept`]); then every row pays by one factor what is left.
 pub(super) fn relieved<T: Real, I: Index>(
     surplus: &[T],
     rows: &RowSums<T>,
@@ -16,7 +16,10 @@ pub(super) fn relieved<T: Real, I: Index>(
 ) -> Vec<T> {
     let kept = kept(surplus, rows, m);
     let rows = || surplus.iter().map(|&s| widen(s)).zip(&kept);
+    // Summed as `ε s`, so they cannot overflow.
+    let epsilon = widen(T::epsilon());
     let (all, left) = rows().fold((0.0, 0.0), |(all, left), (s, &kept)| {
+        let s = epsilon * s;
         (all + s, left + s * kept)
     });
     // Too much left: each row's share of it. Too little: each takes back a share of what it paid.
@@ -183,7 +186,12 @@ mod tests {
     fn what_no_set_paid_all_pay_alike() {
         let residues = [2.0, -5.0, 2.0, 1.5];
         let (surplus, rows, m) = graph(&star([0.25, 2.0, 0.5]), residues);
-        let grounds = relieved(&surplus, &rows, &m, residues.iter().sum());
+        let grounds = relieved(
+            &surplus,
+            &rows,
+            &m,
+            f64::EPSILON * residues.iter().sum::<f64>(),
+        );
         let left = [2.0, 0.0, 0.75 / 9.0, 1.5 / 9.0];
         for (ground, left) in grounds.iter().zip(left) {
             assert!((ground - left * 0.5 / 2.25).abs() < 1e-15, "{grounds:?}");

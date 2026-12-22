@@ -114,7 +114,7 @@ impl ScalingPolicy {
     }
 }
 
-/// How far short of dominance a row may fall and its block still go unscaled, whatever the tolerance: assembly rounding, as a hub's row sum leaves it. Past it the deficit is the block's own, and [`relax`] takes its energy out of the grounds.
+/// How far short of dominance a row may fall and its block still go unscaled, whatever the tolerance: assembly rounding, as a hub's row sum leaves it. Past it the deficit is the block's own, and [`relax`] scales it.
 const ROW_SLACK: f64 = 1e-9;
 
 /// Scales `R = μ/√a_ii`, positive once [`positive`] admits them, making `R|A|R` weakly dominant (Daitch, Spielman, arXiv:0803.0988 §4), and what `μ` is.
