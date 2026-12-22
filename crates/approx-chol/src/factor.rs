@@ -29,7 +29,7 @@ pub use inflight::pack::{ColumnMajor, Columns, LayoutError, MatrixMut};
 #[cfg(feature = "serde")]
 use crate::order::Segment;
 use crate::order::{on_claimed, Order, Slots};
-use crate::sgdd::{BlockComplement, Congruence, CoupledBlock, IrreducibleBlock, Packed};
+use crate::sgdd::{BlockComplement, Congruence, CoupledBlock, IrreducibleBlock, Packed, Report};
 use crate::storage::OffDiagonal;
 use crate::{Batch, Build, Index, MemStack, Real, StackReq, Stage, Threads};
 use crate::{Clamp, Indexed};
@@ -208,7 +208,6 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
         reused: &mut Workspace<T, I>,
     ) -> Result<Block<T, I>, Interruption> {
         let (congruence, off_diagonal, balance, grounding, report) = self.into_parts();
-        let (grounding_unproven, clamp) = report.into_factor();
         let streams = Streams::of(slots.vertex(0), config);
         let tail = |from: usize| congruence.factor_tail(from);
         let draws = streams.cholesky();
@@ -236,13 +235,7 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
                 (Some(Box::new(elimination)), cholesky)
             }
         };
-        Ok(Block {
-            congruence,
-            elimination,
-            cholesky,
-            grounding_unproven,
-            clamp,
-        })
+        Ok(Block::new(congruence, elimination, cholesky, report))
     }
 }
 
@@ -265,8 +258,7 @@ pub(crate) struct FormedBlock<T, I> {
     congruence: Box<Congruence<T>>,
     streams: Streams,
     kept: Range<usize>,
-    grounding_unproven: bool,
-    clamp: Option<Box<Clamp>>,
+    report: Report,
 }
 
 impl<T: Real, I: Index> BlockComplement<T, I> {
@@ -278,7 +270,6 @@ impl<T: Real, I: Index> BlockComplement<T, I> {
     ) -> Result<FormedBlock<T, I>, Interruption> {
         let kept = self.kept();
         let (first, congruence, cross, balance, grounding, report) = self.into_parts();
-        let (grounding_unproven, clamp) = report.into_factor();
         let streams = Streams::of(first, config);
         let s = BipartiteBlock::of(cross, balance, grounding).complement(config, streams, stage)?;
         Ok(FormedBlock {
@@ -286,8 +277,7 @@ impl<T: Real, I: Index> BlockComplement<T, I> {
             congruence,
             streams,
             kept,
-            grounding_unproven,
-            clamp,
+            report,
         })
     }
 }
@@ -310,19 +300,12 @@ impl<T: Real, I: Index> Summand<T, I> for FormedBlock<T, I> {
             s,
             congruence,
             streams,
-            grounding_unproven,
-            clamp,
+            report,
             ..
         } = self;
         let tail = congruence.factor_tail(0);
         let cholesky = Cholesky::factor(s, config, streams.cholesky(), tail, reused, stage)?;
-        Ok(Block {
-            congruence,
-            elimination: None,
-            cholesky,
-            grounding_unproven,
-            clamp,
-        })
+        Ok(Block::new(congruence, None, cholesky, report))
     }
 }
 
@@ -401,6 +384,21 @@ pub(crate) struct Block<T, I> {
 }
 
 impl<T: Real, I: Index> Block<T, I> {
+    fn new(
+        congruence: Box<Congruence<T>>,
+        elimination: Option<Box<BlockElimination<T, I>>>,
+        cholesky: Cholesky<T, I>,
+        report: Report,
+    ) -> Self {
+        Self {
+            congruence,
+            elimination,
+            cholesky,
+            grounding_unproven: report.grounding_unproven(),
+            clamp: report.into_clamp(),
+        }
+    }
+
     fn nnz(&self) -> usize {
         let eliminated = (self.elimination.as_deref()).map_or(0, BlockElimination::nnz);
         eliminated + self.cholesky.nnz()

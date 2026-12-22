@@ -241,9 +241,8 @@ impl Report {
         self.clamp.as_deref()
     }
 
-    /// What a factor keeps of it: whether its grounding is unproven, and its clamp.
-    pub(crate) fn into_factor(self) -> (bool, Option<Box<Clamp>>) {
-        (self.grounding_unproven(), self.clamp)
+    pub(crate) fn into_clamp(self) -> Option<Box<Clamp>> {
+        self.clamp
     }
 }
 
