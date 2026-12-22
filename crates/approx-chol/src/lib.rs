@@ -61,6 +61,36 @@ macro_rules! on {
     };
 }
 
+/// Heap bytes a value owns, each allocation by the size it was asked for: a `Vec` by its capacity.
+trait Held {
+    fn held(&self) -> usize;
+}
+
+impl<T: Held> Held for Box<T> {
+    fn held(&self) -> usize {
+        size_of::<T>() + (**self).held()
+    }
+}
+
+/// Copy elements own nothing, so the slice is all.
+impl<T: Copy> Held for Box<[T]> {
+    fn held(&self) -> usize {
+        size_of_val(&**self)
+    }
+}
+
+impl<T: Copy> Held for Vec<T> {
+    fn held(&self) -> usize {
+        self.capacity() * size_of::<T>()
+    }
+}
+
+impl<T: Held> Held for Option<T> {
+    fn held(&self) -> usize {
+        self.as_ref().map_or(0, Held::held)
+    }
+}
+
 // Below `on!`: a macro_rules macro is visible only to modules declared after it.
 mod adapters;
 mod batch;

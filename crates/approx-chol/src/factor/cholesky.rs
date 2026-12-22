@@ -8,7 +8,7 @@ use super::config::Config;
 use super::sdd::{descend, lifted, Layout, Sdd};
 use super::sign::{Signed, Unsigned};
 use crate::sgdd::FactorTail;
-use crate::{Batch, Index, MemStack, Real, Stage};
+use crate::{Batch, Held, Index, MemStack, Real, Stage};
 use approximate::{ApproximateCholesky, CliqueTreeElimination};
 use inflight::Interruption;
 
@@ -132,6 +132,17 @@ enum Triangular<T, I> {
     Cover(Box<ApproximateCholesky<T, I>>, Option<usize>),
     /// Frustrated `M` eliminated as it is, its shares of either sign; its ground takes what it cancels, so it never floats.
     Signed(Box<ApproximateCholesky<T, I>>),
+}
+
+impl<T: Copy, I: Copy> Held for Cholesky<T, I> {
+    fn held(&self) -> usize {
+        match &self.triangular {
+            Triangular::Dense(packed, _) => packed.held(),
+            Triangular::Folded(steps, _)
+            | Triangular::Cover(steps, _)
+            | Triangular::Signed(steps) => steps.held(),
+        }
+    }
 }
 
 impl<T, I> Triangular<T, I> {

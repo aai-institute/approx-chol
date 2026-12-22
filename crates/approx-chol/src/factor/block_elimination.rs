@@ -6,7 +6,7 @@ use inflight::parallel::Chunks;
 
 use super::{within_one, MULTIPLY_ADD_GRAIN_BITS};
 use crate::storage::Rows;
-use crate::{Batch, Index, MemStack, Real, Threads};
+use crate::{Batch, Held, Index, MemStack, Real, Threads};
 
 /// `M`'s cross block scaled by its inverse pivots, `D_e⁻¹ C`, and `D_e⁻¹`, applied as two products because the block's steps commute.
 #[cfg_attr(
@@ -26,6 +26,12 @@ pub(super) struct BlockElimination<T, I> {
     /// The forward's leaves of eliminated rows, fixed by the shape so its sums are too; [`Threads::per_task`] only groups them.
     #[cfg_attr(feature = "serde", serde(skip))]
     leaves: Box<[usize]>,
+}
+
+impl<T: Copy, I: Copy> Held for BlockElimination<T, I> {
+    fn held(&self) -> usize {
+        self.cross.held() + self.inv_pivot.held() + self.leaves.held()
+    }
 }
 
 impl<T: Real, I: Index> BlockElimination<T, I> {

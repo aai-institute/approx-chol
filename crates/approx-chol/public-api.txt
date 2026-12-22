@@ -390,6 +390,7 @@ pub struct approx_chol::ApproxInverse<T>
 impl<T: approx_chol::Real> approx_chol::ApproxInverse<T>
 pub fn approx_chol::ApproxInverse<T>::apply<M: inflight::pack::MatrixMut<T> + ?core::marker::Sized>(&self, &mut M, inflight::parallel::budget::Threads) -> core::result::Result<(), approx_chol::ApplyError>
 pub fn approx_chol::ApproxInverse<T>::apply_with<M: inflight::pack::MatrixMut<T> + ?core::marker::Sized>(&self, &mut M, inflight::parallel::budget::Threads, &mut dyn_stack::MemStack) -> core::result::Result<(), approx_chol::ApplyError>
+pub fn approx_chol::ApproxInverse<T>::bytes(&self) -> usize
 pub fn approx_chol::ApproxInverse<T>::components(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = approx_chol::Component<'_, T>>
 pub fn approx_chol::ApproxInverse<T>::n(&self) -> usize
 pub fn approx_chol::ApproxInverse<T>::n_steps(&self) -> usize

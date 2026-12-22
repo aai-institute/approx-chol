@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use inflight::parallel::{Claim, ListedIndex, Members, Partition, Set};
 
-use crate::{Index, Indexed, MemStack};
+use crate::{Held, Index, Indexed, MemStack};
 
 /// The coupled blocks' vertices, one set each, then the isolated vertices as one more: the lone ones, which the factor counts by their pivots, then the dead ones; no vertex in two sets.
 #[derive(Clone, Debug)]
@@ -64,6 +64,18 @@ impl<'a> From<&'a [u32]> for Slots<'a> {
 impl<'a> From<&'a [u64]> for Slots<'a> {
     fn from(listed: &'a [u64]) -> Self {
         Slots::U64(listed)
+    }
+}
+
+impl<I: Copy> Held for Partition<I> {
+    fn held(&self) -> usize {
+        self.heap_bytes()
+    }
+}
+
+impl Held for Order {
+    fn held(&self) -> usize {
+        on!(&self.sets, sets => sets.held())
     }
 }
 

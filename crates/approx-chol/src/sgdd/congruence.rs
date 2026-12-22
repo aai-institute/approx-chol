@@ -1,7 +1,8 @@
 use std::borrow::Cow;
 
 use crate::{
-    argmax, chunked_sum, compensated_sum, pass_threads, widen, Batch, Real, Threads, SUM_CHUNK,
+    argmax, chunked_sum, compensated_sum, pass_threads, widen, Batch, Held, Real, Threads,
+    SUM_CHUNK,
 };
 
 /// `F` in `M = F A_c F`, finite and nonzero; a folded `A_c`'s null vector is then `F·1`.
@@ -89,6 +90,16 @@ impl<T: serde::Serialize> serde::Serialize for ScaledFactors<T> {
 impl<'de, T: Real + serde::Deserialize<'de>> serde::Deserialize<'de> for ScaledFactors<T> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         <Box<[T]>>::deserialize(deserializer).map(Self::new)
+    }
+}
+
+impl<T: Copy> Held for Congruence<T> {
+    fn held(&self) -> usize {
+        match self {
+            Self::Identity | Self::NegateFrom(_) => 0,
+            Self::Signs(signs) => signs.held(),
+            Self::Scaled(scaled) => scaled.factors.held(),
+        }
     }
 }
 

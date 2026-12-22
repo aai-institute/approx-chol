@@ -14,7 +14,7 @@ use crate::factor::sign::Sign;
 use crate::factor::within_one;
 use crate::sgdd::FactorTail;
 use crate::Stage;
-use crate::{narrow, widen, Batch, Index, Real};
+use crate::{narrow, widen, Batch, Held, Index, Real};
 use graph::{EliminationGraph, Landings};
 use inflight::Interruption;
 use ordering::MinDegreeOrder;
@@ -475,6 +475,12 @@ pub(super) struct ApproximateCholesky<T, I> {
     headers: Vec<StepHeader<T, I>>,
     neighbors: Vec<I>,
     coefficients: Vec<T>,
+}
+
+impl<T: Copy, I: Copy> Held for ApproximateCholesky<T, I> {
+    fn held(&self) -> usize {
+        self.headers.held() + self.neighbors.held() + self.coefficients.held()
+    }
 }
 
 impl<T: Real, I: Index> ApproximateCholesky<T, I> {

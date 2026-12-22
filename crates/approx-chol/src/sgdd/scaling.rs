@@ -6,7 +6,7 @@ use normalized::Normalized;
 use crate::storage::OffDiagonal;
 use inflight::Halt;
 
-use crate::{narrow, widen, Index, Real, Stage};
+use crate::{narrow, widen, Held, Index, Real, Stage};
 
 /// Certification policy for a dominance scaling: a block whose rows fall short of dominance is scaled until every row holds to `tolerance`, and the deficit left is clamped and reported.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -76,6 +76,12 @@ pub struct Clamp {
     pub violation: f64,
     /// What the scaling proved about the violation.
     pub scaling: ScalingOutcome,
+}
+
+impl Held for Clamp {
+    fn held(&self) -> usize {
+        0
+    }
 }
 
 /// What a component's scaling proved: whether a certificate of generalized diagonal dominance exists.
