@@ -11,7 +11,10 @@ use crate::sgdd::{
     BlockComplement, IrreducibleBlock, Packed, Reduced, ReducedBlock, ReducedComplement, Report,
     Summands,
 };
-use crate::{Build, BuildError, Clamp, Config, Real, ScaleVector, ScalingPolicy, Stage, Threads};
+use crate::{
+    Build, BuildError, BuildEvent, Clamp, Config, Real, ScaleVector, ScalingOutcome, ScalingPolicy,
+    Stage, Threads,
+};
 
 /// Factorizes any [`Input`] with [`Config::default`] and [`ScalingPolicy::default`], to the end: [`factorize_with`] under [`Control::default`], which never interrupts.
 pub fn factorize<'a, T, I, M>(input: M) -> Result<ApproxInverse<T>, BuildError>
@@ -116,7 +119,46 @@ impl<T: Real, B: Summand<T, u32>, C: Summand<T, u64>> Indexed<Packed<B, T>, Pack
         threads: Threads,
         scope: &Scope<'_, Build>,
     ) -> Result<ApproxInverse<T>, BuildError> {
-        Ok(on!(self, packed => ApproxInverse::build(packed, config, threads, scope))?)
+        let factor = on!(self, packed => ApproxInverse::build(packed, config, threads, scope))?;
+        scope.info(|| BuildEvent::Factored {
+            n: factor.n(),
+            steps: factor.n_steps(),
+            nnz: factor.nnz(),
+            bytes: factor.bytes(),
+        });
+        Ok(factor)
+    }
+}
+
+/// What a reduction made of its `components`.
+fn reduced<'r>(components: impl Iterator<Item = ReducedComponent<'r>>) -> BuildEvent {
+    let (mut coupled, mut null_vector, mut perron) = (0, 0, 0);
+    let (mut certified, mut refuted, mut unsettled) = (0, 0, 0);
+    let mut violation = 0.0f64;
+    for component in components {
+        coupled += 1;
+        match component.scale_vector() {
+            ScaleVector::Identity => {}
+            ScaleVector::NullVector => null_vector += 1,
+            ScaleVector::PerronVector { .. } => perron += 1,
+        }
+        if let Some(clamp) = component.clamp() {
+            violation = violation.max(clamp.violation);
+            match clamp.scaling {
+                ScalingOutcome::Certified => certified += 1,
+                ScalingOutcome::Refuted => refuted += 1,
+                ScalingOutcome::Unsettled => unsettled += 1,
+            }
+        }
+    }
+    BuildEvent::Reduced {
+        coupled,
+        null_vector,
+        perron,
+        certified,
+        refuted,
+        unsettled,
+        violation,
     }
 }
 
@@ -137,11 +179,13 @@ impl<T: Real> Sgdd<T> {
     {
         let input = input.into();
         try_run(control, Build::Reduce, |scope| {
+            scope.info(|| input.event());
             let reduced = Stage::checking(scope, threads, |stage| {
                 let narrow = || Reduced::reduce(input, scaling, stage).map(Summands::pack);
                 let wide = || Reduced::reduce(input, scaling, stage).map(Summands::pack);
                 Indexed::of(input.n(), narrow, wide)
             })?;
+            scope.info(|| self::reduced(reduced.components()));
             Ok(Self(reduced))
         })
     }
@@ -182,6 +226,7 @@ impl<T: Real> Complement<T> {
         control: Control<'_, Build>,
     ) -> Result<Self, BuildError> {
         try_run(control, Build::Reduce, |scope| {
+            scope.info(|| Input::from(input).event());
             let reduced = Stage::checking(scope, threads, |stage| {
                 let narrow = || {
                     ReducedComplement::reduce_onto(input, kept, scaling, stage).map(Summands::pack)
@@ -191,6 +236,7 @@ impl<T: Real> Complement<T> {
                 };
                 Indexed::of(input.n(), narrow, wide)
             })?;
+            scope.info(|| self::reduced(reduced.components()));
             Ok(Self(reduced))
         })
     }

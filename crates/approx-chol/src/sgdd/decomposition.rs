@@ -148,7 +148,8 @@ impl<A, I: Index> Partitioned<A, I> {
         A: PrincipalBlocks<T, I> + LonePivot<T> + Sync,
     {
         stage.check()?;
-        let (cuts, components) = self.arrange()?;
+        let (cuts, components) =
+            (stage.scope()).within(crate::Build::Arrange, |_| self.arrange())?;
         stage.check()?;
         components.cut(|components| cuts.extract(components, stage, block))
     }

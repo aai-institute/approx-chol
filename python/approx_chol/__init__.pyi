@@ -278,10 +278,11 @@ def factorize(
     at ``threads``, which the operator then holds; every budget builds to the
     same bits.
 
-    The build logs to the ``approx_chol`` logger, at ``INFO`` each stage as it
-    opens and closes. Above 32768 stored entries the log goes out as the build
-    runs, and at ``INFO`` on a console, with tqdm installed, a stage open for
-    half a second gets a row; below, it goes out once the build ends. An
+    The build logs to the ``approx_chol`` logger at its level: at ``INFO``
+    each stage as it opens and closes and what it read and made, a reduction's
+    passes at ``DEBUG``. Above 32768 stored entries the log goes out as the
+    build runs, and at ``INFO`` on a console, with tqdm installed, a stage open
+    for half a second gets a row; below, it goes out once the build ends. An
     exception from a handler propagates to the caller, and stops a build still
     running.
 

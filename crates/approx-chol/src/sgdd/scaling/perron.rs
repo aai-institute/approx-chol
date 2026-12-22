@@ -1,8 +1,8 @@
 use super::normalized::Normalized;
 use super::{Scaling, ScalingOutcome};
-use inflight::Halt;
+use inflight::{Halt, Scope, Target};
 
-use crate::{Index, Real, Stage};
+use crate::{Build, BuildEvent, Index, Real};
 
 /// `[min_i, max_i] (Ny)_i / y_i` of a positive `y`, which brackets `ρ(N)` (Collatz 1942, Wielandt 1950), and its Rayleigh quotient, a sharper lower bound, `N` symmetric.
 #[derive(Clone, Copy)]
@@ -13,6 +13,11 @@ struct Bracket {
 }
 
 impl Bracket {
+    /// How far past `1` the top is.
+    fn violation(&self) -> f64 {
+        (self.high - 1.0).max(0.0)
+    }
+
     /// `Err` at the first row whose `y` is not positive or whose ratio is not finite.
     fn of<T: Real, I: Index>(
         n: &Normalized<'_, T, I>,
@@ -73,7 +78,7 @@ const DUE: usize = 16;
 const SETTLED_GROUND: f64 = 1e-8;
 
 /// The search for a positive `y` with `Ny ≤ top·y`: the nearest one so far, its bracket, and the steps every solve shares.
-struct Search<'n, 'a, T, I> {
+struct Search<'n, 'a, 's, T, I> {
     n: &'n Normalized<'a, T, I>,
     top: f64,
     y: Vec<f64>,
@@ -86,13 +91,23 @@ struct Search<'n, 'a, T, I> {
     work: Vec<f64>,
     iterations: usize,
     max_iterations: usize,
+    /// A safe point before each step.
+    scope: &'s Scope<'s, Build>,
+    /// Hears the best violation so far.
+    target: Target<'s, Build>,
     /// The step count at which the search ends unless its bracket's top is under the value.
     due: Option<(usize, f64)>,
 }
 
-impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
+impl<'n, 'a, 's, T: Real, I: Index> Search<'n, 'a, 's, T, I> {
     /// `y = 1`, or the identity's `√d` where that leaves less, and at most [`IDENTITY_START`] unless it is a certificate; `Err` at the row whose ratio is not finite.
-    fn start(n: &'n Normalized<'a, T, I>, top: f64, max_iterations: usize) -> Result<Self, usize> {
+    fn start(
+        n: &'n Normalized<'a, T, I>,
+        tolerance: f64,
+        max_iterations: usize,
+        scope: &'s Scope<'s, Build>,
+    ) -> Result<Self, usize> {
+        let top = 1.0 + tolerance;
         let (unit, mut work) = (vec![1.0; n.n()], vec![0.0; n.n()]);
         let bracket = Bracket::of(n, &unit, &mut work)?;
         let mut search = Self {
@@ -105,6 +120,8 @@ impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
             work,
             iterations: 0,
             max_iterations,
+            scope,
+            target: scope.converge(tolerance),
             due: None,
         };
         let identity = n.identity();
@@ -114,6 +131,7 @@ impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
                 (search.y, search.bracket) = (identity, bracket);
             }
         }
+        search.target.estimate(search.bracket.violation());
         Ok(search)
     }
 
@@ -153,10 +171,11 @@ impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
             self.y.extend_from_slice(y);
             self.bracket = bracket;
         }
+        self.target.estimate(self.bracket.violation());
     }
 
     /// From a certificate on to `tolerance`, and whether every row then balances: the search's last solve, where [`SHORT`] and [`DUE`] say that is cheap. Short of it the `y` that certified stays: one between the two factors no better (#645).
-    fn settle(&mut self, tolerance: f64, stage: Stage<'_>) -> Result<bool, Halt<usize>> {
+    fn settle(&mut self, tolerance: f64) -> Result<bool, Halt<usize>> {
         let certified = self.iterations;
         if certified <= SHORT && self.bracket.high > 1.0 + tolerance {
             let (y, bracket) = (peaked(&self.y), self.bracket);
@@ -164,9 +183,10 @@ impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
             self.top = 1.0 + tolerance;
             self.max_iterations = self.max_iterations.min(due + 2 * certified);
             self.due = Some((due, 1.0 + (bracket.high - 1.0) / 10.0));
-            self.solve(1.0 + FIRST_SHIFT * tolerance, &y, stage)?;
+            self.solve(1.0 + FIRST_SHIFT * tolerance, &y)?;
             if self.bracket.high > self.top {
                 (self.y, self.bracket) = (y, bracket);
+                self.target.estimate(self.bracket.violation());
             }
         }
         // No row short by more than `tolerance`, nor holding more than four of it: a real ground holds more somewhere, and a settled row of a singular block held 1.5 (#645).
@@ -174,12 +194,7 @@ impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
     }
 
     /// CG on `(shift·I − N) y = y₀`, probed for a certificate. `Some(y)`, the magnitudes to start over from, once this system has no more to give: its residual is under [`UNSOLVED`] of `y₀`, or a direction refutes or has its curvature at rounding, `ρ` at the shift. `None` once [`steps`](Self::steps) ends it or a value leaves range.
-    fn solve(
-        &mut self,
-        shift: f64,
-        y0: &[f64],
-        stage: Stage<'_>,
-    ) -> Result<Option<Vec<f64>>, Halt<usize>> {
+    fn solve(&mut self, shift: f64, y0: &[f64]) -> Result<Option<Vec<f64>>, Halt<usize>> {
         if !self.steps() {
             return Ok(None);
         }
@@ -190,7 +205,7 @@ impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
         let (mut residual, mut direction) = (rhs.clone(), rhs);
         let before = self.iterations;
         while self.steps() {
-            stage.check()?;
+            self.scope.check()?;
             self.iterations += 1;
             let image = &mut self.work[..direction.len()];
             let (direction_norm_squared, curvature) = system.apply(&direction, image);
@@ -237,19 +252,19 @@ impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
     }
 }
 
-/// A positive `y` with `Ny ≤ (1 + tolerance) y`, so `ρ(N) ≤ 1 + tolerance`, and taken on to `settled` where that is cheap; or, where `N` refutes it or `max_iterations` end first, the iterate nearest one. `stage` a safe point before each step; `Err` at the row whose ratio is not finite.
+/// A positive `y` with `Ny ≤ (1 + tolerance) y`, so `ρ(N) ≤ 1 + tolerance`, and taken on to `settled` where that is cheap; or, where `N` refutes it or `max_iterations` end first, the iterate nearest one. `scaling` hears how far it is and is a safe point before each step; `Err` at the row whose ratio is not finite.
 pub(super) fn certify<T: Real, I: Index>(
     n: &Normalized<'_, T, I>,
     tolerance: f64,
     settled: f64,
     max_iterations: usize,
-    stage: Stage<'_>,
+    scaling: &Scope<'_, Build>,
 ) -> Result<(Vec<f64>, Scaling), Halt<usize>> {
-    let mut search = Search::start(n, 1.0 + tolerance, max_iterations).map_err(Halt::Own)?;
+    let mut search = Search::start(n, tolerance, max_iterations, scaling).map_err(Halt::Own)?;
     let mut shift = 1.0 + FIRST_SHIFT * tolerance;
     let (mut y0, mut reached) = (peaked(&search.y), f64::INFINITY);
     // With `ρ` past its shift a system is indefinite and ends without a certificate, its `y` by magnitude near the Perron vector: the next starts from it, while they bring `y` nearer.
-    while let Some(y) = search.solve(shift, &y0, stage)? {
+    while let Some(y) = search.solve(shift, &y0)? {
         if search.outcome() != ScalingOutcome::Unsettled || search.bracket.high >= reached {
             break;
         }
@@ -259,16 +274,21 @@ pub(super) fn certify<T: Real, I: Index>(
     let outcome = search.outcome();
     // A tolerance no looser than `settled` asks for a direct solver, which a ground past rounding is not.
     let settles = outcome == ScalingOutcome::Certified && settled < tolerance;
-    let ground = match settles && search.settle(settled, stage)? {
+    let ground = match settles && search.settle(settled)? {
         true => SETTLED_GROUND.min(tolerance),
         false => 0.0,
     };
-    let scaling = Scaling::PerronVector {
+    scaling.debug(|| BuildEvent::Scaled {
+        outcome,
+        iterations: search.iterations,
+        violation: search.bracket.violation(),
+    });
+    let vector = Scaling::PerronVector {
         outcome,
         iterations: search.iterations,
         ground,
     };
-    Ok((search.y, scaling))
+    Ok((search.y, vector))
 }
 
 /// `y / max(y)`: a solve's right-hand side from a positive `y`.

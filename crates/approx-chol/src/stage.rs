@@ -2,7 +2,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use inflight::{parallel::Threads, Interruption, Part, Reports, Scope, Tally};
+use inflight::{parallel::Threads, Interruption, Level, Part, Reports, Scope, Tally};
+
+use crate::ScalingOutcome;
 
 /// Which part of a build a scope is: the root of each staged call, and the one-shot call above its two stages. A [`Form`](Self::Form) and a [`Factor`](Self::Factor) count vertices: a block's once it is made, a large one's as its pivots go, and all of them once the stage completes. A long count is heard a few thousand times at most, however many blocks there are.
 #[non_exhaustive]
@@ -16,22 +18,137 @@ pub enum Build {
     Form,
     /// [`Sgdd::factor`](crate::Sgdd::factor), [`Complement::factor`](crate::Complement::factor) or [`FormedComplement::factor`](crate::FormedComplement::factor), counted in the factored matrix's vertices.
     Factor,
+    /// A reduction reads its input and finds its connected components.
+    Assemble,
+    /// A reduction orders its vertices by component and sets the isolated ones aside.
+    Arrange,
+    /// A reduction scales one component that is not dominant by its rows to dominance by its Perron vector, converging on the policy's tolerance: its estimate is the worst row's violation at the best scales so far. It ends once they prove or refute dominance, else unsettled: at the policy's budget, where another solve brings them no nearer, or where a value leaves range. Where few steps proved it, it goes on toward a closer scaling.
+    Scaling {
+        /// A vertex of the component, which tells it from the others.
+        first: usize,
+        /// Its vertices.
+        vertices: usize,
+    },
 }
 
-/// What a build reports besides its progress: nothing yet.
+/// What a build reports besides its progress.
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BuildEvent {}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BuildEvent {
+    /// A CSR input, as a [`Build::Reduce`] starts.
+    Csr {
+        /// Its dimension.
+        n: usize,
+        /// Its stored entries.
+        nnz: usize,
+    },
+    /// Any other input, as the [`FactorWidth2`](crate::input::FactorWidth2) it lowers to, as a [`Build::Reduce`] starts.
+    FactorWidth2 {
+        /// Its dimension.
+        n: usize,
+        /// Its columns.
+        columns: usize,
+    },
+    /// What a [`Build::Reduce`] made: its coupled components, how many were scaled to dominance and by which vector, and how many clamped to it, by what their scaling proved.
+    Reduced {
+        /// Coupled components.
+        coupled: usize,
+        /// Of them, scaled by a null vector.
+        null_vector: usize,
+        /// Of them, scaled by a Perron vector.
+        perron: usize,
+        /// Of them, clamped within the policy's tolerance: [`Certified`](ScalingOutcome::Certified).
+        certified: usize,
+        /// Of them, clamped past it: [`Refuted`](ScalingOutcome::Refuted).
+        refuted: usize,
+        /// Of them, clamped before either was proven: [`Unsettled`](ScalingOutcome::Unsettled).
+        unsettled: usize,
+        /// How far the furthest clamped one stayed from dominance, `0` where none is.
+        violation: f64,
+    },
+    /// How a [`Build::Scaling`] ended.
+    Scaled {
+        /// What it proved.
+        outcome: ScalingOutcome,
+        /// The CG steps it took.
+        iterations: usize,
+        /// How far its scaling stayed from dominance.
+        violation: f64,
+    },
+    /// What a [`Build::Factor`] made.
+    Factored {
+        /// Its dimension.
+        n: usize,
+        /// Its elimination steps.
+        steps: usize,
+        /// Entries of `L` stored.
+        nnz: usize,
+        /// Bytes it holds.
+        bytes: usize,
+    },
+}
 
 impl std::fmt::Display for Build {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.name())
+        match *self {
+            Self::Scaling { first, vertices } => {
+                write!(
+                    f,
+                    "scaling the component at vertex {first}: {vertices} vertices"
+                )
+            }
+            _ => f.write_str(self.name()),
+        }
     }
 }
 
 impl std::fmt::Display for BuildEvent {
-    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match *self {}
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Csr { n, nnz } => write!(f, "input: CSR, n = {n}, {nnz} entries"),
+            Self::FactorWidth2 { n, columns } => {
+                write!(f, "input: factor-width-2, n = {n}, {columns} columns")
+            }
+            Self::Reduced {
+                coupled,
+                null_vector,
+                perron,
+                certified,
+                refuted,
+                unsettled,
+                violation,
+            } => {
+                write!(
+                    f,
+                    "coupled components: {coupled}; scaled to dominance: {null_vector} by a null vector, {perron} by a Perron vector; clamped: "
+                )?;
+                match certified + refuted + unsettled {
+                    0 => f.write_str("none"),
+                    _ => write!(
+                        f,
+                        "{certified} certified, {refuted} refuted, {unsettled} unsettled, violation up to {violation:.3e}"
+                    ),
+                }
+            }
+            Self::Scaled {
+                outcome,
+                iterations,
+                violation,
+            } => write!(
+                f,
+                "{outcome} after {iterations} CG steps, violation {violation:.3e}"
+            ),
+            Self::Factored {
+                n,
+                steps,
+                nnz,
+                bytes,
+            } => write!(
+                f,
+                "factor: n = {n}, {steps} steps, nnz(L) = {nnz}, {}",
+                inflight::log::Bytes(bytes)
+            ),
+        }
     }
 }
 
@@ -44,6 +161,17 @@ impl Reports for Build {
             Self::Reduce => "reduce",
             Self::Form => "form",
             Self::Factor => "factor",
+            Self::Assemble => "assemble",
+            Self::Arrange => "arrange",
+            Self::Scaling { .. } => "scaling",
+        }
+    }
+
+    /// A build and its stages are what a caller wants a line for at INFO; a stage's passes and a component's scaling at DEBUG.
+    fn level(&self) -> Level {
+        match self {
+            Self::Factorize | Self::Reduce | Self::Form | Self::Factor => Level::Info,
+            Self::Assemble | Self::Arrange | Self::Scaling { .. } => Level::Debug,
         }
     }
 }
@@ -143,6 +271,11 @@ impl<'s> Stage<'s> {
             count.complete();
         }
         Ok(made)
+    }
+
+    /// The stage's scope, which its passes and scalings open their own in.
+    pub(crate) fn scope(self) -> &'s Scope<'s, Build> {
+        self.scope
     }
 
     /// The threads its work may use.

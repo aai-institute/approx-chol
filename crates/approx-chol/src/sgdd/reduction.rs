@@ -32,7 +32,11 @@ impl<T: Real, I: Index> Reduced<T, I> {
         stage: Stage<'_>,
     ) -> Result<Self, BuildError> {
         match input.0 {
-            Lowered::Csr(rows) => of_csr(Canonical::of(rows)).reduce(&policy, stage),
+            Lowered::Csr(rows) => (stage.scope())
+                .within(crate::Build::Assemble, |_| {
+                    Ok::<_, BuildError>(of_csr(Canonical::of(rows)))
+                })?
+                .reduce(&policy, stage),
             Lowered::FactorWidth2(v) => Self::from_factor_width_2(v, &policy, stage),
         }
     }
@@ -88,14 +92,7 @@ impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
     fn reduce(self, policy: &ScalingPolicy, stage: Stage<'_>) -> Result<Reduced<T, I>, BuildError> {
         self.reduced(stage, |vertices, entries, stage| {
             let a = SymmetricBlock { vertices, entries };
-            let relax = |a: &SymmetricBlock<'_, T, I>| {
-                scaling::relax(
-                    &a.entries.off_diagonal,
-                    &a.entries.rows.diagonal,
-                    policy,
-                    stage,
-                )
-            };
+            let relax = |a: &SymmetricBlock<'_, T, I>| scaling::relax(a, policy, stage);
             let block = match a.reduce(policy, relax)? {
                 Settling::Pending(folded) => {
                     let band = folded.band();

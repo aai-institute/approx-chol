@@ -22,9 +22,12 @@ impl<T: Real, I: Index> Reduced<T, I> {
         stage: Stage<'_>,
     ) -> Result<Self, BuildError> {
         let threads = stage.threads();
-        let assembled = assemble_values::<T, J, I, S>(cells, v, threads)?;
+        let assembled = (stage.scope()).within(crate::Build::Assemble, |_| {
+            assemble_values::<T, J, I, S>(cells, v, threads)
+        })?;
         stage.check()?;
-        let (cuts, components) = assembled.arrange()?;
+        let (cuts, components) =
+            (stage.scope()).within(crate::Build::Arrange, |_| assembled.arrange())?;
         stage.check()?;
         components.cut(|components| {
             // Built by whichever block first fails dominance: a dominant input pays only once a block's band fails.
@@ -37,14 +40,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
                     let (u, _) = nulls.get_or_init(|| null_vectors(v, components));
                     // `NaN` where a component has no certificate.
                     let u = (a.vertices.iter()).map(|v| u[v.index()]);
-                    let relax = || {
-                        scaling::relax(
-                            &a.entries.off_diagonal,
-                            &a.entries.rows.diagonal,
-                            policy,
-                            stage,
-                        )
-                    };
+                    let relax = || scaling::relax(a, policy, stage);
                     (u.clone().all(f64::is_finite))
                         .then_some(u)
                         .and_then(|u| scaling::null_scaling(u, &a.entries.rows.diagonal))

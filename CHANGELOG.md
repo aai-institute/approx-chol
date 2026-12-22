@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ApproxInverse::pack_scratch(width, threads)`: what solving one pack of `width` columns in place takes, for a caller that holds its own packs.
 - `factorize_progress(n)`: one count over a `factorize_with` build of an `n`-vertex matrix, its Factor's `n` vertices; `factorize_progress(n).on_progress(|done, total| …)` with `Control::listening` gives a Rust caller one progress bar. `Tally` is re-exported from inflight. ([#620])
-- Python: a build logs to the `approx_chol` logger at `INFO`, a line as each stage opens and closes, and with `approx-chol[progress]`, which adds tqdm, a row on a console for a stage open half a second, above 32768 stored entries. `Build` implements `Display`. ([aai-institute/inflight#91])
+- Python: a build logs to the `approx_chol` logger at its level, a line as each stage opens and closes and what it read and made between, and with `approx-chol[progress]`, which adds tqdm, a row on a console at `INFO` for a stage open half a second, above 32768 stored entries. ([aai-institute/inflight#91])
+- `BuildEvent` says what a build read and made, at levels: its input, the scalings, the clamps by what their scaling proved, the factor's entries and bytes. `Build` implements `Display`, and gains a reduction's passes and scalings (`Assemble`, `Arrange`, `Scaling`) at `Debug`. ([aai-institute/inflight#91])
 - `ApproxInverse::bytes`: the bytes a factor holds.
 - `CsrRef::in_place`: `CsrRef::named` for arrays the caller gives up, whose unsorted rows it sorts in them once instead of in a copy at each read. Its `rounded_to` names the type that rounded the values, `Scalar::F32` for ones widened from it, whose epsilon then judges their symmetry. ([#628], [#634])
 

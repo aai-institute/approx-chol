@@ -3,7 +3,7 @@ mod perron;
 
 use normalized::Normalized;
 
-use crate::storage::OffDiagonal;
+use super::decomposition::SymmetricBlock;
 use inflight::Halt;
 
 use crate::{narrow, widen, Held, Index, Real, Stage};
@@ -94,6 +94,16 @@ pub enum ScalingOutcome {
     Refuted,
     /// Neither proven: the iteration stopped first.
     Unsettled,
+}
+
+impl std::fmt::Display for ScalingOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Certified => "certified",
+            Self::Refuted => "refuted",
+            Self::Unsettled => "unsettled",
+        })
+    }
 }
 
 /// The vector a component's scales were taken from, and what its iteration took.
@@ -257,11 +267,11 @@ const SETTLED: f64 = 1e-11;
 
 /// Scales from a positive `y` that [`perron::certify`] takes to the policy's tolerance.
 pub(super) fn relax<T: Real, I: Index>(
-    off_diagonal: &OffDiagonal<T, I>,
-    diagonal: &[T],
+    a: &SymmetricBlock<'_, T, I>,
     policy: &ScalingPolicy,
     stage: Stage<'_>,
 ) -> Result<Relaxation<T>, Halt<usize>> {
+    let (off_diagonal, diagonal) = (&a.entries.off_diagonal, &a.entries.rows.diagonal);
     let n = Normalized::new(off_diagonal, diagonal, stage.threads());
     // A ratio over `k` positive terms rounds by `(k + 3)ε`: no bracket closes tighter, and `ρ` itself may sit a band past `1`, which the first shift must cover.
     let least = |k: usize| {
@@ -276,6 +286,13 @@ pub(super) fn relax<T: Real, I: Index>(
     };
     let tolerance = policy.tolerance.max(least);
     let settled = SETTLED.clamp(least, tolerance);
-    let (y, vector) = perron::certify(&n, tolerance, settled, policy.max_iterations, stage)?;
+    // A scope of its own in the stage's: the one part of a reduction whose length the input's size does not fix.
+    let scaling = crate::Build::Scaling {
+        first: a.vertices[0].index(),
+        vertices: a.vertices.len(),
+    };
+    let (y, vector) = (stage.scope()).within(scaling, |scaling| {
+        perron::certify(&n, tolerance, settled, policy.max_iterations, scaling)
+    })?;
     positive(n.scales(&y), vector).map_err(Halt::Own)
 }

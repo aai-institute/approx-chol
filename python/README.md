@@ -62,7 +62,7 @@ factor = factorize(laplacian, config=config)
 
 ### Log
 
-A build logs to the `approx_chol` logger, at `INFO` each stage as it opens and closes. With tqdm installed, as `pip install approx-chol[progress]` does, a stage open for half a second gets a row on a console, above 32768 stored entries.
+A build logs to the `approx_chol` logger at its level: at `INFO` each stage as it opens and closes and what it read and made, a reduction's passes at `DEBUG`. With tqdm installed, as `pip install approx-chol[progress]` does, a stage open for half a second gets a row on a console at `INFO`, above 32768 stored entries.
 
 ```python
 import logging
@@ -73,8 +73,11 @@ factor = factorize(laplacian)
 ```text
 INFO:approx_chol:[   0.00 s] factorize
 INFO:approx_chol:[   0.00 s]   reduce
+INFO:approx_chol:[   0.00 s]     input: CSR, n = 10000, 49600 entries
+INFO:approx_chol:[   0.00 s]     coupled components: 1; scaled to dominance: 0 by a null vector, 0 by a Perron vector; clamped: none
 INFO:approx_chol:[   0.00 s]   reduce done in 1.5 ms
 INFO:approx_chol:[   0.00 s]   factor
+INFO:approx_chol:[   0.01 s]     factor: n = 10000, 9999 steps, nnz(L) = 52928, 659.7 KiB
 INFO:approx_chol:[   0.01 s]   factor done in 3.9 ms
 INFO:approx_chol:[   0.01 s] factorize done in 5.7 ms
 ```
