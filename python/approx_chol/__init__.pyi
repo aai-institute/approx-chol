@@ -108,6 +108,8 @@ class Config:
     def frustrated(self) -> _Frustrated: ...
     @property
     def exact_max_dim(self) -> int: ...
+    def __reduce__(self) -> tuple[object, ...]:
+        """Pickles and copies as its constructor's arguments, every field stated."""
 
 @final
 class ScalingPolicy:
@@ -136,6 +138,8 @@ class ScalingPolicy:
     def tolerance(self) -> float: ...
     @property
     def max_iterations(self) -> int: ...
+    def __reduce__(self) -> tuple[object, ...]:
+        """Pickles and copies as its constructor's arguments, every field stated."""
 
 @final
 class Clamp:

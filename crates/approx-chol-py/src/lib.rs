@@ -15,7 +15,7 @@ use pyo3::exceptions::{PyNotImplementedError, PyOverflowError, PyTypeError};
 use pyo3::marker::Ungil;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyBytes, PyTuple, PyType};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyTuple, PyType};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -269,7 +269,7 @@ fn owned<T: Element + Copy>(array: &Bound<'_, PyArray1<T>>, name: &str) -> PyRes
     Ok(array.as_array().to_vec())
 }
 
-#[pyclass(frozen, eq, hash, name = "Config")]
+#[pyclass(frozen, eq, hash, module = "approx_chol", name = "Config")]
 #[derive(PartialEq, Eq, Hash)]
 struct PyConfig(Config);
 
@@ -367,9 +367,19 @@ impl PyConfig {
     fn exact_max_dim(&self) -> usize {
         self.0.exact_max_dim
     }
+
+    /// Rebuilt through the constructor from every field; `copyreg`'s call takes the keyword-only one at each protocol.
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
+        let (py, config) = (slf.py(), slf.get());
+        let fields = (config.seed(), config.split()?, config.exact_max_dim());
+        let keywords = PyDict::new(py);
+        keywords.set_item("frustrated", config.frustrated()?)?;
+        let call = py.import("copyreg")?.getattr("__newobj_ex__")?;
+        (call, (slf.get_type(), fields, keywords)).into_pyobject(py)
+    }
 }
 
-#[pyclass(frozen, eq, name = "ScalingPolicy")]
+#[pyclass(frozen, eq, module = "approx_chol", name = "ScalingPolicy")]
 #[derive(PartialEq)]
 struct PyScalingPolicy(ScalingPolicy);
 
@@ -395,6 +405,14 @@ impl PyScalingPolicy {
     #[getter]
     fn max_iterations(&self) -> usize {
         self.0.max_iterations()
+    }
+
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> (Bound<'py, PyType>, (f64, usize)) {
+        let policy = slf.get();
+        (
+            slf.get_type(),
+            (policy.tolerance(), policy.max_iterations()),
+        )
     }
 }
 

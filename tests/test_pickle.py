@@ -89,3 +89,30 @@ def test_another_scalar_raises_naming_the_scalar():
 def test_an_undecodable_form_raises_as_invalid(tamper):
     with pytest.raises(ValueError, match="^the saved ApproxInverse is invalid: "):
         approx_chol.ApproxInverse._load(tamper(_form()))
+
+
+PARAMETERS = [
+    # No field at its default, so a dropped one compares unequal.
+    approx_chol.Config(
+        seed=2**64 - 1, split=3, exact_max_dim=5, frustrated="cover_surplus_edges"
+    ),
+    approx_chol.ScalingPolicy(tolerance=0.1, max_iterations=7),
+    approx_chol.Config(seed=0, split=2**32 - 1, exact_max_dim=0),
+    approx_chol.ScalingPolicy(tolerance=0.0, max_iterations=0),
+]
+COPIES = {
+    "copy": copy.copy,
+    "deepcopy": copy.deepcopy,
+    **{
+        f"protocol{p}": lambda v, p=p: pickle.loads(pickle.dumps(v, protocol=p))
+        for p in range(pickle.HIGHEST_PROTOCOL + 1)
+    },
+}
+
+
+@pytest.mark.parametrize("value", PARAMETERS, ids=lambda v: type(v).__name__)
+@pytest.mark.parametrize("duplicate", COPIES.values(), ids=COPIES)
+def test_a_parameter_object_round_trips_with_every_field(value, duplicate):
+    copied = duplicate(value)
+    assert type(copied) is type(value)
+    assert copied == value
