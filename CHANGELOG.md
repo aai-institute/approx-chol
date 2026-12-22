@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Python `factorize` checks a `float32` matrix's symmetry within 8 epsilons of `float32`, not of `float64`, so one whose triangles its rounding parts, as in `D @ L @ D` or a normalized Laplacian, is no longer refused. The upper triangle is still the one factored: where rows sum to zero but for rounding, `A` can be grounded or clamped and `A.T` not. ([#628])
 - A block short of diagonal dominance by less than `1e-9`, so not scaled, keeps its larger grounds: each row was charged the worst relative deficit of its own diagonal, which could drop a heavy row's real ground. The energy its clamped rows add is taken out of the surplus instead, so one solve near a weak spot can differ from the exact one more than before, which PCG recovers. A block singular to rounding, as next to an edge about `1e15` times its grounds, is still charged by row. ([#627])
+- A `FactorWidth2` whose entry ratios around a cycle leave `f64`'s normal range no longer gets a certified null vector from it: an overflowed ratio agreed with any other, and the solve could be off by many orders of magnitude. Only ratios spanning some 300 decades do this. ([#638])
 
 ## [0.10.0] - 2026-12-16
 
@@ -423,3 +424,4 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#628]: https://github.com/aai-institute/approx-chol/issues/628
 [#634]: https://github.com/aai-institute/approx-chol/issues/634
 [#639]: https://github.com/aai-institute/approx-chol/issues/639
+[#638]: https://github.com/aai-institute/approx-chol/issues/638

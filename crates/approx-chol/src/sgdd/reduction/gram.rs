@@ -367,25 +367,69 @@ impl Potential for Tracked {
     }
 }
 
-/// Joins `u_b = k·u_a` in a forest whose potentials are `u_child / u_parent`; `false` on a cycle missing by more than `tolerance`, relative, or a ratio leaving the finite nonzero range.
+/// Joins `u_b = k·u_a` in a forest whose potentials are `u_child / u_parent`; `false` on a cycle missing by more than `tolerance`, relative, or compared outside `f64`'s normal range, or a link leaving the finite nonzero one.
 fn join<I: Index, P>(forest: &mut Forest<I, P>, a: usize, b: usize, k: P, tolerance: f64) -> bool
 where
     P: Potential<Link = Ratio<P>> + Into<f64>,
 {
-    // An overflowed `v_a/v_b` would compare `∞ ≤ tolerance·∞` and pass.
-    if !k.into().is_finite() {
-        return false;
-    }
     let ((ra, xa), (rb, xb)) = (forest.find(a), forest.find(b));
     // `u_rb / u_ra = k·xa/xb`.
-    let ratio = Ratio {
-        num: k.then(xa),
-        den: xb,
-    };
+    let num = k.then(xa);
+    let ratio = Ratio { num, den: xb };
     if ra == rb {
-        return ratio.agrees(tolerance);
+        // Else `∞ ≤ tolerance·∞` or `0 ≤ 0` would pass, or a subnormal short of digits. An exact cycle met there is refused too, so past 300 decades the column order can decide.
+        let normal = |x: P| x.into().is_normal();
+        return [k, xa, num, xb].into_iter().all(normal) && ratio.agrees(tolerance);
     }
     let (_, stored) = forest.link(ra, rb, ratio);
     let stored: f64 = stored.into();
     stored.is_finite() && stored != 0.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether every link `u_b/u_a = num/den` joins, the last closing a cycle.
+    fn closes(links: &[(usize, usize, f64, f64)]) -> bool {
+        let mut forest = Forest::<u32, f64>::new(4);
+        (links.iter()).all(|&(a, b, num, den)| {
+            let tolerance = f64::EPSILON.sqrt();
+            join(&mut forest, a, b, Ratio { num, den }.into(), tolerance)
+        })
+    }
+
+    /// `2^e`, normal.
+    fn two(e: i32) -> f64 {
+        2f64.powi(e)
+    }
+
+    /// No cycle here has a null vector, but each closes in `f64` once a ratio leaves its normal range.
+    #[test]
+    fn a_ratio_past_the_normal_range_closes_no_cycle() {
+        let k_overflows = [(0, 1, 1.0, 1.0), (0, 1, two(600), two(-600))];
+        // `u_3/u_0 = 2^1200` along the path, against the last column's 1.
+        let far_overflows = [
+            (0, 1, 1.0, 1.0),
+            (2, 3, two(600), 1.0),
+            (0, 2, two(600), 1.0),
+            (1, 3, 1.0, 1.0),
+        ];
+        // `2^-1200` against `2^-1300`.
+        let both_vanish = [
+            (0, 1, two(-600), 1.0),
+            (2, 3, two(-600), 1.0),
+            (0, 2, two(-600), 1.0),
+            (1, 3, two(-700), 1.0),
+        ];
+        // `2^-1060` against `2^-1060 (1 + 2^-20)`.
+        let subnormal = [
+            (0, 1, two(-560), two(500)),
+            (0, 1, two(-560) * (1.0 + two(-20)), two(500)),
+        ];
+        assert!(!closes(&k_overflows), "k overflows");
+        assert!(!closes(&far_overflows), "x_b overflows");
+        assert!(!closes(&both_vanish), "k·x_a and x_b vanish");
+        assert!(!closes(&subnormal), "k is subnormal");
+    }
 }
