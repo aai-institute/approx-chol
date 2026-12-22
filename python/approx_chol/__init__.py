@@ -109,9 +109,7 @@ class ApproxInverse(LinearOperator):
     _transpose = _adjoint
 
 
-def factorize(
-    matrix, *, config=None, scaling=None, threads=None, timeout=None, progress=None
-):
+def factorize(matrix, *, config=None, scaling=None, threads=None, timeout=None):
     return ApproxInverse(
-        _approx_chol.factorize(matrix, config, scaling, threads, timeout, progress)
+        _approx_chol.factorize(matrix, config, scaling, threads, timeout)
     )

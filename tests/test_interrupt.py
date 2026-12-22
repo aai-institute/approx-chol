@@ -1,4 +1,5 @@
 import _thread
+import logging
 import signal
 import threading
 import time
@@ -31,17 +32,33 @@ def test_a_spent_timeout_raises_timeout_error_above_and_below_the_gil_threshold(
             approx_chol.factorize(matrix, timeout=0.0)
 
 
-@pytest.mark.parametrize(
-    "kw", [{"timeout": 3600.0}, {"progress": lambda done, total: None}]
-)
 @pytest.mark.parametrize("size", [30, 100])
-def test_a_timeout_not_reached_or_a_progress_callback_builds_the_same_factor(kw, size):
+def test_a_timeout_not_reached_or_a_log_builds_the_same_factor(size, caplog):
     lap = grid_laplacian(size, size)
     b = np.zeros(lap.shape[0])
     b[0], b[-1] = 1.0, -1.0
     plain = approx_chol.factorize(lap).apply(b)
-    heard = approx_chol.factorize(lap, **kw).apply(b)
-    np.testing.assert_array_equal(bits(plain), bits(heard))
+    timed = approx_chol.factorize(lap, timeout=3600.0).apply(b)
+    with caplog.at_level(logging.DEBUG, logger="approx_chol"):
+        logged = approx_chol.factorize(lap).apply(b)
+    assert caplog.records
+    for heard in (timed, logged):
+        np.testing.assert_array_equal(bits(plain), bits(heard))
+
+
+def test_a_timeout_counts_reading_the_matrix():
+    lap = grid_laplacian(4, 4)
+
+    class Slow:
+        indptr, indices, data = lap.indptr, lap.indices, lap.data
+
+        @property
+        def shape(self):
+            time.sleep(0.3)
+            return lap.shape
+
+    with pytest.raises(TimeoutError):
+        approx_chol.factorize(Slow(), timeout=0.2)
 
 
 @pytest.mark.parametrize("timeout", [-1.0, float("nan"), float("inf")])
@@ -79,25 +96,37 @@ def test_ctrl_c_stops_a_large_build_soon_after_the_signal():
     assert ended - start < alone / 2, (ended - start, alone)
 
 
-def _heard(matrix, **kw) -> list[tuple[int, int]]:
-    calls: list[tuple[int, int]] = []
-    approx_chol.factorize(matrix, progress=lambda d, t: calls.append((d, t)), **kw)
-    return calls
+def _logged(caplog, matrix, level) -> list[tuple[int, str]]:
+    caplog.clear()
+    with caplog.at_level(level, logger="approx_chol"):
+        approx_chol.factorize(matrix)
+    return [
+        # Without the seconds since the log began.
+        (r.levelno, r.getMessage().split("] ", 1)[1])
+        for r in caplog.records
+        if r.name == "approx_chol"
+    ]
 
 
-def test_progress_counts_both_stages_to_a_total_fixed_from_the_first_call():
-    large, small = _grid(1000), grid_laplacian(4, 4)
-    assert large.nnz > 1 << 15 > small.nnz
-    # Below the threshold, the one call at the end; above it, the factor's one block moves it as it goes.
-    for matrix, threads, calls_at_least in ((large, 1, 3), (small, None, 1)):
-        calls = _heard(matrix, threads=threads)
-        total = 2 * matrix.shape[0]
-        assert {t for _, t in calls} == {total}
-        done = [d for d, _ in calls]
-        assert done == sorted(set(done)), "done only grows, and no call repeats it"
-        assert done[-1] == total
-        assert len(calls) >= calls_at_least
-    assert len(_heard(small)) == 1
+@pytest.mark.parametrize("large", [True, False])
+def test_a_build_logs_its_stages(large, caplog):
+    matrix = _grid(1000) if large else grid_laplacian(4, 4)
+    assert (matrix.nnz > 1 << 15) == large
+    info = _logged(caplog, matrix, logging.INFO)
+    assert {level for level, _ in info} == {logging.INFO}
+    expected = [
+        "factorize",
+        "  reduce",
+        "  reduce done in ",
+        "  factor",
+        "  factor done in ",
+        "factorize done in ",
+    ]
+    texts = [text for _, text in info]
+    assert len(texts) == len(expected), texts
+    for text, start in zip(texts, expected):
+        assert text.startswith(start), texts
+    assert not _logged(caplog, matrix, logging.WARNING)
 
 
 class _Stop(Exception):
@@ -105,58 +134,44 @@ class _Stop(Exception):
 
 
 @pytest.mark.parametrize("large", [True, False])
-def test_an_exception_from_progress_stops_the_build_and_is_raised_as_is(large):
+def test_an_exception_from_a_handler_stops_the_build_and_is_raised_as_is(large):
     matrix = _grid(1000) if large else grid_laplacian(4, 4)
-    calls = []
+    start = time.monotonic()
+    approx_chol.factorize(matrix, threads=1)
+    alone = time.monotonic() - start
 
-    def stop(done, total):
-        calls.append(done)
-        raise _Stop
+    class Raising(logging.Handler):
+        def emit(self, record):
+            raise _Stop
 
-    with pytest.raises(_Stop):
-        approx_chol.factorize(matrix, threads=1, progress=stop)
-    # Above the threshold, the first call mid-build stops it; below, the one call comes at the end.
-    total = 2 * matrix.shape[0]
-    assert len(calls) == 1
-    assert (calls[0] < total) if large else (calls[0] == total)
-
-
-def _deadline_run(matrix, timeout):
-    """One build on one thread under ``timeout``, its first progress call sleeping past it: whether the build
-    timed out, and when each progress call came."""
-    start, calls = time.monotonic(), []
-
-    def progress(done, total):
-        calls.append(time.monotonic() - start)
-        if timeout is not None and len(calls) == 1:
-            time.sleep(max(0.0, timeout - (time.monotonic() - start)) + 0.05)
-
+    logger, handler = logging.getLogger("approx_chol"), Raising()
+    level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
     try:
-        approx_chol.factorize(matrix, threads=1, timeout=timeout, progress=progress)
-    except TimeoutError:
-        return True, calls, time.monotonic() - start
-    return False, calls, time.monotonic() - start
+        start = time.monotonic()
+        with pytest.raises(_Stop):
+            approx_chol.factorize(matrix, threads=1)
+        took = time.monotonic() - start
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+    # Above the threshold the first line goes out mid-build; below, once the build has ended.
+    assert not large or took < alone / 2, (took, alone)
 
 
-def test_a_failed_build_hands_progress_nothing_more():
-    # Many small blocks on one thread. The deadline has to fall after the first progress call and before the build
-    # ends, a window that moves with the machine: a build that ends first lowers the deadline, a deadline that comes
-    # before the first call raises it, and only a build that timed out after its first call is read.
-    path = sp.diags([-np.ones(7), 3 * np.ones(8), -np.ones(7)], [-1, 0, 1])
-    matrix = sp.kron(sp.identity(200_000), path, format="csr")
-    _, heard, ended = _deadline_run(matrix, None)
-    low, high, tried = heard[0], ended, []
-    for _ in range(8):
-        timeout = (low + high) / 2
-        timed_out, calls, _ = _deadline_run(matrix, timeout)
-        tried.append((round(timeout, 3), timed_out, len(calls)))
-        if not timed_out:
-            high = timeout
-        elif not calls:
-            low = timeout
-        else:
-            assert len(calls) == 1, tried
-            return
-    pytest.fail(
-        f"no deadline fell between the first progress call and the build's end: {tried}"
-    )
+@pytest.mark.parametrize("n", [4, 20_000])
+def test_a_refused_matrix_logs_a_failed_build(n, caplog):
+    """On either side of the size that releases the GIL."""
+    matrix = sp.diags([2.0, -1.0], [0, 1], shape=(n, n), format="csr")
+    with pytest.raises(approx_chol.InputError):
+        _logged(caplog, matrix, logging.INFO)
+    ends = [r.getMessage() for r in caplog.records if "factorize " in r.getMessage()]
+    assert len(ends) == 1 and "factorize failed" in ends[0], ends
+
+
+def test_the_finest_level_is_named_trace(caplog):
+    assert logging.getLevelName(5) == "TRACE"
+    with caplog.at_level("TRACE", logger="approx_chol"):
+        approx_chol.factorize(grid_laplacian(4, 4))
+    assert {record.levelname for record in caplog.records} == {"INFO"}

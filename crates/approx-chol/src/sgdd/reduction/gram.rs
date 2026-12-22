@@ -30,40 +30,34 @@ impl<T: Real, I: Index> Reduced<T, I> {
             // Built by whichever block first fails dominance: a dominant input pays only once a block's band fails.
             let nulls = OnceLock::<(Vec<f64>, Vec<I>)>::new();
             let live = |vertices, entries| SymmetricBlock { vertices, entries };
-            let signed = cuts.extract_then(
-                components,
-                stage,
-                live,
-                |a, stage| {
-                    // `V` proves a scaling exists.
-                    a.reduce(policy, |a| {
-                        // Serial: a rayon task stolen inside `get_or_init` could re-enter it.
-                        let (u, _) = nulls.get_or_init(|| null_vectors(v, components));
-                        // `NaN` where a component has no certificate.
-                        let u = (a.vertices.iter()).map(|v| u[v.index()]);
-                        let relax = || {
-                            scaling::relax(
-                                &a.entries.off_diagonal,
-                                &a.entries.rows.diagonal,
-                                policy,
-                                stage,
-                            )
-                        };
-                        (u.clone().all(f64::is_finite))
-                            .then_some(u)
-                            .and_then(|u| scaling::null_scaling(u, &a.entries.rows.diagonal))
-                            .map_or_else(relax, Ok)
-                    })
-                    .map(|mut block| {
-                        // Pending across the pass over `V`: its degrees are counted again in `settle`, not held.
-                        if let Settling::Pending(folded) = &mut block {
-                            folded.degrees.take();
-                        }
-                        block
-                    })
-                },
-                |block| matches!(block, Settling::Settled(_)),
-            )?;
+            let signed = cuts.extract_then(components, stage, live, |a, stage| {
+                // `V` proves a scaling exists.
+                a.reduce(policy, |a| {
+                    // Serial: a rayon task stolen inside `get_or_init` could re-enter it.
+                    let (u, _) = nulls.get_or_init(|| null_vectors(v, components));
+                    // `NaN` where a component has no certificate.
+                    let u = (a.vertices.iter()).map(|v| u[v.index()]);
+                    let relax = || {
+                        scaling::relax(
+                            &a.entries.off_diagonal,
+                            &a.entries.rows.diagonal,
+                            policy,
+                            stage,
+                        )
+                    };
+                    (u.clone().all(f64::is_finite))
+                        .then_some(u)
+                        .and_then(|u| scaling::null_scaling(u, &a.entries.rows.diagonal))
+                        .map_or_else(relax, Ok)
+                })
+                .map(|mut block| {
+                    // Pending across the pass over `V`: its degrees are counted again in `settle`, not held.
+                    if let Settling::Pending(folded) = &mut block {
+                        folded.degrees.take();
+                    }
+                    block
+                })
+            })?;
             // `u` freed before the column pass: only the certified set outlives the scaling.
             let read = nulls.into_inner().map(|(_, certified)| certified);
             let certified = LazyCell::new(|| {

@@ -185,23 +185,21 @@ impl<A, I: Index> Cuts<A, I> {
         })
     }
 
-    /// As [`extract`](Self::extract), each block `cut` from the assembly after a safe point and, once every block is cut and the assembly freed, as `then` makes it under the same budgets, counted only if it is `done`.
+    /// As [`extract`](Self::extract), each block `cut` from the assembly after a safe point and, once every block is cut and the assembly freed, as `then` makes it under the same budgets.
     pub(super) fn extract_then<'p, T: Real, X: Send, B: Send>(
         self,
         components: &'p Components<I, T>,
         stage: Stage<'_>,
         cut: impl Fn(&'p [I], <A as PrincipalBlocks<T, I>>::Block) -> X + Sync,
         then: impl Fn(X, Stage<'_>) -> Result<B, BuildError> + Sync,
-        done: impl Fn(&B) -> bool + Sync,
     ) -> Result<Cut<'p, I, T, B>, BuildError>
     where
         A: PrincipalBlocks<T, I> + Sync,
     {
         let threads = stage.threads();
         let cut = |vertices: &'p [I], entries| (vertices.len(), cut(vertices, entries));
-        let then = |(vertices, x), threads| {
-            stage.block_as(vertices, |stage| then(x, stage.on(threads)), |b| done(b))
-        };
+        let then =
+            |(vertices, x), threads| stage.block(vertices, |stage| then(x, stage.on(threads)));
         let whole = |vertices, entries, threads| then(cut(vertices, entries), threads);
         self.blocks(components, threads, whole, |assembly, split| {
             let live = split.map(0..components.coupled.len(), |k, _, _| {

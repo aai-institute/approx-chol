@@ -108,7 +108,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         let never = ground.or(gauge);
         let n = room.len();
         // Every row but the one left pivots, across both phases.
-        stage.pivoting(n.saturating_sub(1));
+        let stage = stage.pivoting(n.saturating_sub(1));
         let first = (n > PHASED_FROM)
             .then(|| LocalMinima::of(&m, &room, never))
             .flatten();

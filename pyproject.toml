@@ -33,6 +33,10 @@ dependencies = [
     "scipy>=1.12",
 ]
 
+[project.optional-dependencies]
+# The log's bar at INFO on a console.
+progress = ["tqdm>=4.60"]
+
 [project.urls]
 Repository = "https://github.com/aai-institute/approx-chol"
 Issues = "https://github.com/aai-institute/approx-chol/issues"

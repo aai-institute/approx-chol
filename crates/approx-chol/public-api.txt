@@ -215,6 +215,8 @@ impl core::cmp::PartialEq for approx_chol::Build
 pub fn approx_chol::Build::eq(&self, &Self) -> bool
 impl core::fmt::Debug for approx_chol::Build
 pub fn approx_chol::Build::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for approx_chol::Build
+pub fn approx_chol::Build::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for approx_chol::Build
 pub fn approx_chol::Build::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for approx_chol::Build
@@ -251,6 +253,8 @@ impl core::cmp::Eq for approx_chol::BuildEvent
 impl core::cmp::PartialEq for approx_chol::BuildEvent
 pub fn approx_chol::BuildEvent::eq(&self, &Self) -> bool
 impl core::fmt::Debug for approx_chol::BuildEvent
+pub fn approx_chol::BuildEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for approx_chol::BuildEvent
 pub fn approx_chol::BuildEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for approx_chol::BuildEvent
 pub fn approx_chol::BuildEvent::hash<__H: core::hash::Hasher>(&self, &mut __H)
