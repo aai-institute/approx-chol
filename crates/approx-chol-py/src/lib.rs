@@ -1,7 +1,8 @@
 use approx_chol::input::{CsrNames, CsrRef, InputError};
 use approx_chol::{
     factorize_progress, ApproxInverse, Build, BuildError, Config, Control, CoverSurplus,
-    FrustratedRoute, Header, MatrixMut, Sampling, ScalingOutcome, ScalingPolicy, Sgdd, Threads,
+    FrustratedRoute, Header, MatrixMut, Sampling, Scalar, ScalingOutcome, ScalingPolicy, Sgdd,
+    Threads,
 };
 use inflight::{interruptible_with, try_run, Limits, ProgressCallback};
 use num_traits::PrimInt;
@@ -641,7 +642,12 @@ fn factorize(
     let np = py.import("numpy")?;
     let array = |name, column| as_1d(&np, &matrix.getattr(name)?, name, column);
     let data = array(SCIPY.values, Column::Value)?;
+    let dtype = data.cast::<PyUntypedArray>()?.dtype();
     let arrays = CsrArrays {
+        rounded_to: match (dtype.kind(), dtype.itemsize()) {
+            (b'f', 4) => Scalar::F32,
+            _ => Scalar::F64,
+        },
         indptr: array(SCIPY.row_ptrs, Column::Index)?,
         indices: array(SCIPY.col_indices, Column::Index)?,
         data: as_contiguous(&np, &data)?,
@@ -689,6 +695,8 @@ struct CsrArrays<'py> {
     indptr: Bound<'py, PyAny>,
     indices: Bound<'py, PyAny>,
     data: Bound<'py, PyArray1<f64>>,
+    /// The type the values were given in, whose rounding parts the triangles.
+    rounded_to: Scalar,
 }
 
 impl CsrArrays<'_> {
@@ -720,7 +728,7 @@ impl CsrArrays<'_> {
         scaling: Option<&PyScalingPolicy>,
         (threads, limits, progress): (Threads, &Limits, &BuildProgress),
     ) -> PyResult<PyApproxInverse> {
-        let (py, n) = (self.np.py(), self.n);
+        let (py, n, rounded_to) = (self.np.py(), self.n, self.rounded_to);
         let mut indptr = owned(&as_contiguous::<J>(&self.np, &self.indptr)?, SCIPY.row_ptrs)?;
         let mut indices = owned(
             &as_contiguous::<J>(&self.np, &self.indices)?,
@@ -734,7 +742,14 @@ impl CsrArrays<'_> {
         let inner = entries.interruptible(py, limits, progress, |control| {
             // One call of both stages, as `factorize_with` makes it, so a listener hears them as one build.
             let built = try_run(control, Build::Factorize, |call| {
-                let csr = match CsrRef::in_place(n, &mut indptr, &mut indices, &mut data, SCIPY) {
+                let csr = match CsrRef::in_place(
+                    n,
+                    &mut indptr,
+                    &mut indices,
+                    &mut data,
+                    SCIPY,
+                    rounded_to,
+                ) {
                     Ok(csr) => csr,
                     Err(error) => return Ok(Err(error)),
                 };

@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ApproxInverse::pack_scratch(width, threads)`: what solving one pack of `width` columns in place takes, for a caller that holds its own packs.
 - `factorize_progress(n)`: one count over a `factorize_with` build of an `n`-vertex matrix, its Reduce and Factor summed against `2n`; `factorize_progress(n).on_progress(|done, total| …)` with `Control::listening` gives a Rust caller one progress bar. `Tally` is re-exported from inflight 0.7.3. ([#620])
-- `CsrRef::in_place`: `CsrRef::named` for arrays the caller gives up, whose unsorted rows it sorts in them once instead of in a copy at each read. ([#634])
+- `CsrRef::in_place`: `CsrRef::named` for arrays the caller gives up, whose unsorted rows it sorts in them once instead of in a copy at each read. Its `rounded_to` names the type that rounded the values, `Scalar::F32` for ones widened from it, whose epsilon then judges their symmetry. ([#628], [#634])
 - Python `factorize(..., progress=)` calls `progress(done, total)` on the calling thread as the build goes above 32768 stored entries, else once at its end, `total` twice the vertices from the first call; an exception it raises stops the build. ([#606])
 
 ### Changed
@@ -28,9 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Real` requires `Default`, which inflight's packs fill spare columns with; it is sealed, so no impl breaks.
 - Rows of `[T; K]` wider than 8 are solved in packs of 8, copied straight from their rows (inflight 0.7.1), where they were solved in place at once: `scratch` asks at most one pack's, whatever the columns, and no longer overflows for a huge count. `pack_scratch` beyond 8 columns asks what that copy takes, from inflight's `pack_scratch`, the rule `apply` routes by.
 - Python `factorize` sorts a matrix's unsorted rows once, in its own copy, where it sorted them twice, each into another copy. Results keep their bits. ([#634])
+- `InputError::NotSymmetric`'s message names the tolerance, 8 machine epsilons, and `(A + A.T) / 2`, which makes a matrix symmetric whose triangles rounding parts further, as cancellation does in a weighted Gram. ([#639])
 
 ### Fixed
 
+- Python `factorize` checks a `float32` matrix's symmetry within 8 epsilons of `float32`, not of `float64`, so one whose triangles its rounding parts, as in `D @ L @ D` or a normalized Laplacian, is no longer refused. The upper triangle is still the one factored: where rows sum to zero but for rounding, `A` can be grounded or clamped and `A.T` not. ([#628])
 - A block short of diagonal dominance by less than `1e-9`, so not scaled, keeps its larger grounds: each row was charged the worst relative deficit of its own diagonal, which could drop a heavy row's real ground. The energy its clamped rows add is taken out of the surplus instead, so one solve near a weak spot can differ from the exact one more than before, which PCG recovers. A block singular to rounding, as next to an edge about `1e15` times its grounds, is still charged by row. ([#627])
 
 ## [0.10.0] - 2026-12-16
@@ -418,4 +420,6 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#623]: https://github.com/aai-institute/approx-chol/issues/623
 [#627]: https://github.com/aai-institute/approx-chol/issues/627
 [#645]: https://github.com/aai-institute/approx-chol/issues/645
+[#628]: https://github.com/aai-institute/approx-chol/issues/628
 [#634]: https://github.com/aai-institute/approx-chol/issues/634
+[#639]: https://github.com/aai-institute/approx-chol/issues/639

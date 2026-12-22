@@ -62,7 +62,7 @@ pub enum InputError {
         /// The offending column.
         column: usize,
     },
-    /// An entry has no mirror within 8 ulps.
+    /// An entry has no mirror within `8ε` of the larger. Sums with cancellation can round further apart: average the two triangles first.
     NotSymmetric {
         /// The offending row.
         row: usize,
@@ -117,7 +117,10 @@ impl core::fmt::Display for InputError {
             Self::Negative { parameter, entry } => write!(f, "{parameter}[{entry}] is negative"),
             Self::SelfLoop { edge } => write!(f, "edge {edge} joins a vertex to itself"),
             Self::RepeatedRow { column } => write!(f, "column {column} names one row twice"),
-            Self::NotSymmetric { row } => write!(f, "row {row} has an entry with no equal mirror"),
+            Self::NotSymmetric { row } => write!(
+                f,
+                "row {row} has an entry with no mirror within 8 machine epsilons; if only rounding parts the triangles, pass (A + A.T) / 2"
+            ),
             Self::OutsideTriangle { row } => write!(
                 f,
                 "row {row} of an upper triangle has a nonzero below the diagonal"
