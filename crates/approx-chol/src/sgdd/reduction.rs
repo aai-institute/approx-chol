@@ -366,16 +366,26 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             .map(move |(i, (s, &abs))| s > widen(abs) || stated(i, s))
     }
 
-    /// `M` on a Perron vector, whose rows miss balance by up to the policy's tolerance either way. Its deficits clamp, which adds their energy along `1`: [`relieved`](relief::relieved) takes it out of the surplus down to [`GROUND_FLOOR`], so the factored matrix keeps `1ᵀM1`, a ground's or none, without `y` settling which. A refuted `M` has no such energy to keep, and a frustrated one's is not its rows': both keep their whole surplus. `M` floats only where no row has one: clamped, it is a Laplacian.
+    /// `M` on a Perron vector, whose rows miss balance by up to the policy's tolerance either way. Its deficits clamp, which adds their energy along `1`: [`relieved`](relief::relieved) takes it out of the surplus down to [`GROUND_FLOOR`], so the factored matrix keeps `1ᵀM1`, a ground's or none, without `y` settling which. A refuted `M` has no such energy to keep, and a frustrated one's is not its rows': both keep their whole surplus. Settled with `1ᵀM1` in the singular band, a ground may be rounding's or real, and `M`'s entries do not say: every row takes the scaling's `ground` instead, which does not stall PCG on a singular `M` (#645) and costs it a few steps on another, whose range a floating factor would lose. `M` floats only where no row has a surplus: clamped, it is a Laplacian.
     fn on_perron_vector(self, balance: Balance) -> Result<IrreducibleBlock<T, I>, BuildError> {
         let held = surplus(&self.rows);
         let relieves =
             balance == Balance::Balanced && self.vector.outcome() != ScalingOutcome::Refuted;
+        let (ones, trace) = self.band();
+        // Without a step the rows are `A`'s own, and none with a surplus is no ground; a step may have rounded one away.
+        let settled = match self.vector {
+            Scaling::PerronVector {
+                ground, iterations, ..
+            } if held.is_grounded() || iterations > 0 => ground,
+            _ => 0.0,
+        };
         let grounding = match held.surplus() {
+            _ if relieves && settled > 0.0 && within_band::<T>(ones, trace) => {
+                let diagonal = self.rows.diagonal.iter();
+                Grounding::of(diagonal.map(|&d| narrow(settled * widen(d))).collect())
+            }
             Some(surplus) if relieves => {
-                let epsilon = widen(T::epsilon());
-                let (ones, trace) = self.band();
-                let least = ones.max(GROUND_FLOOR.max(epsilon) * trace);
+                let least = ones.max(GROUND_FLOOR.max(widen(T::epsilon())) * trace);
                 let m = self.m.off_diagonal();
                 Grounding::of(relief::relieved(surplus, &self.rows, m, least))
             }

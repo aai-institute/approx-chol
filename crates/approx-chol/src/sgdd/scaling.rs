@@ -131,6 +131,8 @@ pub(super) enum Scaling {
     PerronVector {
         outcome: ScalingOutcome,
         iterations: usize,
+        /// What each row of a block that is singular to rounding is grounded by, of its diagonal; `0` where the search did not settle.
+        ground: f64,
     },
 }
 

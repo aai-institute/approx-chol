@@ -69,6 +69,9 @@ const SHORT: usize = 32;
 /// The step by which a settling must have brought the worst violation down tenfold, or it ends: those that settled had by 75 and more, within's blocks that did not by 3 (#645).
 const DUE: usize = 16;
 
+/// The ground of a settled block that is singular to rounding: small enough to cost CG nothing, large enough that its factor does not answer rounding with the null vector. From `1e-8` to `1e-6` stars and wheels took at most 9 steps to 1e-10 and `f32` factors at most 12, singular or grounded; at `1e-10` singular ones in `f32` stalled (#645).
+const SETTLED_GROUND: f64 = 1e-8;
+
 /// The search for a positive `y` with `Ny ≤ top·y`: the nearest one so far, its bracket, and the steps every solve shares.
 struct Search<'n, 'a, T, I> {
     n: &'n Normalized<'a, T, I>,
@@ -152,8 +155,8 @@ impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
         }
     }
 
-    /// From a certificate on to `tolerance`: the search's last solve, where [`SHORT`] and [`DUE`] say that is cheap. Short of it the `y` that certified stays: one between the two factors no better (#645).
-    fn settle(&mut self, tolerance: f64, stage: Stage<'_>) -> Result<(), Halt<usize>> {
+    /// From a certificate on to `tolerance`, and whether every row then balances: the search's last solve, where [`SHORT`] and [`DUE`] say that is cheap. Short of it the `y` that certified stays: one between the two factors no better (#645).
+    fn settle(&mut self, tolerance: f64, stage: Stage<'_>) -> Result<bool, Halt<usize>> {
         let certified = self.iterations;
         if certified <= SHORT && self.bracket.high > 1.0 + tolerance {
             let (y, bracket) = (peaked(&self.y), self.bracket);
@@ -166,7 +169,8 @@ impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
                 (self.y, self.bracket) = (y, bracket);
             }
         }
-        Ok(())
+        // No row short by more than `tolerance`, nor holding more than four of it: a real ground holds more somewhere, and a settled row of a singular block held 1.5 (#645).
+        Ok(self.bracket.low >= 1.0 - 4.0 * tolerance && self.bracket.high <= 1.0 + tolerance)
     }
 
     /// CG on `(shift·I − N) y = y₀`, probed for a certificate. `Some(y)`, the magnitudes to start over from, once this system has no more to give: its residual is under [`UNSOLVED`] of `y₀`, or a direction refutes or has its curvature at rounding, `ρ` at the shift. `None` once [`steps`](Self::steps) ends it or a value leaves range.
@@ -253,12 +257,16 @@ pub(super) fn certify<T: Real, I: Index>(
         (y0, reached) = (peaked(&y), search.bracket.high);
     }
     let outcome = search.outcome();
-    if outcome == ScalingOutcome::Certified {
-        search.settle(settled, stage)?;
-    }
+    // A tolerance no looser than `settled` asks for a direct solver, which a ground past rounding is not.
+    let settles = outcome == ScalingOutcome::Certified && settled < tolerance;
+    let ground = match settles && search.settle(settled, stage)? {
+        true => SETTLED_GROUND.min(tolerance),
+        false => 0.0,
+    };
     let scaling = Scaling::PerronVector {
         outcome,
         iterations: search.iterations,
+        ground,
     };
     Ok((search.y, scaling))
 }

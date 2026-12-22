@@ -974,3 +974,106 @@ fn every_scaling_step_is_a_safe_point(
     // The stage's, after assembly, after arranging, the block's own check, and one before each step.
     assert_eq!(counted.checks(), 4 + iterations);
 }
+
+/// Stars of `leaves` leaves, their hubs on a ring.
+fn stars(stars: usize, leaves: usize) -> (usize, Vec<(usize, usize)>) {
+    let width = leaves + 1;
+    let mut edges: Vec<(usize, usize)> = (0..stars)
+        .flat_map(|s| (1..width).map(move |leaf| (s * width, s * width + leaf)))
+        .collect();
+    if stars > 1 {
+        edges.extend(ring(stars).iter().map(|(a, b)| (a * width, b * width)));
+    }
+    (stars * width, edges)
+}
+
+/// A star whose leaves are joined in a ring.
+fn wheel(leaves: usize) -> (usize, Vec<(usize, usize)>) {
+    let (n, mut edges) = stars(1, leaves);
+    edges.extend(ring(leaves).iter().map(|(a, b)| (a + 1, b + 1)));
+    (n, edges)
+}
+
+/// Singular `D L D` with hubs. Scaled only to the default tolerance, their factor answered with a null vector up to 1e5 times the rest, whose rounding in CG's next product stalled it, past 100 iterations at worst (#645). Scaled on, and grounded past rounding, stars take 2 to 1e-10 and wheels at most 9.
+#[rstest]
+#[case::star(stars(1, 2399), 3)]
+#[case::stars(stars(4, 5000), 3)]
+#[case::small_wheel(wheel(64), 12)]
+#[case::wheel(wheel(5000), 12)]
+fn a_singular_block_with_hubs_does_not_stall_pcg(
+    #[case] (n, edges): (usize, Vec<(usize, usize)>),
+    #[case] most: usize,
+) {
+    for seed in 0..8 {
+        let mut lcg = Lcg(seed);
+        let mut draw = |count| -> Vec<f64> { (0..count).map(|_| 0.5 + lcg.unit()).collect() };
+        let (d, weights, x) = (draw(n), draw(edges.len()), draw(n));
+        let (row_ptrs, columns, values) = congruent_laplacian(&d, &edges, &weights, 0.0);
+        let factor = reduce(&row_ptrs, &columns, &values).expect("admitted");
+        let times = |x: &[f64]| times(&row_ptrs, &columns, &values, x);
+        let b = times(&x.iter().map(|x| x - 1.0).collect::<Vec<_>>());
+        let iterations = pcg_iterations(times, |r| factor.solve(r).unwrap(), &b, 1e-10, 100);
+        assert!(
+            iterations.is_some_and(|it| it <= most),
+            "seed {seed}: {iterations:?}"
+        );
+    }
+}
+
+/// `D (L + G) D` with hubs, `G` one leaf's ground within rounding of the trace, factored in `f32`: grounded, its factor solves any right-hand side, which floating it would not. Measured 7 at most.
+#[rstest]
+#[case::star(stars(1, 2399))]
+#[case::wheel(wheel(64))]
+fn a_ground_within_rounding_of_the_trace_is_solved(
+    #[case] (n, edges): (usize, Vec<(usize, usize)>),
+) {
+    for seed in 0..8 {
+        let mut lcg = Lcg(seed);
+        let mut draw = |count| -> Vec<f64> { (0..count).map(|_| 0.5 + lcg.unit()).collect() };
+        let (d, weights, b) = (draw(n), draw(edges.len()), draw(n));
+        let (row_ptrs, columns, mut values) = congruent_laplacian(&d, &edges, &weights, 0.0);
+        let trace = 2.0 * weights.iter().sum::<f64>();
+        // The last row's last entry is its diagonal.
+        *values.last_mut().expect("a row") += f64::from(f32::EPSILON) * trace * d[n - 1] * d[n - 1];
+        let narrowed: Vec<f32> = values.iter().map(|&v| v as f32).collect();
+        let factor = reduce(&row_ptrs, &columns, &narrowed).expect("admitted");
+        assert!(!only(&factor).floats());
+        let times = |x: &[f64]| times(&row_ptrs, &columns, &values, x);
+        let solve = |r: &[f64]| -> Vec<f64> {
+            let r: Vec<f32> = r.iter().map(|&r| r as f32).collect();
+            (factor.solve(&r).unwrap().iter().map(|&x| f64::from(x))).collect()
+        };
+        let iterations = pcg_iterations(times, solve, &b, 1e-6, 100);
+        assert!(
+            iterations.is_some_and(|it| it <= 15),
+            "seed {seed}: {iterations:?}"
+        );
+    }
+}
+
+/// An `f32` star whose ground is one rounding of its hub: scaled on, no row keeps a surplus, yet it does not float.
+#[test]
+fn a_ground_the_settled_rows_round_away_is_kept() {
+    let (hub, leaf, edge) = (3.270_031_7_f32, 1.09, -1.090_005_3);
+    let values = [hub, edge, edge, edge, edge, leaf, edge, leaf, edge, leaf];
+    let columns = [0, 1, 2, 3, 0, 1, 0, 2, 0, 3];
+    let factor = reduce(&[0, 4, 6, 8, 10], &columns, &values).expect("admitted");
+    assert!(!only(&factor).floats());
+}
+
+/// `[4w, −2w, 0; −2w, w + 1, −1; 0, −1, 2]`, `w = r²`, dominant only once scaled, with a ground of one row at `1/2w` of its trace, which it keeps whether or not it is scaled on, and `x = (1, 2, 1)` solves `A x = e_1` (#308).
+#[rstest]
+#[case::wide(f64::from(1 << 24), 0.0_f64)]
+#[case::narrow(f64::from(1 << 10), 0.0_f32)]
+fn a_ground_near_rounding_outlasts_the_scaling<T: Real>(#[case] r: f64, #[case] _real: T) {
+    let w = r * r;
+    let values = [4.0 * w, -2.0 * w, -2.0 * w, w + 1.0, -1.0, -1.0, 2.0];
+    let values = values.map(|v| T::from(v).expect("in range"));
+    let factor = reduce(&[0, 2, 5, 7], &[0, 1, 0, 1, 2, 1, 2], &values).expect("admitted");
+    assert!(!only(&factor).floats());
+    let x = (factor.solve(&[T::zero(), T::one(), T::zero()])).expect("solves");
+    for (x, exact) in x.iter().zip([1.0, 2.0, 1.0]) {
+        let x = x.to_f64().expect("finite");
+        assert!((x - exact).abs() <= 1e-3, "{x} for {exact}");
+    }
+}
