@@ -2,7 +2,7 @@ use approx_chol::input::{
     BipartiteFactorWidth2, CsrNames, CsrRef, FactorWidth1, FactorWidth2, InputError, Laplacian,
     TriangleCsrRef,
 };
-use approx_chol::{factorize, ApproxInverse, BuildError};
+use approx_chol::{factorize, ApproxInverse, BuildError, Scalar};
 use rstest::rstest;
 
 use crate::common::bits::bits;
@@ -44,11 +44,18 @@ fn reversed_rows<T: Copy>(row_ptrs: &[u32], columns: &[u32], values: &[T]) -> (V
     &[1.0, -1.0, -2.0, 2.0],
     &[InputError::NotSymmetric { row: 0 }, InputError::NotSymmetric { row: 1 }],
 )]
-#[case::mirrors_nine_ulps_apart(
+#[case::mirrors_nine_epsilons_apart(
     &[0, 2, 4],
     &[0, 1, 0, 1],
     &[2.0, -1.0, -(1.0 + 9.0 * f64::EPSILON), 2.0],
     &[InputError::NotSymmetric { row: 0 }, InputError::NotSymmetric { row: 1 }],
+)]
+// A gap that is rounding beside the diagonals and not beside the edge: each triangle factors to another operator. Here a weak edge joins two unit ones, its conductance stated only by these entries.
+#[case::weak_edge_with_mirrors_far_apart(
+    &[0, 2, 5, 8, 10],
+    &[0, 1, 0, 1, 2, 1, 2, 3, 2, 3],
+    &[1.0, -1.0, -1.0, 1.0, -1e-16, -5e-16, 1.0, -1.0, -1.0, 1.0],
+    &[InputError::NotSymmetric { row: 1 }],
 )]
 #[case::stored_nan(&[0, 1], &[0], &[f64::NAN], &[InputError::OutOfRange { parameter: "values", entry: 0 }])]
 #[case::stored_infinity_off_the_diagonal(
@@ -132,9 +139,8 @@ fn out_of_class_input_is_rejected_at_its_reported_position(
     assert_names_a_defect(observed, defects);
     let (mut row_ptrs, mut columns, mut values) =
         (row_ptrs.to_vec(), columns.to_vec(), values.to_vec());
-    let names = CsrNames::CSR_REF;
-    let n = row_ptrs.len() - 1;
-    let in_place = CsrRef::in_place(n, &mut row_ptrs, &mut columns, &mut values, names);
+    let (n, names, double) = (row_ptrs.len() - 1, CsrNames::CSR_REF, Scalar::F64);
+    let in_place = CsrRef::in_place(n, &mut row_ptrs, &mut columns, &mut values, names, double);
     assert_eq!(in_place.expect_err("rejected in place"), observed);
 }
 
@@ -334,7 +340,8 @@ fn in_place_factors_as_the_copy_and_leaves_canonical_rows(
     let rhs: Vec<f64> = (1..=n).map(|i| i as f64).collect();
     let copied = reduce(row_ptrs, columns, values).expect("admitted");
     let (mut ptrs, mut cols, mut vals) = (row_ptrs.to_vec(), columns.to_vec(), values.to_vec());
-    let csr = CsrRef::in_place(n, &mut ptrs, &mut cols, &mut vals, CsrNames::CSR_REF);
+    let (names, double) = (CsrNames::CSR_REF, Scalar::F64);
+    let csr = CsrRef::in_place(n, &mut ptrs, &mut cols, &mut vals, names, double);
     let in_place = factorize(csr.expect("admitted in place")).expect("factors");
     assert_eq!(
         debug_and_bits(&in_place, &rhs),
@@ -343,6 +350,26 @@ fn in_place_factors_as_the_copy_and_leaves_canonical_rows(
     let kept = kept_columns.len();
     assert_eq!(ptrs, kept_ptrs);
     assert_eq!((&cols[..kept], &vals[..kept]), (kept_columns, kept_values));
+}
+
+/// `f64` mirrors that `f32` rounded apart are judged by its epsilon, at `f64`'s range; `f32` ones by no finer one than their own.
+#[rstest]
+#[case::eight_epsilons(1.0, 8.0, true)]
+#[case::nine_epsilons(1.0, 9.0, false)]
+#[case::past_the_f32_maximum(1e39, 8.0, true)]
+fn mirrors_f32_rounded_apart_are_symmetric_within_its_epsilon(
+    #[case] scale: f64,
+    #[case] gap: f64,
+    #[case] admitted: bool,
+) {
+    let (mut ptrs, mut cols, names) = ([0u32, 2, 4], [0, 1, 0, 1], CsrNames::CSR_REF);
+    let values = [2.0, -1.0, -1.0 - gap * f64::from(f32::EPSILON), 2.0];
+    let (mut wide, single) = (values.map(|v| scale * v), Scalar::F32);
+    let csr = CsrRef::in_place(2, &mut ptrs, &mut cols, &mut wide, names, single);
+    assert_eq!(csr.is_ok(), admitted);
+    let (mut own, double) = (values.map(|v| v as f32), Scalar::F64);
+    let csr = CsrRef::in_place(2, &mut ptrs, &mut cols, &mut own, names, double);
+    assert_eq!(csr.is_ok(), admitted);
 }
 
 #[rstest]

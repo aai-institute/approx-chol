@@ -49,6 +49,14 @@ pub enum Scalar {
 }
 
 impl Scalar {
+    /// Its machine epsilon.
+    pub(crate) fn epsilon(self) -> f64 {
+        match self {
+            Scalar::F32 => f32::EPSILON.into(),
+            Scalar::F64 => f64::EPSILON,
+        }
+    }
+
     /// As serde spells it.
     fn name(self) -> &'static str {
         match self {

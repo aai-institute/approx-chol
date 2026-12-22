@@ -260,10 +260,21 @@ def factorize(
     A scipy sparse matrix, any format, is read as its ``tocsr()``, so a CSC
     factors its own matrix; any other object is read as the CSR its
     ``indptr``, ``indices``, ``data`` and ``shape`` state. An error's
-    ``position`` is in the CSR read. Copies the arrays, then releases the
-    GIL to check and factor the copy above 32768 stored entries, where
-    Ctrl-C interrupts it too. Both stages run at ``threads``, which the
-    operator then holds; every budget builds to the same bits.
+    ``position`` is in the CSR read.
+
+    The matrix is symmetric if each entry and its mirror agree within 8 machine
+    epsilons of the larger, ``float32``'s for a ``float32`` ``data`` and
+    ``float64``'s for any other dtype. The entries above the diagonal are then
+    the ones factored, in ``float64``: where rows sum to zero but for
+    rounding, a gap can ground a block, or scale and clamp it, for ``A`` and
+    not for ``A.T``. ``(A + A.T) / 2`` factors the same either way. It also
+    makes symmetric a matrix refused only for rounding, as an entry summed with
+    cancellation can be, in a weighted Gram ``Z.T @ W @ Z``.
+
+    Copies the arrays, then releases the GIL to check and factor the copy
+    above 32768 stored entries, where Ctrl-C interrupts it too. Both stages run
+    at ``threads``, which the operator then holds; every budget builds to the
+    same bits.
 
     Args:
         matrix: A 2-D scipy sparse array or matrix, or a CSR's ``indptr``,

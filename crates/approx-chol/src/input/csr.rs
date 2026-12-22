@@ -6,7 +6,7 @@ use num_traits::PrimInt;
 
 use super::error::{length, value_in_range, InputError};
 use super::index;
-use crate::{diagonal_in_range, in_range, Real};
+use crate::{diagonal_in_range, in_range, narrow, Real, Scalar};
 
 /// The caller's names of a CSR's three arrays, by which every [`InputError`] of [`CsrRef::named`] names one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +33,7 @@ impl CsrNames {
 pub struct CsrRef<'a, T, I = u32>(pub(crate) CsrArrays<'a, T, I>);
 
 impl<'a, T: Real, I: PrimInt> CsrRef<'a, T, I> {
-    /// Checks shape, column range, every value [in range](InputError::OutOfRange), symmetry within 8 ulps and each [diagonal](InputError::Diagonal).
+    /// Checks shape, column range, every value [in range](InputError::OutOfRange), symmetry within `8ε` of the larger mirror and each [diagonal](InputError::Diagonal).
     pub fn new(
         n: usize,
         row_ptrs: &'a [I],
@@ -54,11 +54,13 @@ impl<'a, T: Real, I: PrimInt> CsrRef<'a, T, I> {
         let arrays = CsrArrays::shaped(n, row_ptrs, col_indices, values, names)?;
         arrays
             .canonical(names.values)?
-            .check_mirrors(names.values)?;
+            .check_mirrors(names.values, T::epsilon())?;
         Ok(Self(arrays))
     }
 
     /// [`CsrRef::named`] for arrays the caller gives up: unsorted rows are sorted and their repeated columns summed in them once, not in a copy at each read.
+    ///
+    /// `rounded_to` is the type that rounded the values, `f32` for ones widened from it: symmetry is within `8ε` of it, or of `T` if that is wider, and nothing else changes. The upper triangle is the one factored, so a gap that passes can ground, scale or clamp a singular block as `A` and not as `Aᵀ`.
     ///
     /// Afterwards the first `row_ptrs[n]` entries are the matrix, and any past them are stale.
     ///
@@ -70,6 +72,7 @@ impl<'a, T: Real, I: PrimInt> CsrRef<'a, T, I> {
         col_indices: &'a mut [I],
         values: &'a mut [T],
         names: CsrNames,
+        rounded_to: Scalar,
     ) -> Result<Self, InputError> {
         let kept = match CsrArrays::shaped(n, row_ptrs, col_indices, values, names)?.order {
             Order::Canonical => values.len(),
@@ -81,9 +84,10 @@ impl<'a, T: Real, I: PrimInt> CsrRef<'a, T, I> {
             values: &values[..kept],
             order: Order::Canonical,
         };
+        let epsilon = narrow::<T>(rounded_to.epsilon()).max(T::epsilon());
         arrays
             .canonical(names.values)?
-            .check_mirrors(names.values)?;
+            .check_mirrors(names.values, epsilon)?;
         Ok(Self(arrays))
     }
 }
@@ -254,7 +258,7 @@ impl<'a, T: Real, I: PrimInt> Canonical<'a, T, I> {
     }
 
     /// Each nonzero `(i, j)`, `i < j`, its mirror found by a per-row cursor (binary search: +6-15% build).
-    fn check_mirrors(&self, values: &'static str) -> Result<(), InputError> {
+    fn check_mirrors(&self, values: &'static str, epsilon: T) -> Result<(), InputError> {
         let mut cursors = self.row_ptrs[..self.n()].to_vec();
         for row in 0..self.n() {
             let row_end = self.row_ptrs[row + 1];
@@ -271,7 +275,7 @@ impl<'a, T: Real, I: PrimInt> Canonical<'a, T, I> {
                     continue;
                 }
                 let lower = self.claim(&mut cursors, col, row, values)?;
-                if !approximately_equal(upper, lower) {
+                if !approximately_equal(upper, lower, epsilon) {
                     return Err(InputError::NotSymmetric { row });
                 }
             }
@@ -356,14 +360,14 @@ fn check_diagonal<T: Real>(
     }
 }
 
-/// Mirrors within 8 ulps of the larger are equal: scipy's assembly rounds the two triangles apart.
-fn approximately_equal<T: Real>(left: T, right: T) -> bool {
+/// Mirrors within `8ε` of the larger are equal: a product taken in another order on each side rounds them apart. Not within `ε·√(a_ii·a_jj)`, as cancellation leaves: only the upper one is read, so that would drop a weak edge or change its weight many times over.
+fn approximately_equal<T: Real>(left: T, right: T, epsilon: T) -> bool {
     if left == right {
         return true;
     }
-    let ulps = T::from(8.0).unwrap_or_else(T::one);
+    let eight = T::from(8.0).unwrap_or_else(T::one);
     let scale = left.abs().max(right.abs());
-    (left - right).abs() <= ulps * T::epsilon() * scale
+    (left - right).abs() <= eight * epsilon * scale
 }
 
 /// Reads no value, sparing a stream: the checks after it read each. Accumulated, not short-circuited: the `all` form measured 0.4-2% slower.

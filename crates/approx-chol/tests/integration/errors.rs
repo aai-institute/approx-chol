@@ -31,7 +31,7 @@ use rstest::rstest;
 #[case::repeated_row(InputError::RepeatedRow { column: 9 }, "column 9 names one row twice")]
 #[case::not_symmetric(
     InputError::NotSymmetric { row: 10 },
-    "row 10 has an entry with no equal mirror"
+    "row 10 has an entry with no mirror within 8 machine epsilons; if only rounding parts the triangles, pass (A + A.T) / 2"
 )]
 #[case::outside_triangle(
     InputError::OutsideTriangle { row: 11 },

@@ -94,3 +94,18 @@ def test_unsorted_rows_factor_as_sorted_and_stay_as_passed(index):
     np.testing.assert_array_equal(bits(solved), bits(_solve(MATRIX)))
     for array, before in zip(passed, arrays):
         np.testing.assert_array_equal(array, before)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_mirrors_are_judged_by_the_datas_own_epsilon(dtype):
+    """``D @ L @ D`` rounds them apart within 8 of it; past that ``(A + A.T) / 2`` answers."""
+    grid = 0.7 * (grid_laplacian(12, 12) + sp.identity(144)).astype(dtype)
+    scale = np.random.default_rng(1).random(144, dtype=dtype) + dtype(0.5)
+    scaled = (sp.diags(scale) @ grid @ sp.diags(scale)).tocsr()
+    assert scaled.dtype == dtype and (scaled != scaled.T).nnz > 0
+    assert approx_chol.factorize(scaled).n == 144
+    lower = -1 - 10 * np.finfo(dtype).eps
+    apart = sp.csr_matrix(np.array([[2, -1], [lower, 2]], dtype=dtype))
+    with pytest.raises(approx_chol.InputError, match=r"\(A \+ A\.T\) / 2"):
+        approx_chol.factorize(apart)
+    assert approx_chol.factorize((apart + apart.T) / 2).n == 2

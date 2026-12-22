@@ -12,6 +12,10 @@ from tests._laplacians import MatrixLike
 QUARTER = np.finfo(np.float64).max / 4
 ORDER = "is out of order: the first must be 0, each at most the next"
 DIAGONAL = "has a negative diagonal, a zero one beside an edge, or one past MAX/4"
+NOT_SYMMETRIC = (
+    "has an entry with no mirror within 8 machine epsilons; "
+    "if only rounding parts the triangles, pass (A + A.T) / 2"
+)
 
 
 def _duck(indptr, indices, data, shape=None, index_dtype=np.int64):
@@ -104,13 +108,13 @@ INPUT_ERRORS = [
     pytest.param(
         _u32([0, 2, 4], [0, 1, 0, 1], [2, -1, -2, 2]),
         ("not_symmetric", None, 0),
-        "row 0 has an entry with no equal mirror",
+        f"row 0 {NOT_SYMMETRIC}",
         id="not_symmetric",
     ),
     pytest.param(
         _scipy([[2.0, -1.0], [0.0, 2.0]]),
         ("not_symmetric", None, 0),
-        "row 0 has an entry with no equal mirror",
+        f"row 0 {NOT_SYMMETRIC}",
         id="not_symmetric_scipy",
     ),
     pytest.param(
@@ -224,7 +228,7 @@ def test_the_kind_and_message_survive_pickling():
     loaded = pickle.loads(pickle.dumps(error))
     assert type(loaded) is approx_chol.InputError
     assert (str(loaded), loaded.kind, loaded.parameter, loaded.position) == (
-        "row 0 has an entry with no equal mirror",
+        f"row 0 {NOT_SYMMETRIC}",
         "not_symmetric",
         None,
         0,
