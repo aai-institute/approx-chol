@@ -18,7 +18,7 @@ use csr::OwnedCsr;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
-/// `D L D`, `L` a ring plus `chords` random edges a vertex with weights over `decades`, `D` over two: singular and short of dominance, so `Sgdd::reduce` scales it by the Perron inverse iteration.
+/// `D L D`, `L` a ring plus `chords` random edges a vertex with weights over `decades`, `D` over two: singular and short of dominance, so `Sgdd::reduce` scales it by a CG solve.
 fn scaled_ring(n: usize, chords: usize, decades: f64, seed: u64) -> OwnedCsr {
     let mut rng = SmallRng::seed_from_u64(seed);
     let d: Vec<f64> = (0..n)

@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::cell::Cell;
 
 use crate::storage::{OffDiagonal, Rows};
@@ -45,6 +44,11 @@ impl<'a, T: Real, I: Index> Normalized<'a, T, I> {
 
     pub(super) fn n(&self) -> usize {
         self.inv_sqrt.len()
+    }
+
+    /// The `y = √d` whose scales are the identity's.
+    pub(super) fn identity(&self) -> Vec<f64> {
+        self.inv_sqrt.iter().map(|&s| 1.0 / s).collect()
     }
 
     /// `(αI − N) y = b` as CG solves it, with its right-hand side: a bipartite `N` on its kept side.
@@ -132,27 +136,19 @@ impl<T: Real, I: Index> Shifted<'_, '_, T, I> {
         }
     }
 
-    /// `‖(αI − N) y − b‖₂` of the whole `y` of an iterate whose CG residual is `r`: a bipartite `N`'s lift solves its eliminated rows exactly, leaving `r/α` on the kept ones.
-    pub(super) fn whole_residual(&self, r: f64) -> f64 {
-        match self {
-            Self::Whole { .. } => r,
-            Self::Kept(kept) => r / kept.alpha,
-        }
-    }
-
     /// The whole `y` of an iterate.
-    pub(super) fn solution<'x>(&self, x: &'x [f64]) -> Cow<'x, [f64]> {
+    pub(super) fn solution(&self, x: Vec<f64>) -> Vec<f64> {
         match self {
-            Self::Whole { .. } => Cow::Borrowed(x),
-            Self::Kept(kept) => Cow::Owned(kept.lift(x, Some(kept.b_e))),
+            Self::Whole { .. } => x,
+            Self::Kept(kept) => kept.lift(&x, Some(kept.b_e)),
         }
     }
 
     /// The whole vector of a direction, which carries no right-hand side.
-    pub(super) fn direction<'x>(&self, p: &'x [f64]) -> Cow<'x, [f64]> {
+    pub(super) fn direction(&self, p: Vec<f64>) -> Vec<f64> {
         match self {
-            Self::Whole { .. } => Cow::Borrowed(p),
-            Self::Kept(kept) => Cow::Owned(kept.lift(p, None)),
+            Self::Whole { .. } => p,
+            Self::Kept(kept) => kept.lift(&p, None),
         }
     }
 }
