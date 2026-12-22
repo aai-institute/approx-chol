@@ -79,17 +79,16 @@ fn deficit_beyond_summation_roundoff_is_reported() {
     assert_eq!(
         reported(&drifted(-5e-11_f64)),
         certified,
-        "1e-9 tolerance is no cover"
+        "the tolerance is no cover"
     );
     assert_eq!(reported(&drifted(-32.0 * f64::EPSILON)), certified);
     let inside = drifted(-12.0 * f64::EPSILON);
     assert_eq!(reported(&inside), None, "inside 16 eps");
     assert!(!only(&inside).grounding_unproven());
     let f32_reported = |drift: f32| drifted(drift).clamps().first().map(|clamp| clamp.scaling);
-    let refuted = Some(ScalingOutcome::Refuted);
     assert_eq!(
         f32_reported(-32.0 * f32::EPSILON),
-        refuted,
+        certified,
         "past f32's 16 eps band"
     );
     let inside = drifted(-12.0 * f32::EPSILON);
@@ -120,7 +119,7 @@ fn a_rows_rounding_band_grows_with_its_degree() {
     assert_eq!(star(100, 200.0).clamps().len(), 1);
 }
 
-/// No scaling settled, so no settle band widens the row's: a degree-13 centre short by 24ε passes `max(16, 16)ε`; that none ran is the reduction's unit test.
+/// No scaling runs, so none widens the row's band: a degree-13 centre short by 24ε passes `max(16, 16)ε`; that none ran is the reduction's unit test.
 #[test]
 fn an_unscaled_deficit_past_its_row_rounding_is_reported() {
     let factor = star(13, 24.0);
@@ -132,30 +131,29 @@ fn an_unscaled_deficit_past_its_row_rounding_is_reported() {
     assert!(clamp.violation > 16.0 * f64::EPSILON, "{clamp:?}");
 }
 
-/// Main rejected these as not dominant; the rewrite admits them clamped and reports the violation.
+/// Not dominant, so admitted clamped, the violation reported: a pair's `ρ` is exact, certified within the tolerance and refuted past it.
 #[rstest]
-#[case::f64_pair_2e_9_short(drifted(-2e-9_f64).clamps().to_vec(), 2e-9)]
-#[case::f32_pair_1e_5_short(drifted(-1e-5_f32).clamps().to_vec(), 1e-5)]
+#[case::f64_pair_2e_9_short(drifted(-2e-9_f64).clamps().to_vec(), 2e-9, ScalingOutcome::Certified)]
+#[case::f64_pair_2e_4_short(drifted(-2e-4_f64).clamps().to_vec(), 2e-4, ScalingOutcome::Refuted)]
+#[case::f32_pair_1e_5_short(drifted(-1e-5_f32).clamps().to_vec(), 1e-5, ScalingOutcome::Certified)]
 #[case::no_scaling_makes_it_dominant(
     reduce(&[0, 2, 4], &[0, 1, 0, 1], &[1.0, -3.0, -3.0, 1.0])
         .expect("clamped")
         .clamps()
         .to_vec(),
-    1.0
+    1.0,
+    ScalingOutcome::Refuted
 )]
 fn a_deficit_past_the_dominance_band_is_admitted_clamped_and_reported(
     #[case] clamps: Vec<Clamped>,
     #[case] deficit: f64,
+    #[case] scaling: ScalingOutcome,
 ) {
     let [clamp] = &clamps[..] else {
         panic!("one clamp: {clamps:?}")
     };
     assert!(clamp.violation >= deficit, "{clamp:?}");
-    assert_eq!(
-        clamp.scaling,
-        ScalingOutcome::Refuted,
-        "a pair's ρ is exact: {clamp:?}"
-    );
+    assert_eq!(clamp.scaling, scaling, "{clamp:?}");
 }
 
 /// A 4-vertex star whose centre is `offset` ulps above its dyadic off-diagonal mass; the leaves balance exactly.

@@ -9,6 +9,7 @@ use crate::common::graph::Graph;
 use crate::common::grid::grid;
 use crate::common::interleaved::interleaved_components;
 use crate::common::runner::{check, stated_by};
+use crate::common::scaling::ScaledColumns;
 use crate::common::solve::Solve;
 use crate::common::sparse::Sparse;
 
@@ -109,23 +110,16 @@ cases! {
     }
 }
 
-/// `D L D` floats with null vector `D⁻¹·1` and needs scaling, so both projections run on scaled factors.
+/// A Gram `D L D` floats with null vector `D⁻¹·1`, which scales it, so both projections run on scaled factors.
 #[test]
 fn a_scaled_floating_block_projects_its_null_vector_out() {
-    use approx_chol::input::CsrRef;
     use approx_chol::{factorize, ApproxInverse};
 
     let graph = grid(30, 30);
     let d: Vec<f64> = (0..graph.n)
         .map(|i| 1e-3f64.powf((i * 37 % 101) as f64 / 100.0))
         .collect();
-    let (ptrs, columns, values) = graph.csr(false);
-    let scaled: Vec<f64> = (0..graph.n)
-        .flat_map(|i| (ptrs[i]..ptrs[i + 1]).map(move |k| (i, k)))
-        .map(|(i, k)| d[i] * values[k] * d[columns[k]])
-        .collect();
-    let csr = CsrRef::new(graph.n, &ptrs, &columns, &scaled).unwrap();
-    let factor: ApproxInverse = factorize(csr).unwrap();
+    let factor: ApproxInverse = factorize(ScaledColumns::new(&graph, &d).view()).unwrap();
     assert!(factor.components().all(|component| component.floats()));
 
     let norm = |v: &[f64]| v.iter().map(|v| v * v).sum::<f64>().sqrt();

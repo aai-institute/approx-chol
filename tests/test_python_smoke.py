@@ -3,7 +3,6 @@ import warnings
 import numpy as np
 import pytest
 import scipy.sparse as sp
-from scipy.linalg import block_diag
 
 import approx_chol
 from tests._laplacians import MatrixLike, grid_laplacian
@@ -58,7 +57,7 @@ def test_config_defaults_and_getters():
 
 def test_scaling_policy_defaults_getters_and_range():
     default = approx_chol.ScalingPolicy()
-    assert (default.tolerance, default.max_iterations) == (1e-9, 2048)
+    assert (default.tolerance, default.max_iterations) == (3e-5, 256)
     policy = approx_chol.ScalingPolicy(tolerance=0.25, max_iterations=7)
     assert (policy.tolerance, policy.max_iterations) == (0.25, 7)
     assert policy == approx_chol.ScalingPolicy(0.25, 7) != default
@@ -82,9 +81,9 @@ def test_factorize_scales_under_the_given_policy():
         warnings.simplefilter("error")
         approx_chol.factorize(path)
     no_budget = approx_chol.ScalingPolicy(max_iterations=0)
-    with pytest.warns(RuntimeWarning, match="1 block\\(s\\) did not settle"):
+    with pytest.warns(RuntimeWarning, match="1 block\\(s\\) stopped scaling"):
         approx_chol.factorize(path, scaling=no_budget)
-    with pytest.warns(RuntimeWarning, match="1 block\\(s\\) did not settle"):
+    with pytest.warns(RuntimeWarning, match="1 block\\(s\\) stopped scaling"):
         duck = MatrixLike(path.indptr, path.indices, path.data, path.shape)
         approx_chol.factorize(duck, scaling=no_budget)
 
@@ -118,28 +117,33 @@ def _pair(off_diagonal: float) -> np.ndarray:
     return np.array([[1.0, off_diagonal], [off_diagonal, 1.0]])
 
 
-def _warning(matrix) -> str:
+def _warning(matrix, **options) -> str:
     with pytest.warns(RuntimeWarning) as record:
-        approx_chol.factorize(sp.csr_matrix(matrix))
+        approx_chol.factorize(sp.csr_matrix(matrix), **options)
     (warning,) = record
     return str(warning.message)
 
 
-def test_a_slight_deficit_warns_only_that_it_was_clamped():
-    message = _warning(_pair(-(1.0 + 1e-10)))
+def test_only_a_deficit_past_the_tolerance_warns():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        factor = approx_chol.factorize(sp.csr_matrix(_pair(-(1.0 + 1e-5))))
+    (component,) = factor.components
+    assert component.clamp.scaling == "certified"
+    assert component.clamp.violation == pytest.approx(1e-5)
+    message = _warning(_pair(-(1.0 + 1e-4)))
     assert message.startswith("1 block(s) fell short of diagonal dominance by up to")
     assert message.endswith("the deficit was clamped")
 
 
 def test_each_cause_counts_its_own_blocks():
-    # The first pair's scaling settles; no positive scaling repairs |a_01| = 2 in the second.
-    message = _warning(block_diag(_pair(-(1.0 + 1e-10)), _pair(-2.0)))
+    # No positive scaling repairs |a_01| = 2; the path's scaling may not iterate.
+    matrix = sp.block_diag([_pair(-2.0), _dld_path(10)], format="csr")
+    message = _warning(matrix, scaling=approx_chol.ScalingPolicy(max_iterations=0))
     assert message.startswith(
-        "2 block(s) fell short of diagonal dominance by up to 1.000e0"
+        "1 block(s) fell short of diagonal dominance by up to 1.000e0"
     )
-    assert message.endswith(
-        "; 1 block(s) did not settle, so a singular one may have been grounded"
-    )
+    assert "; 1 block(s) stopped scaling short of diagonal dominance" in message
 
 
 def test_a_dominant_matrix_does_not_warn():

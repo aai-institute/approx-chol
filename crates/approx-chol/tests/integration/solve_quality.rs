@@ -16,7 +16,7 @@ use crate::common::layouts::{assert_errors_leave_the_block, Layout, Layouts};
 use crate::common::lcg::Lcg;
 use crate::common::modes::Mode;
 use crate::common::pcg::pcg_iterations;
-use crate::common::scaling::dld;
+use crate::common::scaling::{dld, scales, ScaledColumns};
 use crate::common::scratch::nan_stack;
 use crate::common::solve::Solve;
 use crate::common::sparse::{clique_tree, Sparse};
@@ -568,7 +568,9 @@ fn a_person_firm_panel_pivots_its_people_first(#[case] panel: Panel, #[case] cop
     });
     let mut graph = Graph::new(people + firms, edges.collect());
     graph.ground[0] = if floats { 0.0 } else { 1.0 };
-    // `d` down to `10⁻⁹`: the scaling's `f = D⁻¹·1` spans past `1/√ε`, and its largest `|f|` is the gauge.
+    // `d` down to `10⁻⁹`: the scaling's `f = D⁻¹·1` spans past `1/√ε`, and its largest `|f|` is the gauge. Factored from the columns that certify it floats.
+    let columns_of_v = matches!(panel, Panel::Gauged)
+        .then(|| ScaledColumns::new(&graph, &scales(graph.n, &mut Lcg(1), -9.0)));
     let (ptrs, columns, values) = match panel {
         Panel::Gauged => dld(&graph, &mut Lcg(1), -9.0),
         _ => graph.csr(false),
@@ -603,7 +605,12 @@ fn a_person_firm_panel_pivots_its_people_first(#[case] panel: Panel, #[case] cop
             ..Config::default()
         };
         let csr = CsrRef::new(graph.n, &ptrs, &columns, &values).unwrap();
-        let factor: ApproxInverse = factorize_with(csr, config, ScalingPolicy::default()).unwrap();
+        let policy = ScalingPolicy::default();
+        let factor: ApproxInverse = match &columns_of_v {
+            None => factorize_with(csr, config, policy),
+            Some(v) => factorize_with(v.view(), config, policy),
+        }
+        .unwrap();
         assert!(
             factor.components().all(|c| c.floats() == floats),
             "{panel:?}"

@@ -303,9 +303,9 @@ impl<'s> ReducedComponent<'s> {
         self.report.clamp()
     }
 
-    /// Whether it will be grounded or floated on a scaling that did not settle, as [`Component::grounding_unproven`](crate::Component::grounding_unproven) reads it.
+    /// Whether its clamp's scaling is [`Unsettled`](crate::ScalingOutcome::Unsettled), as [`Component::grounding_unproven`](crate::Component::grounding_unproven) reads it.
     pub fn grounding_unproven(self) -> bool {
-        self.report.grounding_unproven()
+        self.report.unsettled()
     }
 
     /// The vector its scales were taken from; a complement's is its whole block's.

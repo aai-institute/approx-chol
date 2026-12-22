@@ -9,7 +9,7 @@ use inflight::Halt;
 
 use crate::{narrow, widen, Index, Real, Stage};
 
-/// Certification policy for a dominance scaling; a deficit past rounding left at hand-over is clamped and reported.
+/// Certification policy for a dominance scaling: a block whose rows fall short of dominance is scaled until every row holds to `tolerance`, and the deficit left is clamped and reported.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScalingPolicy {
@@ -38,22 +38,23 @@ impl ScalingPolicy {
         })
     }
 
-    /// The relative dominance violation a row may show and still count as dominant; never below rounding.
+    /// The relative dominance violation a scaling may leave a row; never below rounding. A preconditioner needs no tighter one than the default; a direct solve does, as one with a near singular block can miss much of its right-hand side. Steps grow like `1/√tolerance`.
     pub fn tolerance(&self) -> f64 {
         self.tolerance
     }
 
-    /// The scaling iterations a block may spend before it is reported unsettled.
+    /// The scaling iterations a block may spend; past them it is factored on the best scales found and reported unsettled.
     pub fn max_iterations(&self) -> usize {
         self.max_iterations
     }
 }
 
+/// `3e-5` in at most `256` steps, measured in #623: a tighter tolerance saves few PCG iterations for the steps it costs, up to a third on a grounded ring at `3e-6` and none on within's panels. A 9M grid takes 144 steps to it and a 4M ring 168, two 100×100 grids joined by one edge 184: cut at 128, their factor takes 61 PCG iterations for 35.
 impl Default for ScalingPolicy {
     fn default() -> Self {
         Self {
-            tolerance: 1e-9,
-            max_iterations: 2048,
+            tolerance: 3e-5,
+            max_iterations: 256,
         }
     }
 }
@@ -82,7 +83,7 @@ pub struct Clamp {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScalingOutcome {
-    /// Proven dominant, by rows within the policy's tolerance, a null vector closing within `√ε`, or a Perron vector within the tolerance; the clamp removed that proof's rounding.
+    /// Proven dominant to the policy's tolerance, by its rows or a Perron vector, or by a null vector closing within `√ε`; the clamp removed what that proof leaves.
     Certified,
     /// Proven not dominant past the tolerance.
     Refuted,
@@ -98,25 +99,24 @@ pub enum ScaleVector {
     Identity,
     /// `|u|` of a certified null vector; no iteration runs.
     NullVector,
-    /// An inverse-iteration Perron vector.
+    /// A Perron vector iterated until it certifies the policy's tolerance. The component is grounded, a singular one too, so its factor projects no null vector out; it floats only where no row is dominant.
     #[non_exhaustive]
     PerronVector {
-        /// The CG steps the iteration took, each a product with the shifted `N`: what the policy's [`max_iterations`](ScalingPolicy::max_iterations) caps. The bracket probes between them are not counted.
+        /// The CG steps it took, each a product with the shifted `N`: what the policy's [`max_iterations`](ScalingPolicy::max_iterations) caps. The bracket probes between them are not counted.
         iterations: usize,
     },
 }
 
 impl ScalingPolicy {
-    /// `Σ_j |a_ij| ≤ a_ii (1 + max(tolerance, RATIO_BAND ε))`: a rounded Laplacian stays bit for bit.
+    /// `Σ_j |a_ij| ≤ a_ii (1 + max(min(tolerance, ROW_SLACK), RATIO_BAND ε))`: a rounded Laplacian stays bit for bit.
     pub(super) fn dominates<T: Real>(&self, d: T, abs_row_sum: T) -> bool {
-        widen(abs_row_sum) <= widen(d) * (1.0 + self.slack(widen(T::epsilon())))
-    }
-
-    /// The tolerance, never below what `T`'s rounding of a dominant row leaves.
-    fn slack(&self, epsilon: f64) -> f64 {
-        self.tolerance.max(RATIO_BAND * epsilon)
+        let slack = (self.tolerance.min(ROW_SLACK)).max(RATIO_BAND * widen(T::epsilon()));
+        widen(abs_row_sum) <= widen(d) * (1.0 + slack)
     }
 }
+
+/// How far short of dominance a row may fall and its block still go unscaled, whatever the tolerance: assembly rounding, as a hub's row sum leaves it. Past it the deficit is the block's own, and [`relax`] takes its energy out of the grounds.
+const ROW_SLACK: f64 = 1e-9;
 
 /// Scales `R = μ/√a_ii`, positive once [`positive`] admits them, making `R|A|R` weakly dominant (Daitch, Spielman, arXiv:0803.0988 §4), and what `μ` is.
 pub(super) type Relaxation<T> = (Box<[T]>, Scaling);
@@ -124,20 +124,14 @@ pub(super) type Relaxation<T> = (Box<[T]>, Scaling);
 /// The vector the scales are taken from, and so how far past rounding each row of `M` may sit.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Scaling {
-    /// `R = I`: a row rounds by its `k_i` entries, never tighter than a settled residual.
+    /// `R = I`: a row rounds by its `k_i` entries, never tighter than [`RATIO_BAND`].
     Identity,
     /// `|u|` of a certified null vector, accurate relative to each entry.
     NullVector,
-    /// An inverse-iteration Perron vector settled to `band` relative to its peak: a row of `M_ii = μ_i²` sits within `band/μ_i`.
-    // Spreads a ground as `1 − ρ` over every row, so a block within the band floats (#308).
+    /// A positive `y`, `outcome` what it proves of `ρ(N) ≤ 1 + tolerance`.
     PerronVector {
-        band: f64,
-        /// How far the best `y` leaves `M` short of dominance.
-        violation: f64,
         outcome: ScalingOutcome,
         iterations: usize,
-        /// Settled `y` proves the float decision; else a singular block may have been grounded.
-        settled: bool,
     },
 }
 
@@ -150,12 +144,12 @@ impl Scaling {
         diagonal: impl Iterator<Item = f64> + Clone,
         (max_k, degree): (usize, impl Fn(usize) -> usize),
     ) -> Option<impl Iterator<Item = f64>> {
-        let ratios = (excess.zip(diagonal)).map(|(e, d)| (e / d, d));
-        if (ratios.clone()).all(|(ratio, _)| ratio <= RATIO_BAND * epsilon) {
+        let ratios = (excess.zip(diagonal)).map(|(e, d)| e / d);
+        if (ratios.clone()).all(|ratio| ratio <= RATIO_BAND * epsilon) {
             return None;
         }
-        Some(ratios.enumerate().map(move |(i, (ratio, d))| {
-            let past = |k| ratio > self.row_band(k, d, epsilon);
+        Some(ratios.enumerate().map(move |(i, ratio)| {
+            let past = |k| ratio > self.row_band(k, epsilon);
             let past = past(0) && (past(max_k) || past(degree(i)));
             match past {
                 true => ratio,
@@ -164,86 +158,64 @@ impl Scaling {
         }))
     }
 
-    /// Row `i`'s band for its `k_i` entries and diagonal `m_ii`, in units where `T`'s rounding is `epsilon`.
-    fn row_band(self, k: usize, m_ii: f64, epsilon: f64) -> f64 {
+    /// A row's band for its `k` entries, in units where `T`'s rounding is `epsilon`.
+    fn row_band(self, k: usize, epsilon: f64) -> f64 {
         let rounding = (k + 3) as f64 * epsilon;
         match self {
             Self::Identity => rounding.max(RATIO_BAND * epsilon),
-            Self::NullVector => rounding + RATIO_BAND * epsilon,
-            Self::PerronVector { band, .. } => rounding + band / m_ii.sqrt(),
+            Self::NullVector | Self::PerronVector { .. } => rounding + RATIO_BAND * epsilon,
         }
     }
 
-    /// The clamp of a component whose worst `deficit` is past its band, `None` at `0`.
-    fn clamp(self, deficit: f64) -> Option<Clamp> {
-        let (violation, outcome) = match self {
-            Self::Identity | Self::NullVector => (0.0, ScalingOutcome::Certified),
-            Self::PerronVector {
-                violation, outcome, ..
-            } => (violation, outcome),
-        };
-        (deficit > 0.0).then(|| Clamp {
-            violation: violation.max(deficit),
-            scaling: outcome,
-        })
+    /// What it proves of the component's dominance: rows and a null vector have it by construction.
+    pub(super) fn outcome(self) -> ScalingOutcome {
+        match self {
+            Self::Identity | Self::NullVector => ScalingOutcome::Certified,
+            Self::PerronVector { outcome, .. } => outcome,
+        }
     }
 }
 
-/// What the reduction reports of a component: the vector its scales came from, whether a Perron vector settled, and its clamp. Its block keeps it until factoring; the factor keeps the grounding's proof and the clamp, the fields its persisted format has.
+/// What the reduction reports of a component: the vector its scales came from, and its clamp. Its block keeps it until factoring; the factor keeps the clamp and whether it is unsettled, the fields its persisted format has.
 #[derive(Clone, Debug)]
 pub(crate) struct Report {
-    vector: Stored,
+    vector: ScaleVector,
     /// Boxed, as most components have none.
     clamp: Option<Box<Clamp>>,
-}
-
-/// A [`ScaleVector`] as a block keeps it, a Perron vector's `settled` beside its iterations, in the tag's padding.
-#[derive(Clone, Copy, Debug)]
-enum Stored {
-    Identity,
-    NullVector,
-    PerronVector { iterations: usize, settled: bool },
 }
 
 impl Report {
     /// `scaling`'s report, clamped where its worst `deficit` is past its band.
     pub(super) fn new(scaling: Scaling, deficit: f64) -> Self {
         let vector = match scaling {
-            Scaling::Identity => Stored::Identity,
-            Scaling::NullVector => Stored::NullVector,
-            Scaling::PerronVector {
-                iterations,
-                settled,
-                ..
-            } => Stored::PerronVector {
-                iterations,
-                settled,
-            },
+            Scaling::Identity => ScaleVector::Identity,
+            Scaling::NullVector => ScaleVector::NullVector,
+            Scaling::PerronVector { iterations, .. } => ScaleVector::PerronVector { iterations },
         };
-        let clamp = scaling.clamp(deficit).map(Box::new);
+        let clamp = (deficit > 0.0).then(|| {
+            Box::new(Clamp {
+                violation: deficit,
+                scaling: scaling.outcome(),
+            })
+        });
         Self { vector, clamp }
     }
 
     pub(crate) fn vector(&self) -> ScaleVector {
-        match self.vector {
-            Stored::Identity => ScaleVector::Identity,
-            Stored::NullVector => ScaleVector::NullVector,
-            Stored::PerronVector { iterations, .. } => ScaleVector::PerronVector { iterations },
-        }
+        self.vector
     }
 
-    /// Whether the float decision rests on a Perron vector that did not settle.
-    pub(crate) fn grounding_unproven(&self) -> bool {
-        matches!(self.vector, Stored::PerronVector { settled, .. } if !settled)
+    /// Whether its clamp is unsettled: the scaling stopped before it proved the tolerance either way.
+    pub(crate) fn unsettled(&self) -> bool {
+        (self.clamp()).is_some_and(|c| c.scaling == ScalingOutcome::Unsettled)
     }
 
     pub(crate) fn clamp(&self) -> Option<&Clamp> {
         self.clamp.as_deref()
     }
 
-    /// What a factor keeps of it: whether its grounding is unproven, and its clamp.
-    pub(crate) fn into_factor(self) -> (bool, Option<Box<Clamp>>) {
-        (self.grounding_unproven(), self.clamp)
+    pub(crate) fn into_clamp(self) -> Option<Box<Clamp>> {
+        self.clamp
     }
 }
 
@@ -270,10 +242,10 @@ pub(super) fn null_scaling<T: Real>(
     positive(scales, Scaling::NullVector).ok()
 }
 
-/// How far, in `ε`, a row ratio `Σ_j|a_ij|f_j / (a_ii f_i)` may sit from `1`: a settled residual and the dominance slack's floor.
+/// How far, in `ε`, a row ratio `Σ_j|a_ij|f_j / (a_ii f_i)` may sit from `1`: rounding's, and the dominance slack's floor.
 pub(super) const RATIO_BAND: f64 = 16.0;
 
-/// Scales from `N`'s Perron vector, iterated until `ρ < 1` is proven, pinned at `1`, or refuted past the tolerance.
+/// Scales from `N`'s Perron vector, iterated until it certifies the policy's tolerance or refutes it.
 pub(super) fn relax<T: Real, I: Index>(
     off_diagonal: &OffDiagonal<T, I>,
     diagonal: &[T],
@@ -288,7 +260,7 @@ pub(super) fn relax<T: Real, I: Index>(
         .collect();
     let rounding = rows.iter().copied().fold(3.0 * f64::EPSILON, f64::max);
     let band = (RATIO_BAND * widen(T::epsilon())).max(rounding);
-    let slack = policy.slack(widen(T::epsilon()));
+    let slack = policy.tolerance.max(RATIO_BAND * widen(T::epsilon()));
     let iteration = InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations);
     let (y, vector) = iteration.map_err(Halt::Own)?.run(stage)?;
     positive(n.scales(&y), vector).map_err(Halt::Own)

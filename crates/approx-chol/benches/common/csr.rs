@@ -41,10 +41,7 @@ impl OwnedCsr {
     }
 
     /// `D L D` for the weighted `edges`, a repeated pair summed once so both triangles hold the same bits: off-diagonal `−w_ij (d_i d_j)`, diagonal `d_i² Σ_j w_ij`.
-    #[allow(
-        dead_code,
-        reason = "only the reduce and solve benches scale a Laplacian"
-    )]
+    #[allow(dead_code, reason = "only the reduce bench scales a Laplacian")]
     pub fn congruent_laplacian(
         d: &[f64],
         edges: impl IntoIterator<Item = (usize, usize, f64)>,

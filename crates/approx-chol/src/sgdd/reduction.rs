@@ -2,6 +2,7 @@
 
 mod gram;
 mod graph;
+mod relief;
 
 use std::cell::OnceCell;
 
@@ -14,7 +15,7 @@ use super::decomposition::{
     SymmetricBlock,
 };
 use super::forest::{Forest, Potential};
-use super::scaling::{self, Scaling, ScalingPolicy};
+use super::scaling::{self, Scaling, ScalingOutcome, ScalingPolicy};
 use super::{Reduced, ReducedComplement};
 use inflight::Halt;
 
@@ -108,7 +109,7 @@ impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
 }
 
 impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
-    /// `M = F A_c F` with `F = S R`, formed once with its rows, which decide the clamp; `relax` runs only past the row test, and a frustrated `A_c` takes `S = I` and grounds on its rows at once.
+    /// `M = F A_c F` with `F = S R`, formed once with its rows, which decide the clamp; `relax` runs only past the row test, and a frustrated `A_c` takes `S = I`. It, and a block on a Perron vector, ground on `M`'s rows at once.
     fn reduce(
         self,
         policy: &ScalingPolicy,
@@ -161,9 +162,12 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
         };
         folded.clamped =
             (folded.past_band(folded.rows.deficits())).map_or(0.0, |past| past.fold(0.0, f64::max));
-        match balance {
-            Balance::Balanced => Ok(Settling::Pending(folded)),
-            Balance::Frustrated => Ok(Settling::Settled(folded.frustrated()?)),
+        match (balance, folded.vector) {
+            (_, Scaling::PerronVector { .. }) => {
+                Ok(Settling::Settled(folded.on_perron_vector(balance)?))
+            }
+            (Balance::Balanced, _) => Ok(Settling::Pending(folded)),
+            (Balance::Frustrated, _) => Ok(Settling::Settled(folded.frustrated()?)),
         }
     }
 }
@@ -204,7 +208,7 @@ trait Surplus<T: Real, I: Index> {
     fn stated(&self, _: &Folded<'_, T, I>) -> Option<Box<[bool]>> {
         None
     }
-    /// Whether a block's cycles all close within `√ε`, asked last, as it may run a pass over `V`; none, so residues alone float a scaled block, by default.
+    /// Whether a block's cycles all close within `√ε`, asked last, as it may run a pass over `V`; none by default.
     fn certifier(&self) -> Option<impl Fn(&[I]) -> bool + '_> {
         None::<fn(&[I]) -> bool>
     }
@@ -279,7 +283,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         })
     }
 
-    /// The one float-or-ground rule. A row's surplus is rounding within its band, [`Scaling::past_band`]: a residue `(M1)_i` at its `k_i` entries, less the block's reported clamp, whose twin it may be, and its own tracked rounding; a stated ground at none, and only where its residue is positive. `M` floats in the singular band with no stated ground and no residue past its band, or on a certificate; grounded, it keeps the rows past their band, or every residue when none is, as a balanced block needs a ground.
+    /// The float-or-ground rule of a block whose rows or null vector prove it dominant. A row's surplus is rounding within its band, [`Scaling::past_band`]: a residue `(M1)_i` at its `k_i` entries, less the block's reported clamp, whose twin it may be, and its own tracked rounding; a stated ground at none, and only where its residue is positive. `M` floats in the singular band with no stated ground and no residue past its band, or on a certificate; grounded, it keeps the rows past their band, or every residue when none is, as a balanced block needs a ground.
     fn settle<S: Surplus<T, I>>(
         mut self,
         (ones, trace): (f64, f64),
@@ -288,7 +292,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         let stated = surplus.stated(&self);
         let in_band = stated.is_none() && within_band::<T>(ones, trace);
         let certifier = surplus.certifier();
-        let residues_float = matches!(self.vector, Scaling::Identity) || certifier.is_none();
+        let residues_float = matches!(self.vector, Scaling::Identity);
         let certified = || certifier.as_ref().is_some_and(|c| c(self.m.vertices()));
         // A scaled Gram floats on its certificate alone, before any residue is read.
         let certificate = in_band && !residues_float && certified();
@@ -349,6 +353,25 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         let stated = move |i: usize, s: f64| s > 0.0 && stated.is_some_and(|stated| stated[i]);
         (surplus.zip(&self.rows.abs).enumerate())
             .map(move |(i, (s, &abs))| s > widen(abs) || stated(i, s))
+    }
+
+    /// `M` on a Perron vector, whose rows miss balance by up to the policy's tolerance either way. Its deficits clamp, which adds their energy along `1`: [`relieved`](relief::relieved) takes it out of the surplus down to [`GROUND_FLOOR`], so the factored matrix keeps `1ᵀM1`, a ground's or none, without `y` settling which. A refuted `M` has no such energy to keep, and a frustrated one's is not its rows': both keep their whole surplus. `M` floats only where no row has one: clamped, it is a Laplacian.
+    fn on_perron_vector(self, balance: Balance) -> Result<IrreducibleBlock<T, I>, BuildError> {
+        let held = surplus(&self.rows);
+        let relieves =
+            balance == Balance::Balanced && self.vector.outcome() != ScalingOutcome::Refuted;
+        let grounding = match held.surplus() {
+            Some(surplus) if relieves => {
+                let epsilon = widen(T::epsilon());
+                let (ones, trace) = self.band();
+                let least = ones.max(GROUND_FLOOR.max(epsilon) * trace) / epsilon;
+                let m = self.m.off_diagonal();
+                Grounding::of(relief::relieved(surplus, &self.rows, m, least))
+            }
+            _ => held,
+        };
+        let grounding = (grounding.kept(None)).map_err(|i| out_of_range(self.m.vertices(), i))?;
+        Ok((self.m).block(balance, grounding, self.vector, self.clamped))
     }
 
     /// A frustrated `M`, definite without a ground, keeping none of its rounding.
@@ -457,6 +480,9 @@ fn surplus<T: Real>(RowSums { diagonal, abs }: &RowSums<T>) -> Grounding<T> {
     )
 }
 
+/// The least `1ᵀM̃1`, relative to `tr M`, the relief leaves a block on a Perron vector whose surplus has it, or `T`'s `ε` where that is more: under it rounding in a solve outweighs the ground. In `f64` PCG stalled at `64ε` and at no power of two measured from `512ε` to `32768ε`, this `4096ε`; in `f32` it stalled at `0`, not at `ε/4`, and from `4ε` on the floor held grounds the clamps' energy should have left (#623).
+const GROUND_FLOOR: f64 = f64::EPSILON * 4096.0;
+
 /// `1ᵀM1 ≤ SINGULAR_BAND ε tr M` bounds `M`'s least eigenvalue relative to its diagonal (Rayleigh).
 const SINGULAR_BAND: f64 = 5.0;
 
@@ -512,9 +538,9 @@ mod tests {
     use crate::input::CsrRef;
     use crate::Threads;
 
-    /// A degree-13 star whose centre is 24ε short dominates within the default tolerance: no scaling runs, yet its rows are clamped.
+    /// A degree-13 star whose centre is 24ε short dominates within the row slack: no scaling runs, yet its rows are clamped.
     #[test]
-    fn a_deficit_within_the_tolerance_is_clamped_unscaled() {
+    fn a_deficit_within_the_row_slack_is_clamped_unscaled() {
         let leaves = 13u32;
         let (mut row_ptrs, mut columns) =
             (vec![0u32, leaves + 1], (0..=leaves).collect::<Vec<_>>());
@@ -530,7 +556,7 @@ mod tests {
         let policy = ScalingPolicy::default();
         let unscaled =
             |_: &SymmetricBlock<'_, f64, u32>| -> Result<scaling::Relaxation<f64>, Halt<usize>> {
-                panic!("dominant within the tolerance, so nothing scales")
+                panic!("dominant within the slack, so nothing scales")
             };
         let partitioned = of_csr::<f64, u32, u32>(Canonical::of(csr.0));
         let summands = crate::stage::unheard_stage(Threads::All, leaves as usize + 1, |stage| {

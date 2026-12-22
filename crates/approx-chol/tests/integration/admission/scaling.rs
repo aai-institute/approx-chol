@@ -1,15 +1,21 @@
-use crate::common::build::{factorize_complement, none, Counted};
+use crate::common;
+use crate::common::build::{factorize_complement, factorize_with, none, Counted};
 use crate::common::clamps::Clamps;
 use approx_chol::input::{BipartiteFactorWidth2, CsrRef, FactorWidth1, FactorWidth2, Side};
 use approx_chol::{
     factorize, ApproxInverse, BuildError, Config, Real, ScaleVector, ScalingOutcome, ScalingPolicy,
     Sgdd, Threads,
 };
+use num_traits::PrimInt;
 use rstest::rstest;
 
+use crate::common::dense::dense;
 use crate::common::entry::only;
 use crate::common::gram::dense_csr;
+use crate::common::graph::{Edge, Graph};
 use crate::common::lcg::Lcg;
+use crate::common::pcg::{pcg_iterations, relative_residual};
+use crate::common::scaling::congruent;
 use crate::common::solve::Solve;
 
 use super::{reduce, reduce_with};
@@ -91,44 +97,28 @@ fn grid(k: usize) -> Vec<(usize, usize)> {
     edges.iter().map(|edge| (edge.a, edge.b)).collect()
 }
 
-/// A ~5000-step CG run stalls past 4× the settle band; 6144 steps cover this path, which 2048 do not (#194).
-#[rstest]
-#[case::spread_1e_6(1e-6)]
-#[case::spread_1e_3(1e-3)]
-#[case::spread_1(1.0)]
-fn a_settled_dld_path_is_not_reported(#[case] spread: f64) {
-    let n = 5000;
-    let (row_ptrs, columns, values) = dld(n, &path(n), spread, 0);
-    let policy = ScalingPolicy::new(1e-9, 6144).expect("a valid policy");
-    let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
-    let block = only(&factor);
-    assert_eq!(factor.clamps(), [], "spread {spread:e}");
-    assert!(!block.grounding_unproven(), "spread {spread:e}");
-    assert!(block.floats(), "spread {spread:e}");
-}
-
-/// The path above, unsettled at the default 2048 steps: a reduction under 6144 settles whatever `Config` factors it.
+/// A `D L D` path a reduction of 8 steps leaves unsettled: the scaling is the reduction's, whatever `Config` factors it.
 #[test]
 fn a_reduction_keeps_its_own_scaling_when_factored() {
     let n = 5000;
     let (row_ptrs, columns, values) = dld(n, &path(n), 1.0, 0);
     let csr = CsrRef::new(n, &row_ptrs, &columns, &values).expect("valid shape");
-    let unsettled = factorize(csr).expect("admitted");
-    assert!(only(&unsettled).grounding_unproven());
-    let [clamp] = &unsettled.clamps()[..] else {
-        panic!("one clamp: {:?}", unsettled.clamps())
+    let outcome = |policy| {
+        let factor: ApproxInverse = Sgdd::reduce(csr, policy, Threads::All, none())
+            .expect("admitted")
+            .factor(Config::default(), Threads::All, none())
+            .unwrap();
+        let block = only(&factor);
+        let unsettled = block.clamp().map(|c| c.scaling) == Some(ScalingOutcome::Unsettled);
+        assert_eq!(block.grounding_unproven(), unsettled);
+        unsettled
     };
-    assert_eq!(clamp.scaling, ScalingOutcome::Unsettled, "{clamp:?}");
-    let scaling = ScalingPolicy::new(1e-9, 6144).expect("a valid policy");
-    let factor = Sgdd::reduce(csr, scaling, Threads::All, none())
-        .expect("admitted")
-        .factor(Config::default(), Threads::All, none())
-        .unwrap();
-    assert_eq!(factor.clamps(), []);
-    assert!(!only(&factor).grounding_unproven());
+    let tolerance = ScalingPolicy::default().tolerance();
+    assert!(outcome(ScalingPolicy::new(tolerance, 8).expect("valid")));
+    assert!(!outcome(ScalingPolicy::default()));
 }
 
-/// A rounded `D L D` triangle whose `y = 1` certifies at eigen-residual `7.7e-15`, past the band: one Noda step already meets INI 1's tolerance, and only a polish settles it; kept, row 0's `7.3e-15` surplus grounded it.
+/// A `D L D` triangle, each entry rounded.
 fn rounded_triangle() -> (Vec<u32>, Vec<u32>, Vec<f64>) {
     let (b, c) = (8.000_000_000_000_12, 18.000_000_000_000_27);
     let off = -6.000_000_000_000_179;
@@ -136,61 +126,294 @@ fn rounded_triangle() -> (Vec<u32>, Vec<u32>, Vec<f64>) {
     (vec![0, 3, 6, 9], vec![0, 1, 2, 0, 1, 2, 0, 1, 2], values)
 }
 
-/// `k × k` grid, each vertex's right then down edge, `D` and weights log-uniform over `[2^-bits, 1)`, off-diagonals raised by `1 + η`: `D L_w D` with `ρ(N) = 1 + η`.
-fn weighted_raised(k: usize, eta: f64, bits: u32, seed: u64) -> (Vec<u32>, Vec<u32>, Vec<f64>) {
-    let n = k * k;
-    let right = |v: usize| (v % k + 1 < k).then_some((v, v + 1));
-    let down = |v: usize| (v + k < n).then_some((v, v + k));
-    let edges: Vec<_> = (0..n).flat_map(|v| [right(v), down(v)]).flatten().collect();
-    let mut lcg = Lcg(seed.wrapping_mul(2_654_435_761).wrapping_add(17));
-    let d: Vec<f64> = (0..n).map(|_| log_uniform(&mut lcg, bits)).collect();
-    let weights: Vec<f64> = edges.iter().map(|_| log_uniform(&mut lcg, bits)).collect();
-    congruent_laplacian(&d, &edges, &weights, eta)
-}
-
-/// Settled within 16ε, then `F·A·F` rounds a few ε more: this grid's 17.3ε is rounding, not a deficit. The singular wide-weight grid left Noda steps no budget to settle in until they handed over near it.
+/// The default budget certifies each: no row short by more than the tolerance, whatever the entries' range or `T`, and a tail whose rows stay far inside dominance.
 #[rstest]
 #[case::grid(dld(22 * 22, &grid(22), 1e-3, 30))]
+#[case::path(dld(5000, &path(5000), 1.0, 0))]
 #[case::triangle(rounded_triangle())]
-#[case::singular_wide_weights(weighted_raised(30, 0.0, 18, 1))]
-fn a_settled_scaling_with_rounding_deficit_is_not_clamped(
+#[case::wide_weights(weighted_dld(30 * 30, &grid(30), 6, 0))]
+#[case::dominant_tail(dominant_tail(30, 40, 1e-12, 3e-10))]
+fn the_default_policy_certifies_its_tolerance(
     #[case] (row_ptrs, columns, values): (Vec<u32>, Vec<u32>, Vec<f64>),
 ) {
-    let factor = reduce(&row_ptrs, &columns, &values).expect("admitted");
-    let block = only(&factor);
-    assert_eq!(factor.clamps(), []);
-    assert!(!block.grounding_unproven());
-    assert!(block.floats());
+    let tolerance = ScalingPolicy::default().tolerance();
+    let narrow: Vec<f32> = values.iter().map(|&v| v as f32).collect();
+    let wide = reduce(&row_ptrs, &columns, &values).expect("admitted");
+    let narrow = reduce(&row_ptrs, &columns, &narrow).expect("admitted");
+    let clamps = [
+        (wide.clamps(), f64::EPSILON),
+        (narrow.clamps(), f64::from(f32::EPSILON)),
+    ];
+    for (clamps, epsilon) in clamps {
+        for clamp in clamps {
+            let report = (clamp.scaling, clamp.violation);
+            assert_eq!(report.0, ScalingOutcome::Certified, "{report:?}");
+            assert!(report.1 <= tolerance + 64.0 * epsilon, "{report:?}");
+        }
+    }
 }
 
-/// Ranked by violation, a stall restart resumed from a stale best, adopted nothing, and gave up at 3568 of the budget.
-#[test]
-fn a_weighted_grid_settles_after_a_stall_restart() {
-    let k = 24;
-    let (row_ptrs, columns, values) = weighted_dld(k * k, &grid(k), 24, 2);
-    let policy = ScalingPolicy::new(1e-9, 8000).expect("a valid policy");
+/// `A = D (L + g e₀e₀ᵀ) D` of a grid, and as `D L D` with one edge's sign flipped, both far nearer singular than the tolerance: `u = D⁻¹1` has energy `g`, or `4` across the flipped edge. The factor of an exact elimination keeps it, so `b = A u` responds by `bᵀA⁻¹b = uᵀb`; the deficits clamped, or the surplus grounded, on their own would each cost a ground's. Across a flipped edge there is enough to pay for the clamps, whose surplus stays whole.
+#[rstest]
+#[case::grounded(Some(1e-2), 3e-4, false)]
+#[case::grounded_f32(Some(1e-1), 3e-4, true)]
+#[case::frustrated(None, 1e-3, false)]
+fn a_scaling_stopped_early_keeps_the_blocks_energy(
+    #[case] ground: Option<f64>,
+    #[case] tolerance: f64,
+    #[case] narrow: bool,
+) {
+    let k = 20;
+    let mut graph = common::grid::grid(k, k);
+    let energy = match ground {
+        Some(g) => {
+            graph.ground[0] = g;
+            g
+        }
+        None => {
+            let middle = graph.n / 2 + k / 2;
+            let flipped = (graph.edges.iter_mut()).find(|e| (e.a, e.b) == (middle, middle + 1));
+            flipped.expect("an edge").positive = true;
+            4.0
+        }
+    };
+    let response = match narrow {
+        false => exact_response::<f64>(&graph, tolerance),
+        true => exact_response::<f32>(&graph, tolerance),
+    };
+    let ratio = response / energy;
+    assert!((ratio - 1.0).abs() < 0.1, "{ratio}");
+}
+
+/// `D`, 1 to 3, for [`congruent`].
+fn one_to_three(n: usize) -> Vec<f64> {
+    let d = |i: usize| 1.0 + ((7919 * i) % 1000) as f64 / 500.0;
+    (0..n).map(d).collect()
+}
+
+/// `bᵀM̃⁻¹b` of an exact elimination of `D A D` scaled to `tolerance`, checked to have stopped early, `b = D A 1` its product with `D⁻¹1`.
+fn exact_response<T: Real>(graph: &Graph, tolerance: f64) -> f64 {
+    let d = one_to_three(graph.n);
+    let (row_ptrs, columns, values) = congruent::<T>(graph, &d);
+    let csr = CsrRef::new(graph.n, &row_ptrs, &columns, &values).expect("valid shape");
+    let policy = ScalingPolicy::new(tolerance, 1000).expect("valid");
+    let factor = factorize_with(csr, dense(), policy).expect("admitted");
+    let clamp = only(&factor).clamp().expect("rows short of dominance");
+    assert!(
+        clamp.violation > tolerance / 10.0,
+        "stopped early: {clamp:?}"
+    );
+    let b: Vec<T> = (graph.apply(&vec![1.0; graph.n]).iter().zip(&d))
+        .map(|(r, d)| T::from(r * d).expect("in range"))
+        .collect();
+    let x = factor.solve(&b).expect("solves");
+    let product = |(b, x): (&T, &T)| b.to_f64().expect("finite") * x.to_f64().expect("finite");
+    b.iter().zip(&x).map(product).sum()
+}
+
+/// A grid of rows dominant by 1%, ten of them at a fifth of their diagonal: `1ᵀM1 < 0` refutes it, so no energy is there to keep. Grounded by one, the clamped factor answered with the constant mode, at `1e12`.
+#[rstest]
+fn a_refuted_block_keeps_its_grounds(#[values(128)] max_iterations: usize) {
+    let n = 400;
+    let (row_ptrs, columns, mut values) = dld(n, &grid(20), 1.0, 0);
+    for i in 0..n {
+        let row = row_ptrs[i] as usize..row_ptrs[i + 1] as usize;
+        let k = row.clone().find(|&k| columns[k] as usize == i);
+        values[k.expect("a diagonal")] *= if i % 40 == 10 { 0.2 } else { 1.01 };
+    }
+    let policy = ScalingPolicy::new(3e-5, max_iterations).expect("valid");
     let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
-    assert!(!only(&factor).grounding_unproven());
+    let clamp = only(&factor).clamp().expect("clamped");
+    assert_eq!(clamp.scaling, ScalingOutcome::Refuted, "{clamp:?}");
+    let x = factor.solve(&vec![1.0; n]).expect("solves");
+    let peak = x.iter().fold(0.0f64, |peak, x| peak.max(x.abs()));
+    assert!(peak < 1e3, "{peak:e}");
 }
 
-/// A restart's CG could not beat best's eigen-residual within its patience; ending there gave up at 5144 of 12000.
-#[test]
-fn a_stall_before_any_adoption_keeps_iterating() {
-    let k = 30;
-    let (row_ptrs, columns, values) = weighted_dld(k * k, &grid(k), 24, 14);
-    let policy = ScalingPolicy::new(1e-9, 12_000).expect("a valid policy");
-    let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
-    assert!(!only(&factor).grounding_unproven());
+/// Two `D L D` grids joined by one weak edge, the second grounded at every vertex. The first is near singular, so its rows miss balance by the tolerance and clamp, and the energy that adds is its own: taken out of every ground alike it cost the second grid its grounds, and PCG 119 iterations for 34.
+#[rstest]
+#[case::strong(1.0, 1e-4)]
+#[case::weak(0.1, 1e-6)]
+fn a_near_singular_region_leaves_the_grounds_beside_it(#[case] ground: f64, #[case] joint: f64) {
+    let grid = common::grid::grid(60, 60);
+    let m = grid.n;
+    let beside = (grid.edges.iter()).map(|e| Edge::negative(e.a + m, e.b + m, e.weight));
+    let mut edges = grid.edges.clone();
+    edges.extend(beside.chain([Edge::negative(m - 1, m, joint)]));
+    let mut graph = Graph::new(2 * m, edges);
+    graph.ground[m..].fill(ground);
+    let (row_ptrs, columns, values) = congruent(&graph, &one_to_three(graph.n));
+    let csr = CsrRef::new(graph.n, &row_ptrs, &columns, &values).expect("valid shape");
+    let factor = factorize_with(csr, Config::default(), ScalingPolicy::default());
+    let factor = factor.expect("admitted");
+    assert!(only(&factor).clamp().is_some(), "the scaling stopped early");
+    let b: Vec<f64> = (0..graph.n).map(|i| (i % 5) as f64 - 2.0).collect();
+    let times = |x: &[f64]| times(&row_ptrs, &columns, &values, x);
+    let iterations = pcg_iterations(times, |r| factor.solve(r).unwrap(), &b, 1e-8, 1000);
+    assert!(iterations.is_some_and(|it| it <= 55), "{iterations:?}");
 }
 
-/// A settled eigen-residual is relative to the Perron vector's peak, so a row at `μ_i` may sit `band/μ_i` off.
+/// A path of three with a clamp and its own surplus, joined by `1e-13` to a grounded pair: the clamp is its region's to pay. Taken from the pair, whose grounds are the smaller, it left the pair singular but for the joint.
 #[test]
-fn a_settled_scaling_with_an_uneven_perron_vector_is_not_clamped() {
-    let k = 30;
-    let (row_ptrs, columns, values) = weighted_dld(k * k, &grid(k), 10, 0);
+fn a_clamp_is_paid_in_its_own_region() {
+    let ground = [2e-5, -2e-5, 1e-6, 2e-6, 2e-6];
+    let weights = [1.0, 1.0, 1e-13, 1.0];
+    let edges = (0..4).map(|i| Edge::negative(i, i + 1, weights[i]));
+    let mut graph = Graph::new(5, edges.collect());
+    graph.ground.copy_from_slice(&ground);
+    let (row_ptrs, columns, values) = graph.csr(false);
+    let csr = CsrRef::new(5, &row_ptrs, &columns, &values).expect("valid shape");
+    let factor = factorize_with(csr, dense(), ScalingPolicy::default()).expect("admitted");
+    let x = factor.solve(&[0.0, 0.0, 0.0, 1.0, 1.0]).expect("solves");
+    let ratio = x[3] * 2e-6;
+    assert!((ratio - 1.0).abs() < 1e-3, "{ratio:e}");
+    let x = factor.solve(&[1.0, 1.0, 1.0, 0.0, 0.0]).expect("solves");
+    let ratio = x[0] * 1e-6 / 3.0;
+    assert!((ratio - 1.0).abs() < 1e-3, "{ratio:e}");
+}
+
+/// Hangs a copy of `part` into `graph` at vertex `at`, by an edge from `(vertex, weight)` to its first one, every row of it grounded by `ground`.
+fn hang(graph: &mut Graph, part: &Graph, at: usize, (from, joint): (usize, f64), ground: f64) {
+    graph.edges.push(Edge::negative(from, at, joint));
+    let edges = part.edges.iter();
+    (graph.edges).extend(edges.map(|e| Edge::negative(e.a + at, e.b + at, e.weight)));
+    graph.ground[at..at + part.n].fill(ground);
+}
+
+/// A singular grid with 400 small ones hung from it by weak edges, each grounded over its own two decades under the tolerance. Taken from every ground at one level, the clamps' energy left most of the small grids none, and PCG past 1000 iterations; paid within each it takes 43.
+#[test]
+fn small_grounds_outlast_the_clamps_of_weakly_joined_regions() {
+    let mut lcg = Lcg(11);
+    let mut decades = |most: f64| most * 10f64.powf(-2.0 * lcg.unit());
+    let core = common::grid::grid(100, 100);
+    let hung = common::grid::grid(5, 5);
+    let mut graph = Graph::new(core.n + 400 * hung.n, core.edges.clone());
+    for k in 0..400 {
+        let at = core.n + k * hung.n;
+        hang(&mut graph, &hung, at, (k, decades(1e-8)), decades(1e-4));
+    }
+    let (row_ptrs, columns, values) = congruent(&graph, &one_to_three(graph.n));
+    let csr = CsrRef::new(graph.n, &row_ptrs, &columns, &values).expect("valid shape");
+    let factor = factorize_with(csr, Config::default(), ScalingPolicy::default());
+    let factor = factor.expect("admitted");
+    let b: Vec<f64> = (0..graph.n).map(|i| (i % 5) as f64 - 2.0).collect();
+    let times = |x: &[f64]| times(&row_ptrs, &columns, &values, x);
+    let iterations = pcg_iterations(times, |r| factor.solve(r).unwrap(), &b, 1e-8, 1000);
+    assert!(iterations.is_some_and(|it| it <= 65), "{iterations:?}");
+}
+
+/// PCG's iterations on `graph` as it stands, its rows within the tolerance, so clamped without a step.
+fn iterations_as_given(graph: &Graph) -> Option<usize> {
+    let (row_ptrs, columns, values) = graph.csr(false);
+    let csr = CsrRef::new(graph.n, &row_ptrs, &columns, &values).expect("valid shape");
+    let factor = factorize_with(csr, dense(), ScalingPolicy::default()).expect("admitted");
+    let clamp = only(&factor).clamp().expect("rows short of dominance");
+    assert_eq!(clamp.scaling, ScalingOutcome::Certified, "{clamp:?}");
+    let mut lcg = Lcg(7);
+    let b: Vec<f64> = (0..graph.n).map(|_| lcg.unit() - 0.5).collect();
+    let apply = |x: &[f64]| graph.apply(x);
+    pcg_iterations(apply, |r| factor.solve(r).unwrap(), &b, 1e-8, 1000)
+}
+
+/// What one clique owes another holds: the 256 edges between them carry it 250 times over, one alone but half. 60 small grounded regions hang on by `1e-8`, and paid for the rest when only one edge counted.
+#[test]
+fn a_clamp_is_paid_through_all_ways_together() {
+    let (side, regions) = (16, 60);
+    let hung = common::grid::grid(5, 5);
+    let mut lcg = Lcg(9);
+    let pairs = (0..2 * side).flat_map(|b| (0..b).map(move |a| (a, b)));
+    let weight = |a, b| {
+        if (a < side) == (b < side) {
+            4096.0
+        } else {
+            1.984375
+        }
+    };
+    let edges = pairs.map(|(a, b)| Edge::negative(a, b, weight(a, b)));
+    let mut graph = Graph::new(2 * side + regions * hung.n, edges.collect());
+    graph.ground[..side].fill(-0.125);
+    graph.ground[side..2 * side].fill(0.126);
+    for k in 0..regions {
+        let at = 2 * side + k * hung.n;
+        let ground = 1e-6 * 10f64.powf(-lcg.unit());
+        hang(&mut graph, &hung, at, (k % side, 1e-8), ground);
+    }
+    let iterations = iterations_as_given(&graph);
+    assert!(iterations.is_some_and(|it| it <= 8), "{iterations:?}");
+}
+
+/// A frustrated triangle, definite by its signs, joined by `1e-13` to a pair near singular but for its own ground `3e-5`. The triangle's rows miss by `2e-5`: energy of `|A|`, not of `A`, so the pair's ground is not what pays for it.
+#[test]
+fn a_frustrated_block_keeps_its_grounds() {
+    let (t, p, joint) = (0.50001, -0.99997, -1e-13);
+    let a = [
+        [1.0, t, t, 0.0, 0.0],
+        [t, 1.0, t, 0.0, 0.0],
+        [t, t, 1.0, joint, 0.0],
+        [0.0, 0.0, joint, 1.0, p],
+        [0.0, 0.0, 0.0, p, 1.0],
+    ];
+    let dense: Vec<Vec<f64>> = a.iter().map(|row| row.to_vec()).collect();
+    let (row_ptrs, columns, values) = dense_csr(&dense);
     let factor = reduce(&row_ptrs, &columns, &values).expect("admitted");
-    assert_eq!(factor.clamps(), []);
-    assert!(!only(&factor).grounding_unproven());
+    let x = factor.solve(&[0.0, 0.0, 0.0, 1.0, 1.0]).expect("solves");
+    let ratio = x[3] * (1.0 + p);
+    assert!((ratio - 1.0).abs() < 0.1, "{ratio:e}");
+}
+
+/// A singular `D L D`, eliminated exactly, is grounded, not floated: a solve in its range is off by no more than the scaling's tolerance makes it, so a tight one solves directly. Measured `1e-2` and `2e-5`, then `2e-14` at most.
+#[rstest]
+#[case::grid(grid(22), 22 * 22, ScalingPolicy::default(), 5e-2)]
+#[case::path(path(1000), 1000, ScalingPolicy::default(), 5e-2)]
+#[case::tight_grid(grid(22), 22 * 22, tight(), 1e-9)]
+#[case::tight_path(path(1000), 1000, tight(), 1e-9)]
+fn a_scaled_singular_block_solves_in_its_range(
+    #[case] edges: Vec<(usize, usize)>,
+    #[case] n: usize,
+    #[case] policy: ScalingPolicy,
+    #[case] most: f64,
+) {
+    let (row_ptrs, columns, values) = dld(n, &edges, 1.0, 0);
+    let csr = CsrRef::new(n, &row_ptrs, &columns, &values).expect("valid shape");
+    let factor = factorize_with(csr, dense(), policy).expect("admitted");
+    assert!(!only(&factor).floats());
+    let times = |x: &[f64]| times(&row_ptrs, &columns, &values, x);
+    let b = times(&(0..n).map(|i| (i % 5) as f64 - 2.0).collect::<Vec<_>>());
+    let relative = relative_residual(&times(&factor.solve(&b).expect("solves")), &b);
+    assert!(relative <= most, "{relative:e}");
+}
+
+/// Scaled to rounding, a singular block's `1ᵀM1` is rounding too, of either sign: grounded at that, its factor would answer rounding in `r` with the null vector, and PCG stall, as it does on seed 1; with the floor these take 28 to 31.
+#[test]
+fn a_ground_at_rounding_does_not_stall_pcg() {
+    let k = 60;
+    let (n, edges) = (k * k, grid(k));
+    for seed in 0..8 {
+        let (row_ptrs, columns, values) = weighted_dld(n, &edges, 6, seed);
+        let factor = reduce_with(&row_ptrs, &columns, &values, tight()).expect("admitted");
+        let times = |x: &[f64]| times(&row_ptrs, &columns, &values, x);
+        let b = times(&(0..n).map(|i| (i % 5) as f64 - 2.0).collect::<Vec<_>>());
+        let iterations = pcg_iterations(times, |r| factor.solve(r).unwrap(), &b, 1e-10, 1000);
+        assert!(
+            iterations.is_some_and(|it| it <= 60),
+            "seed {seed}: {iterations:?}"
+        );
+    }
+}
+
+/// `A x` of a CSR.
+fn times<I: PrimInt>(row_ptrs: &[I], columns: &[I], values: &[f64], x: &[f64]) -> Vec<f64> {
+    let at = |i: I| i.to_usize().expect("an index");
+    let row = |w: &[I]| {
+        let row = at(w[0])..at(w[1]);
+        row.map(|k| values[k] * x[at(columns[k])]).sum()
+    };
+    row_ptrs.windows(2).map(row).collect()
+}
+
+/// A scaling run until its rows sit at rounding.
+fn tight() -> ScalingPolicy {
+    ScalingPolicy::new(1e-13, 100_000).expect("valid")
 }
 
 /// A `k × k` `D L D` grid with its edges raised by `1 + η`, so `ρ(N) = 1 + η`.
@@ -207,6 +430,15 @@ fn raised(k: usize, eta: f64) -> (Vec<u32>, Vec<u32>, Vec<f64>) {
     (row_ptrs, columns, values)
 }
 
+/// As [`raised`], the weights over `[2^-8, 1)`.
+fn raised_weights(k: usize, eta: f64) -> (Vec<u32>, Vec<u32>, Vec<f64>) {
+    let mut lcg = Lcg(17);
+    let edges = grid(k);
+    let d: Vec<f64> = (0..k * k).map(|_| 1.0 + lcg.unit()).collect();
+    let weights: Vec<f64> = edges.iter().map(|_| log_uniform(&mut lcg, 8)).collect();
+    congruent_laplacian(&d, &edges, &weights, eta)
+}
+
 /// The one clamp of an input under the default policy, as `(scaling, violation)`.
 fn only_clamp(
     (row_ptrs, columns, values): (Vec<u32>, Vec<u32>, Vec<f64>),
@@ -218,29 +450,80 @@ fn only_clamp(
     (clamp.scaling, clamp.violation)
 }
 
-/// `ρ(N) = 1 + η` within the tolerance: certified, its clamp `ρ − 1` up to rounding (#341). Below half the tolerance the first solve certified, then a shift pinned under `ρ` clamped `957×` that on grid64; above it the first shift sits under `ρ` and the block ended unsettled.
-/// Wide weights: a Noda `y` with a lower top but a larger eigen-residual was ranked out, leaving a clamp of `3.1 η`.
+/// `ρ(N) = 1 + η`: certified while within the tolerance, also past the shift `1 + tolerance/2`, where no exact `y` is positive; refuted past it, its clamp near `ρ − 1`.
 #[rstest]
-#[case::below_half_tolerance(raised(64, 1e-12), 1e-12)]
-#[case::above_half_tolerance(raised(64, 7e-10), 7e-10)]
-#[case::wide_below_half_tolerance(raised(150, 1e-12), 1e-12)]
-#[case::wide_weights(weighted_raised(30, 3e-14, 12, 2), 3e-14)]
-fn a_block_within_the_tolerance_is_clamped_by_its_excess(
+#[case::within(raised(64, 1e-9), ScalingOutcome::Certified, 3e-5)]
+#[case::below_the_shift(raised(64, 1.4e-5), ScalingOutcome::Certified, 3e-5)]
+#[case::above_the_shift(raised(64, 2.5e-5), ScalingOutcome::Certified, 3e-5)]
+#[case::past_the_tolerance(raised(16, 4e-5), ScalingOutcome::Refuted, 6e-5)]
+fn a_block_past_dominance_is_judged_by_the_tolerance(
     #[case] input: (Vec<u32>, Vec<u32>, Vec<f64>),
-    #[case] eta: f64,
+    #[case] outcome: ScalingOutcome,
+    #[case] most: f64,
 ) {
     let report = only_clamp(input);
-    assert_eq!(report.0, ScalingOutcome::Certified, "{report:?}");
-    assert!(report.1 <= eta + 64.0 * f64::EPSILON, "{report:?}");
+    assert_eq!(report.0, outcome, "{report:?}");
+    assert!(report.1 <= most + 64.0 * f64::EPSILON, "{report:?}");
 }
 
-/// `ρ(N) = 1 + η` just past the tolerance: refuted, its clamp near `ρ − 1`; a Rayleigh quotient that refuted inside a Noda step dropped it and kept a clamp of `2.4e-6`.
+/// `ρ(N)` past the shift `1 + tolerance/2` by as little as rounding, or past the tolerance by a third: the first solve breaks down or settles on no certificate, and starting over from where it stood ends both, far from the budget.
+#[rstest]
+#[case::at_the_shift(raised(30, 5e-14), 1e-13, ScalingOutcome::Certified, 1e-13)]
+#[case::past_the_shift(raised(30, 7e-14), 1e-13, ScalingOutcome::Certified, 1e-13)]
+#[case::below_the_tolerance(raised(30, 9e-14), 1e-13, ScalingOutcome::Certified, 1e-13)]
+#[case::past_the_tolerance(raised_weights(16, 4e-5), 3e-5, ScalingOutcome::Refuted, 2e-4)]
+#[case::past_the_tolerance_wide(raised_weights(64, 4e-5), 3e-5, ScalingOutcome::Refuted, 2e-4)]
+fn a_solve_past_its_shift_starts_over(
+    #[case] (row_ptrs, columns, values): (Vec<u32>, Vec<u32>, Vec<f64>),
+    #[case] tolerance: f64,
+    #[case] outcome: ScalingOutcome,
+    #[case] most: f64,
+) {
+    let policy = ScalingPolicy::new(tolerance, 20_000).expect("valid");
+    let csr = CsrRef::new(row_ptrs.len() - 1, &row_ptrs, &columns, &values).expect("valid");
+    let sgdd = Sgdd::reduce(csr, policy, Threads::ONE, none()).expect("admitted");
+    let component = sgdd.components().next().expect("one block");
+    let ScaleVector::PerronVector { iterations, .. } = component.scale_vector() else {
+        panic!("scaled by its Perron vector")
+    };
+    let clamp = component.clamp().expect("rows short of dominance");
+    let report = (clamp.scaling, clamp.violation, iterations);
+    assert_eq!(report.0, outcome, "{report:?}");
+    assert!(report.1 <= most + 64.0 * f64::EPSILON, "{report:?}");
+    assert!(iterations < 500, "{report:?}");
+}
+
+/// `ρ(N) = 1 + 2e-5`, within the tolerance, on a path near a quarter of `f64::MAX`: the start's `yᵀNy` overflowed, and an infinite quotient refuted it.
 #[test]
-fn a_block_just_past_the_tolerance_is_clamped_near_its_excess() {
-    let eta = 1.1e-9;
-    let report = only_clamp(raised(16, eta));
-    assert_eq!(report.0, ScalingOutcome::Refuted, "{report:?}");
-    assert!(report.1 <= 2.0 * eta, "{report:?}");
+fn a_quotient_out_of_range_refutes_nothing() {
+    let scale = f64::MAX * 0.099999;
+    let q = [1.00002, 1.0, 1.0, 1.0, 1.0, 1.0];
+    let mut a = vec![vec![0.0; 6]; 6];
+    for (i, j) in path(6) {
+        a[i][i] += scale * q[i] * q[i];
+        a[j][j] += scale * q[j] * q[j];
+        a[i][j] = -scale * 1.00002 * q[i] * q[j];
+        a[j][i] = a[i][j];
+    }
+    let (row_ptrs, columns, values) = dense_csr(&a);
+    let policy = ScalingPolicy::new(3e-5, 0).expect("valid");
+    let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
+    let clamp = only(&factor).clamp().expect("rows short of dominance");
+    assert_eq!(clamp.scaling, ScalingOutcome::Unsettled, "{clamp:?}");
+}
+
+/// Diagonals from `2^-800` to `2^700`: the identity's `√d` brought to a peak of `1` underflowed each product, took ratios of `0` for a certificate and left `M` no edge.
+#[test]
+fn a_wide_diagonal_keeps_its_start_in_range() {
+    let (a, b) = (2f64.powi(-800), 2f64.powi(700));
+    let dense = vec![
+        vec![a, -1.5 * a, 0.0],
+        vec![-1.5 * a, 4.0 * a, -a],
+        vec![0.0, -a, b],
+    ];
+    let (row_ptrs, columns, values) = dense_csr(&dense);
+    let factor = reduce(&row_ptrs, &columns, &values).expect("admitted");
+    assert_eq!(only(&factor).clamp(), None);
 }
 
 /// A `k × k` unit grid with its edges raised by `1 + η`, a path of `l` vertices hung from vertex 0 by weight `w`, each tail row's diagonal `4×` its off-diagonal sum, all as `D A D`: the tail's Perron components fall to `1e-21` and below, so `low` stays near `0.2`.
@@ -281,68 +564,6 @@ fn dominant_tail(k: usize, l: usize, w: f64, eta: f64) -> (Vec<u32>, Vec<u32>, V
         row_ptrs.push(columns.len() as u32);
     }
     (row_ptrs, columns, values)
-}
-
-/// `ρ(N) = 1 + η` proven past the band, whatever eigen-residual some `y` shows: not settled, and certified where clamped. Codex's `f32` star `N = [[0, a, a], [a, 0, 0], [a, 0, 0]]` has a `y` with eigen-residual under the band and `ρ − 1 = 2.09e-6`; the grid's dominant tail kept `low` near `0.2`, so the endgame ran to the budget.
-#[test]
-fn a_block_proven_past_the_band_is_not_settled() {
-    let a = 0.707_108_259_201_049_8_f64 as f32;
-    let values = [1.0, -a, -a, -a, 1.0, -a, 1.0];
-    let policy = ScalingPolicy::new(1e-3, 2048).expect("a valid policy");
-    let star =
-        reduce_with(&[0, 3, 5, 7], &[0, 1, 2, 0, 1, 0, 2], &values, policy).expect("admitted");
-    // Within `f32`'s row band, so no clamp: only the float decision is left unproven.
-    assert_eq!(star.clamps(), []);
-    assert!(only(&star).grounding_unproven());
-    let eta = 3e-10;
-    let (row_ptrs, columns, values) = dominant_tail(30, 40, 1e-12, eta);
-    let tail = reduce(&row_ptrs, &columns, &values).expect("admitted");
-    let [clamp] = &tail.clamps()[..] else {
-        panic!("one clamp: {} of them", tail.clamps().len())
-    };
-    let report = (clamp.scaling, clamp.violation);
-    assert_eq!(report.0, ScalingOutcome::Certified, "{report:?}");
-    assert!(report.1 <= eta + 64.0 * f64::EPSILON, "{report:?}");
-    assert!(only(&tail).grounding_unproven());
-    // Codex's `f64` triangle, `ρ − 1 ≈ 4.9e-15`: its floor passed `1 + band` at step 86 of an endgame that ran to the budget.
-    let (x, y, z) = (
-        -0.730_319_049_786_269_3,
-        -0.067_578_704_168_472_17,
-        -0.632_190_571_245_819_9,
-    );
-    let values = [1.0, x, y, x, 1.0, z, y, z, 1.0];
-    let policy = ScalingPolicy::new(1e-9, 1024).expect("a valid policy");
-    let triangle = reduce_with(&[0, 3, 6, 9], &[0, 1, 2, 0, 1, 2, 0, 1, 2], &values, policy)
-        .expect("admitted");
-    let [clamp] = &triangle.clamps()[..] else {
-        panic!("one clamp: {} of them", triangle.clamps().len())
-    };
-    let report = (clamp.scaling, clamp.violation);
-    assert_eq!(report.0, ScalingOutcome::Certified, "{report:?}");
-    assert!(report.1 <= 4.9e-15 + 64.0 * f64::EPSILON, "{report:?}");
-    assert!(only(&triangle).grounding_unproven());
-}
-
-/// `f32` rounds a singular block's `ρ(N)` ulps past `1`, so only a bracket within the `16ε` band certifies; under `1e-9` these spent 2048 steps and reported.
-#[rstest]
-#[case::path(path(1000), 1)]
-#[case::grid(grid(30), 0)]
-fn a_settled_f32_scaling_is_judged_against_its_band(
-    #[case] edges: Vec<(usize, usize)>,
-    #[case] seed: u64,
-) {
-    let n = edges
-        .iter()
-        .map(|&(i, j)| i.max(j) + 1)
-        .max()
-        .expect("edges");
-    let (row_ptrs, columns, values) = weighted_dld(n, &edges, 10, seed);
-    let values: Vec<f32> = values.iter().map(|&v| v as f32).collect();
-    let factor = reduce(&row_ptrs, &columns, &values).expect("admitted");
-    let block = only(&factor);
-    assert_eq!(factor.clamps(), []);
-    assert!(!block.grounding_unproven());
-    assert!(block.floats());
 }
 
 /// A null vector spanning `2^28` puts `μ²` across `2^112`, past `f32`'s range when peaked at `1`; every entry of `V` is in range.
@@ -542,10 +763,7 @@ fn a_rounding_row_beside_a_stated_ground_is_not_kept(#[case] seed: u64) {
 #[test]
 fn a_policy_reports_what_it_was_built_from() {
     let default = ScalingPolicy::default();
-    assert_eq!(
-        (default.tolerance(), default.max_iterations()),
-        (1e-9, 2048)
-    );
+    assert_eq!((default.tolerance(), default.max_iterations()), (3e-5, 256));
     let policy = ScalingPolicy::new(0.25, 7).expect("a valid policy");
     assert_eq!((policy.tolerance(), policy.max_iterations()), (0.25, 7));
 }
@@ -637,10 +855,10 @@ fn a_bipartite_block_names_the_stored_row_in_the_callers_numbering() {
     );
 }
 
-/// Every CG step of the scaling, the Noda approach's and the polish's alike, is a safe point: past the tolerance, a Rayleigh quotient refutes inside a Noda step.
+/// Every CG step of the scaling is a safe point, certified or refuted.
 #[rstest]
-#[case::noda(raised(16, 1.1e-9))]
-#[case::polish(raised(64, 7e-10))]
+#[case::certified(raised(64, 7e-10))]
+#[case::refuted(raised(16, 4e-5))]
 fn every_scaling_step_is_a_safe_point(
     #[case] (row_ptrs, columns, values): (Vec<u32>, Vec<u32>, Vec<f64>),
 ) {

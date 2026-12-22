@@ -87,13 +87,6 @@ impl Bracket {
         self.low > ceiling
     }
 
-    /// `ρ < 1` proven, or `y` a Perron vector of `ρ = 1` to rounding, which a floor past `1 + band` rules out: no later `y` moves the float decision.
-    fn settled(&self, tolerance: f64, band: f64) -> bool {
-        // Not the width, which never closes once `y` has components below `ε` (Li & Li, arXiv:2111.12642 §3).
-        self.certifies(tolerance) && self.high < 1.0 - band
-            || self.open(tolerance, band) && self.eigen_residual <= band
-    }
-
     /// Certified with `ρ ≤ 1 + band` still open: only then can `y` settle as a Perron vector of `ρ = 1`, or its Rayleigh quotient decide that.
     fn open(&self, tolerance: f64, band: f64) -> bool {
         self.certifies(tolerance) && self.floor <= 1.0 + band
@@ -171,30 +164,20 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
         })
     }
 
-    /// `α = 1 + tolerance/2` until a step certifies or refutes (as `M⁻¹𝟙` does: Ahmadinejad et al., arXiv:1810.02348 §3.1); unless that refuted, [Noda steps](Self::noda_step) while each lowers the top and `best` is not yet near settling; then each step from the bracket's [`shift`](Bracket::shift) until it settles, refutes, or a certified `best` proves `ρ > 1 + band`, which [`settled`](Bracket::settled) excludes and no restart can refute.
+    /// Until the bracket certifies the tolerance or refutes it: `α = 1 + tolerance/2` first (as `M⁻¹𝟙` does: Ahmadinejad et al., arXiv:1810.02348 §3.1); unless that refuted, [Noda steps](Self::noda_step) while each lowers the top; then each step from the bracket's [`shift`](Bracket::shift).
     pub(super) fn run(mut self, stage: Stage<'_>) -> Result<(Vec<f64>, Scaling), Interruption> {
-        let (tolerance, band, ceiling) = (self.tolerance, self.band, self.ceiling);
-        let polished = |b: &Bracket| b.settled(tolerance, band) || b.refutes(ceiling);
-        // Hands over once the top, which bounds `ρ`, is within `64×` the band of `1` while `ρ ≤ 1 + band` is open: the polish's shift `max(1, high) + 1000ε` then sits that close to `ρ`, where main's polish is measured to settle. The approach's own measure, not `nearly_settled`'s eigen-residual; a block proven past `1 + band` keeps approaching, so its clamp falls to `ρ − 1`.
-        let near = |b: &Bracket| b.open(tolerance, band) && b.high - 1.0 <= 64.0 * band;
+        let (tolerance, ceiling) = (self.tolerance, self.ceiling);
+        let ended = |b: &Bracket| b.certifies(tolerance) || b.refutes(ceiling);
         let unit = vec![1.0; self.n.n()];
-        self.solve(1.0 + 0.5 * tolerance, unit, stage, |b| {
-            b.certifies(tolerance) || b.refutes(ceiling)
-        })?;
+        self.solve(1.0 + 0.5 * tolerance, unit, stage, ended)?;
         if !self.refuted {
-            while !polished(&self.best.1)
-                && !near(&self.best.1)
-                && self.noda_step(stage, &polished)?
-            {}
+            while !ended(&self.best.1) && self.noda_step(stage, &ended)? {}
         }
-        // Certified, `ρ ≤ high ≤ ceiling` cannot refute, and a floor past `1 + band` cannot settle; uncertified, a restart may still certify or refute.
-        let finished =
-            |b: &Bracket| polished(b) || b.certifies(tolerance) && !b.open(tolerance, band);
-        while !self.refuted && !finished(&self.best.1) && self.iterations < self.max_iterations {
+        while !self.refuted && !ended(&self.best.1) && self.iterations < self.max_iterations {
             let (y, bracket) = &self.best;
             let peak = y.iter().copied().fold(0.0f64, f64::max);
             let rhs = y.iter().map(|&y| y / peak).collect();
-            if !self.solve(bracket.shift(), rhs, stage, finished)? {
+            if !self.solve(bracket.shift(), rhs, stage, ended)? {
                 break;
             }
             self.patience = self.patience.saturating_mul(2);
@@ -208,11 +191,8 @@ impl<'n, 'a, T: Real, I: Index> InverseIteration<'n, 'a, T, I> {
             ScalingOutcome::Unsettled
         };
         let scaling = Scaling::PerronVector {
-            band,
-            violation: bracket.violation(),
             outcome,
             iterations: self.iterations,
-            settled: bracket.settled(tolerance, band),
         };
         Ok((y, scaling))
     }

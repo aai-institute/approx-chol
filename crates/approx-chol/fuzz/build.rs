@@ -180,8 +180,8 @@ fn f64(view: View<f64>, build: Build) -> Input {
 fn case<T>(view: View<T>, build: Build) -> Case<T> {
     Case {
         view,
-        tolerance: 1e-9,
-        max_iterations: 2048,
+        tolerance: 3e-5,
+        max_iterations: 256,
         build,
     }
 }
