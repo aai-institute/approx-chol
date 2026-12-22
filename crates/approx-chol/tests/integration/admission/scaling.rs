@@ -196,8 +196,12 @@ fn exact_response<T: Real>(graph: &Graph, tolerance: f64) -> f64 {
     let d = one_to_three(graph.n);
     let (row_ptrs, columns, values) = congruent::<T>(graph, &d);
     let csr = CsrRef::new(graph.n, &row_ptrs, &columns, &values).expect("valid shape");
-    let policy = ScalingPolicy::new(tolerance, 1000).expect("valid");
-    let factor = factorize_with(csr, dense(), policy).expect("admitted");
+    // The first budget that certifies: with more, the scaling may go on past the tolerance.
+    let factor = (0..1000)
+        .map(|steps| ScalingPolicy::new(tolerance, steps).expect("valid"))
+        .map(|policy| factorize_with(csr, dense(), policy).expect("admitted"))
+        .find(|factor| !only(factor).grounding_unproven())
+        .expect("certified");
     let clamp = only(&factor).clamp().expect("rows short of dominance");
     assert!(
         clamp.violation > tolerance / 10.0,
@@ -302,13 +306,20 @@ fn small_grounds_outlast_the_clamps_of_weakly_joined_regions() {
     assert!(iterations.is_some_and(|it| it <= 65), "{iterations:?}");
 }
 
-/// PCG's iterations on `graph` as it stands, its rows within the tolerance, so clamped without a step.
+/// PCG's iterations on `graph`, the more of two: as it stands, its rows within the tolerance, so clamped without a step, and scaled on by the default policy.
 fn iterations_as_given(graph: &Graph) -> Option<usize> {
     let (row_ptrs, columns, values) = graph.csr(false);
     let csr = CsrRef::new(graph.n, &row_ptrs, &columns, &values).expect("valid shape");
-    let factor = factorize_with(csr, dense(), ScalingPolicy::default()).expect("admitted");
-    let clamp = only(&factor).clamp().expect("rows short of dominance");
+    let default = ScalingPolicy::default();
+    let as_given = ScalingPolicy::new(default.tolerance(), 0).expect("valid");
+    let clamped = factorize_with(csr, dense(), as_given).expect("admitted");
+    let clamp = only(&clamped).clamp().expect("rows short of dominance");
     assert_eq!(clamp.scaling, ScalingOutcome::Certified, "{clamp:?}");
+    let scaled = factorize_with(csr, dense(), default).expect("admitted");
+    Some(iterations_with(graph, &clamped)?.max(iterations_with(graph, &scaled)?))
+}
+
+fn iterations_with(graph: &Graph, factor: &ApproxInverse) -> Option<usize> {
     let mut lcg = Lcg(7);
     let b: Vec<f64> = (0..graph.n).map(|_| lcg.unit() - 0.5).collect();
     let apply = |x: &[f64]| graph.apply(x);

@@ -37,7 +37,7 @@ impl ScalingPolicy {
         })
     }
 
-    /// The relative dominance violation a scaling may leave a row; never below rounding. A preconditioner needs no tighter one than the default; a direct solve does, as one with a near singular block can miss much of its right-hand side. Steps grow like `1/√tolerance`.
+    /// The relative dominance violation a scaling may leave a row; never below rounding. A preconditioner needs no tighter one than the default; a direct solve does, as one with a near singular block can miss much of its right-hand side. Steps grow like `1/√tolerance`; where few reach it, the scaling goes on toward `1e-11` for at most twice as many and 16 more.
     pub fn tolerance(&self) -> f64 {
         self.tolerance
     }
@@ -101,7 +101,7 @@ pub enum ScaleVector {
     /// A Perron vector iterated until it certifies the policy's tolerance. The component is grounded, a singular one too, so its factor projects no null vector out; it floats only where no row is dominant.
     #[non_exhaustive]
     PerronVector {
-        /// The CG steps it took, `0` where the rows as given already certify, each a product with the shifted `N`: what the policy's [`max_iterations`](ScalingPolicy::max_iterations) caps. The bracket probes between them are not counted.
+        /// The CG steps it took, those past the tolerance included and `0` where the rows as given need none, each a product with the shifted `N`: what the policy's [`max_iterations`](ScalingPolicy::max_iterations) caps. The bracket probes between them are not counted.
         iterations: usize,
     },
 }
@@ -244,6 +244,9 @@ pub(super) fn null_scaling<T: Real>(
 /// How far, in `ε`, a row ratio `Σ_j|a_ij|f_j / (a_ii f_i)` may sit from `1`: rounding's, and the dominance slack's floor.
 pub(super) const RATIO_BAND: f64 = 16.0;
 
+/// The tolerance a scaling goes on to where that is cheap. Where rows miss balance by far more than their block's ground is of its trace, the factor answers with a null vector up to 1e5 times the rest at `3e-5`, and its rounding in a CG's next product, most of all in a hub's row, stalls it (#645). At `1e-9` a CG still stalled.
+const SETTLED: f64 = 1e-11;
+
 /// Scales from a positive `y` that [`perron::certify`] takes to the policy's tolerance.
 pub(super) fn relax<T: Real, I: Index>(
     off_diagonal: &OffDiagonal<T, I>,
@@ -258,13 +261,13 @@ pub(super) fn relax<T: Real, I: Index>(
         band / perron::FIRST_SHIFT
     };
     // The entries are counted, one pass, only where a count may matter.
-    let tolerance = match policy.tolerance >= least(n.n()) {
-        true => policy.tolerance,
-        false => {
-            let degree = off_diagonal.degrees().into_iter().max().unwrap_or(0);
-            policy.tolerance.max(least(degree))
-        }
+    let most = least(n.n());
+    let least = match most == least(0) || most <= policy.tolerance.min(SETTLED) {
+        true => most,
+        false => least(off_diagonal.degrees().into_iter().max().unwrap_or(0)),
     };
-    let (y, vector) = perron::certify(&n, tolerance, policy.max_iterations, stage)?;
+    let tolerance = policy.tolerance.max(least);
+    let settled = SETTLED.clamp(least, tolerance);
+    let (y, vector) = perron::certify(&n, tolerance, settled, policy.max_iterations, stage)?;
     positive(n.scales(&y), vector).map_err(Halt::Own)
 }
