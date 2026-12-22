@@ -3,6 +3,8 @@
 mod graph;
 mod ordering;
 
+use std::marker::PhantomData;
+
 use rand::rngs::Xoshiro256PlusPlus;
 
 use crate::factor::clique_tree::{absorb, CliqueTreeSampler, Copies, Fill, Multi, Pair, Single};
@@ -12,7 +14,7 @@ use crate::factor::sign::Sign;
 use crate::factor::within_one;
 use crate::sgdd::FactorTail;
 use crate::Stage;
-use crate::{narrow, Batch, Index, Real};
+use crate::{narrow, widen, Batch, Index, Real};
 use graph::{EliminationGraph, Landings};
 use inflight::Interruption;
 use ordering::MinDegreeOrder;
@@ -34,7 +36,7 @@ impl<T: Real, I: Index> CliqueTreeElimination<T, I> {
     }
 
     /// Every vertex of `M`, each star replaced by a sampled clique tree, but a floating `M`'s last: returned as the slot the solve zeroes. Above [`PHASED_FROM`] vertices, [`LocalMinima`] may pivot first, by row length; the rest go in minimum-degree order.
-    pub(super) fn eliminate<S: Sign<T, I>>(
+    pub(super) fn eliminate<S: Sign<f64, I>>(
         &mut self,
         m: Sdd<T, I>,
         sign: S,
@@ -52,13 +54,14 @@ impl<T: Real, I: Index> CliqueTreeElimination<T, I> {
 /// A block this small keeps its buffers for the task's next, its graph's slab never compacted; a larger one frees them.
 const REUSED_UP_TO: usize = 1024;
 
-/// One copy count's elimination: `C` reaches every edge, so it is fixed per task.
+/// One copy count's elimination: `C` reaches every edge, so it is fixed per task. Weights are summed in `f64`, and only the steps are `T`.
 struct Elimination<T, I, C: Copies> {
     copies: C,
-    graph: EliminationGraph<T, I, C>,
-    clique: CliqueTreeSampler<T, I, C>,
-    fill: Fill<T, I, C>,
+    graph: EliminationGraph<I, C>,
+    clique: CliqueTreeSampler<f64, I, C>,
+    fill: Fill<f64, I, C>,
     order: MinDegreeOrder<I>,
+    scalar: PhantomData<T>,
 }
 
 impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
@@ -66,14 +69,16 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         Self {
             copies,
             graph: EliminationGraph::new(),
-            clique: CliqueTreeSampler::new(copies),
+            // `T`'s least, so every pivot's inverse is finite in `T`.
+            clique: CliqueTreeSampler::at_least(widen(T::min_positive_value()), copies),
             fill: Fill::new(),
             order: MinDegreeOrder::new(),
+            scalar: PhantomData,
         }
     }
 
     /// As [`CliqueTreeElimination::eliminate`]; `stage` may stop it every [`Stage::every_pivots`], a large block's buffers freed all the same.
-    fn eliminate<S: Sign<T, I>>(
+    fn eliminate<S: Sign<f64, I>>(
         &mut self,
         m: Sdd<T, I>,
         sign: S,
@@ -81,7 +86,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         tail: Option<FactorTail<'_, T>>,
         stage: Stage<'_>,
     ) -> Result<(ApproximateCholesky<T, I>, Option<usize>), Interruption> {
-        let room = EliminationGraph::<T, I, C>::room(&m);
+        let room = EliminationGraph::<I, C>::room(&m);
         let n = room.len();
         let eliminated = self.pivots(m, room, sign, draws, tail, stage);
         if n > REUSED_UP_TO {
@@ -90,7 +95,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         eliminated
     }
 
-    fn pivots<S: Sign<T, I>>(
+    fn pivots<S: Sign<f64, I>>(
         &mut self,
         m: Sdd<T, I>,
         room: Vec<u32>,
@@ -140,7 +145,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
     }
 
     /// The graph's vertices in minimum-degree order but `never`, or the order's last, keys scaled for `scale_n` vertices; returns the steps and the vertex left.
-    fn pivot_rest<S: Sign<T, I>>(
+    fn pivot_rest<S: Sign<f64, I>>(
         &mut self,
         mut steps: ApproximateCholesky<T, I>,
         (never, scale_n): (Option<usize>, usize),
@@ -162,7 +167,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
     }
 
     #[inline(never)] // Inlined, its codegen moves with the buffer handling: grids +1-3%.
-    fn pivot_all<S: Sign<T, I>>(
+    fn pivot_all<S: Sign<f64, I>>(
         &mut self,
         draws: &mut Xoshiro256PlusPlus,
         stage: Stage<'_>,
@@ -177,6 +182,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             clique,
             fill,
             order,
+            scalar: _,
         } = self;
         let mut landings = Landings::default();
         for remaining in (0..pivots).rev() {
@@ -202,7 +208,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
     }
 
     /// Pivots `first`'s vertices by row length, then ground edge, then index, each star its row of `m`, their fill staged with `m`'s other edges and merged as it grows; loads the graph with the merged pairs.
-    fn pivot_first<S: Sign<T, I>>(
+    fn pivot_first<S: Sign<f64, I>>(
         &mut self,
         m: Sdd<T, I>,
         room: Vec<u32>,
@@ -235,7 +241,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             let (row, other) = match (first.gone(k.index()), first.gone(j.index())) {
                 (true, _) => (k, j),
                 (_, true) => (j, k),
-                _ => return staged.push((k, j, split, w)),
+                _ => return staged.push((k, j, split, widen(w))),
             };
             let at = &mut at[row.index()];
             (to[*at], weights[*at]) = (other, w);
@@ -257,7 +263,8 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
                 run += 1;
             }
             let end = begin + lengths[run].1;
-            let row = (begin..end).map(|k| (steps.neighbors[k], split, steps.coefficients[k]));
+            let row =
+                (begin..end).map(|k| (steps.neighbors[k], split, widen(steps.coefficients[k])));
             begin = end;
             fill.clear();
             let d = clique.pivot(draws, row, fill, sign);
@@ -360,8 +367,8 @@ fn coarse_first(n: usize) -> impl Iterator<Item = usize> {
 }
 
 /// Each pair once, its duplicates absorbed into it as the star absorbs them; what a merge cancels grounds both its ends, absorbed into their ground pairs, and a pair cancelled to zero leaves.
-fn merge_pairs<T: Real, I: Index, C: Copies, S: Sign<T, I>>(
-    pairs: &mut Vec<Pair<T, I, C>>,
+fn merge_pairs<I: Index, C: Copies, S: Sign<f64, I>>(
+    pairs: &mut Vec<Pair<f64, I, C>>,
     first: &LocalMinima,
     split: C,
     sign: S,
@@ -373,9 +380,9 @@ fn merge_pairs<T: Real, I: Index, C: Copies, S: Sign<T, I>>(
 }
 
 /// The ground edges a merge owes absorbed into the merged `pairs` as merging them all again would: each into its end's ground pair in the order owed, or where an end has none, into a new pair closing its bucket. Every edge to the ground weighs above zero, a surplus or a magnitude, so nothing cancels.
-fn ground_into<T: Real, I: Index, C: Copies, S: Sign<T, I>>(
-    pairs: &mut Vec<Pair<T, I, C>>,
-    grounded: &[Pair<T, I, C>],
+fn ground_into<I: Index, C: Copies, S: Sign<f64, I>>(
+    pairs: &mut Vec<Pair<f64, I, C>>,
+    grounded: &[Pair<f64, I, C>],
     first: &LocalMinima,
     split: C,
     sign: S,
@@ -395,7 +402,7 @@ fn ground_into<T: Real, I: Index, C: Copies, S: Sign<T, I>>(
                 let held = &mut pairs[at];
                 let cancelled = absorb(sign, split, (&mut held.2, &mut held.3), (edge.2, edge.3));
                 // A second merge would ground what this cancels and drop a pair it zeroes.
-                debug_assert!(cancelled == T::zero() && held.3 > T::zero());
+                debug_assert!(cancelled == 0.0 && held.3 > 0.0);
             }
         }
     }
@@ -406,12 +413,12 @@ fn ground_into<T: Real, I: Index, C: Copies, S: Sign<T, I>>(
 }
 
 /// One merge, bucketed by `lo`'s id, then scattered on `hi`'s; returns the ground edges its cancellations owe.
-fn merge_once<T: Real, I: Index, C: Copies, S: Sign<T, I>>(
-    pairs: &mut Vec<Pair<T, I, C>>,
+fn merge_once<I: Index, C: Copies, S: Sign<f64, I>>(
+    pairs: &mut Vec<Pair<f64, I, C>>,
     first: &LocalMinima,
     split: C,
     sign: S,
-) -> Vec<Pair<T, I, C>> {
+) -> Vec<Pair<f64, I, C>> {
     let left = first.left;
     // Bucket `l` is written from `end[l]`, which then ends it.
     let mut end = vec![0usize; left + 1];
@@ -441,13 +448,13 @@ fn merge_once<T: Real, I: Index, C: Copies, S: Sign<T, I>>(
             }
             let held = &mut pairs[seen[hi] - 1];
             let cancelled = absorb(sign, split, (&mut held.2, &mut held.3), (pair.2, pair.3));
-            if let Some(ground) = sign.ground().filter(|_| cancelled != T::zero()) {
+            if let Some(ground) = sign.ground().filter(|_| cancelled != 0.0) {
                 grounded.extend([pair.0, pair.1].map(|end| (end, ground, split, cancelled)));
             }
         }
     }
     pairs.truncate(out);
-    pairs.retain(|pair| pair.3 != T::zero());
+    pairs.retain(|pair| pair.3 != 0.0);
     grounded
 }
 
@@ -644,10 +651,9 @@ mod tests {
     use crate::factor::{within_one, Streams};
     use crate::sgdd::{Balance, Grounding};
     use crate::storage::{Rows, UpperAdjacency};
-    use crate::widen;
 
     /// `m`, eliminated by `elimination` under a default control.
-    fn eliminated<T: Real, I: Index, S: Sign<T, I>>(
+    fn eliminated<T: Real, I: Index, S: Sign<f64, I>>(
         elimination: &mut CliqueTreeElimination<T, I>,
         m: Sdd<T, I>,
         sign: S,
@@ -728,7 +734,7 @@ mod tests {
     fn local_minima_are_an_independent_set_without_never() {
         for grounded in [false, true] {
             let m = panel(1500, 60, grounded, Layout::Like);
-            let room = EliminationGraph::<f64, u32, Single>::room(&m);
+            let room = EliminationGraph::<u32, Single>::room(&m);
             let mut adjacent = vec![Vec::new(); m.n()];
             for i in 0..m.n() {
                 for j in m.neighbors_past(i) {
@@ -771,7 +777,7 @@ mod tests {
         copies: Option<Multi>,
         tail: Option<FactorTail<'_, f64>>,
     ) -> u64 {
-        let room = EliminationGraph::<f64, u32, C>::room(&m);
+        let room = EliminationGraph::<u32, C>::room(&m);
         let never = m.ground().or(m.gauge(tail));
         let first = LocalMinima::of(&m, &room, never).expect("the phase fires");
         let gone = (0..m.n()).filter(|&v| first.gone(v)).count();
@@ -901,7 +907,7 @@ mod tests {
             for grounded in [false, true] {
                 let (n, label) = (edges.len() + 1, format!("{label}, grounded {grounded}"));
                 let (m, apply) = tree(n, edges, if grounded { &ground_at } else { &[] });
-                let room = EliminationGraph::<f64, u32, Single>::room(&m);
+                let room = EliminationGraph::<u32, Single>::room(&m);
                 let first = LocalMinima::of(&m, &room, m.ground()).map(|first| first.left);
                 assert_eq!(first, left.map(|l| l + usize::from(grounded)), "{label}");
                 let x: Vec<f64> = (0..n)
@@ -1063,7 +1069,7 @@ mod tests {
     }
 
     /// Worst relative error of each entry's summed fill against `w_i S_{>i} / d`, and `d`, both in `f64`.
-    fn fill_error<C: Copies>(w: &[f32], fill: &Fill<f32, u32, C>) -> (f64, f64) {
+    fn fill_error<T: Real, C: Copies>(w: &[f32], fill: &Fill<T, u32, C>) -> (f64, f64) {
         let mut order: Vec<u32> = (1..=w.len() as u32).collect();
         order.sort_by(|&a, &b| {
             w[a as usize - 1]
@@ -1077,7 +1083,7 @@ mod tests {
             .for_each(|(p, &j)| position[j as usize] = p);
         let mut sums = vec![0.0; w.len()];
         for &(lo, hi, _, weight) in fill {
-            sums[position[lo as usize].min(position[hi as usize])] += f64::from(weight);
+            sums[position[lo as usize].min(position[hi as usize])] += crate::widen(weight);
         }
         let sorted: Vec<f64> = order
             .iter()
@@ -1103,11 +1109,11 @@ mod tests {
     }
 
     fn pivot_defects<C: Copies>(copies: C, label: &str, w: &[f32]) -> Option<String> {
-        let mut clique = CliqueTreeSampler::<f32, u32, C>::new(copies);
+        let mut clique = CliqueTreeSampler::<f64, u32, C>::new(copies);
         let mut fill = Fill::new();
         let mut steps = ApproximateCholesky::<f32, u32>::with_capacity(w.len() + 1, w.len());
         let draws = &mut Xoshiro256PlusPlus::seed_from_u64(0);
-        let star = (1..).zip(w).map(|(j, &w)| (j, copies, w));
+        let star = (1..).zip(w).map(|(j, &w)| (j, copies, f64::from(w)));
         steps.push(
             0,
             clique.eliminate(draws, star, &mut fill, Unsigned),

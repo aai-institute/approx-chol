@@ -53,7 +53,7 @@ impl<T: Real, I: Index> Sdd<T, I> {
                 let (n, ground) = (off_diagonal.n(), surplus.surplus().map(<[T]>::to_vec));
                 let rows = SddRows::split(route, n, n, Threads::ONE, ground, |mut sums, i| {
                     for (j, &a) in off_diagonal.upper(i) {
-                        sums.add(cover_vertex(j, usize::from(crosses(a))), a.abs());
+                        sums.add(cover_vertex(j, usize::from(crosses(a))), widen(a.abs()));
                     }
                 });
                 rows.close()
@@ -202,7 +202,7 @@ pub(super) struct SddRows<T, I> {
     rows: RowSums<T, I>,
 }
 
-/// Rows closed one at a time, each column's addends summed in arrival order and stored as `−w` by column.
+/// Rows closed one at a time, each column's addends summed in arrival order, narrowed once and stored as `−w` by column.
 struct RowSums<T, I> {
     ptrs: Vec<usize>,
     indices: Vec<I>,
@@ -221,21 +221,21 @@ impl<T: Real, I: Index> RowSums<T, I> {
     /// One row summed in `sums`, and where `ground` twists row `at`, a cover's `k⁺`, its edge to `k⁻` first, where the column sorts.
     fn row(
         &mut self,
-        mut sums: ColumnSums<'_, T, I>,
+        mut sums: ColumnSums<'_, I>,
         ground: Option<&[T]>,
         at: usize,
-        add: impl FnOnce(ColumnSums<'_, T, I>),
+        add: impl FnOnce(ColumnSums<'_, I>),
     ) {
         if let Some(t) = ground
             .filter(|_| at.is_multiple_of(2))
             .map(|g| twist(g[at / 2]))
         {
-            sums.add(at + 1, t);
+            sums.add(at + 1, widen(t));
         }
         add(sums.by_ref());
         let Ok(()) = sums.drain(|j, sum| {
             self.indices.push(j);
-            self.values.push(-sum);
+            self.values.push(-narrow::<T>(sum));
             Ok::<_, Infallible>(())
         });
         self.ptrs.push(self.indices.len());
@@ -266,15 +266,14 @@ impl<T: Real, I: Index> RowSums<T, I> {
         len: usize,
         min_len: usize,
         threads: Threads,
-        write: impl Fn(&mut Self, ColumnSums<'_, T, I>, usize) + Sync,
+        write: impl Fn(&mut Self, ColumnSums<'_, I>, usize) + Sync,
     ) {
         if threads.per_task(len, min_len).is_none() {
-            let (mut sums, mut touched) = (vec![T::zero(); columns], Vec::new());
+            let (mut sums, mut touched) = (vec![0.0; columns], Vec::new());
             return (0..len).for_each(|i| write(self, ColumnSums::new(&mut sums, &mut touched), i));
         }
         let parts = threads.map_chunks(0..len, min_len, |_, chunk| {
-            let (mut rows, mut sums, mut touched) =
-                (Self::new(), vec![T::zero(); columns], Vec::new());
+            let (mut rows, mut sums, mut touched) = (Self::new(), vec![0.0; columns], Vec::new());
             chunk.for_each(|i| write(&mut rows, ColumnSums::new(&mut sums, &mut touched), i));
             rows
         });
@@ -316,7 +315,7 @@ impl<T: Real, I: Index> SddRows<T, I> {
         len: usize,
         min_len: usize,
         threads: Threads,
-        row: impl Fn(ColumnSums<'_, T, I>, usize) + Sync,
+        row: impl Fn(ColumnSums<'_, I>, usize) + Sync,
     ) {
         let twists = self.route.twists(&self.ground);
         let first = self.rows.ptrs.len() - 1;
@@ -333,7 +332,7 @@ impl<T: Real, I: Index> SddRows<T, I> {
         min_len: usize,
         threads: Threads,
         ground: Option<Vec<T>>,
-        row: impl Fn(ColumnSums<'_, T, I>, usize) + Sync,
+        row: impl Fn(ColumnSums<'_, I>, usize) + Sync,
     ) -> Self {
         let layout = route.layout();
         let columns = layout.columns(n);
@@ -382,7 +381,7 @@ impl<T: Real, I: Index> SddRows<T, I> {
 /// `M` from its signed pairs' rows: `j`'s `P, N` sum into `N − P`, and the ground, empty where there is none, gains what that sum [`cancel`]s on both rows.
 fn fold<T: Real, I: Index>(
     rows: RowSums<T, I>,
-    mut surplus: Vec<T>,
+    surplus: Vec<T>,
 ) -> (UpperAdjacency<T, I>, Grounding<T>) {
     let RowSums {
         mut ptrs,
@@ -391,7 +390,9 @@ fn fold<T: Real, I: Index>(
         ..
     } = rows;
     let n = ptrs.len() - 1;
-    surplus.resize(n, T::zero());
+    // In `f64`: a row gains once per entry.
+    let mut surplus: Vec<f64> = surplus.into_iter().map(widen).collect();
+    surplus.resize(n, 0.0);
     // A pair folds into at most one entry, so each row compacts in place behind its reads.
     let (mut written, mut at) = (0, 0);
     for k in 0..n {
@@ -405,8 +406,8 @@ fn fold<T: Real, I: Index>(
             }
             let [same, opposite] = sums;
             let (entry, gain) = cancel(opposite, -same);
-            surplus[k] = surplus[k] + gain;
-            surplus[j] = surplus[j] + gain;
+            surplus[k] += widen(gain);
+            surplus[j] += widen(gain);
             if entry != T::zero() {
                 indices[written] = I::from_index(j);
                 values[written] = entry;
@@ -418,6 +419,7 @@ fn fold<T: Real, I: Index>(
     indices.truncate(written);
     values.truncate(written);
     let rows = Rows::new(ptrs, indices, values, n);
+    let surplus = surplus.into_iter().map(narrow).collect();
     (UpperAdjacency::new(rows), Grounding::of(surplus))
 }
 

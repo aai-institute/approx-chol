@@ -335,7 +335,7 @@ fn sum_rows<T: Real, J: PrimInt, I: Index>(
 
 /// One row's cells summed in column order, the current run's held out of `sums`.
 struct OpenRow<'a, I> {
-    sums: ColumnSums<'a, f64, I>,
+    sums: ColumnSums<'a, I>,
     /// The column of the current run of cells and its sum so far; past the row's between rows.
     run: usize,
     sum: f64,
@@ -344,7 +344,7 @@ struct OpenRow<'a, I> {
 
 impl<'a, I: Index> OpenRow<'a, I> {
     /// A row of `n_cols` columns, summed in `sums` one wider.
-    fn new(n_cols: usize, sums: ColumnSums<'a, f64, I>) -> Self {
+    fn new(n_cols: usize, sums: ColumnSums<'a, I>) -> Self {
         Self {
             sums,
             run: n_cols,

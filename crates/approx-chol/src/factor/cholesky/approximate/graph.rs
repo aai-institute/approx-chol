@@ -4,7 +4,7 @@ use self::lists::Lists;
 use crate::factor::clique_tree::{absorb, Copies, Degrees, Pair};
 use crate::factor::sdd::Sdd;
 use crate::factor::sign::Sign;
-use crate::{Index, Real};
+use crate::{widen, Index, Real};
 
 /// Whether a pivot's fill is searched for in the shorter of its ends' lists, so a duplicate merges into its pair and the degrees count it once.
 ///
@@ -86,20 +86,25 @@ impl Landings {
 
 /// One half of an edge; `mirror` indexes the other half in `to`'s list, so removal is O(1), and a list moving whole keeps it.
 #[derive(Clone, Copy, Debug)]
-struct Edge<T, I, C> {
+struct Edge<I, C> {
     to: I,
     mirror: u32,
     copies: C,
-    weight: T,
+    weight: Weight,
 }
 
-/// The mutable graph minimum-degree eliminates; a grounded one carries its ground as the last vertex.
-pub(super) struct EliminationGraph<T, I, C: Copies> {
-    lists: Lists<Edge<T, I, C>, I>,
+/// An `f64` at `u32`'s alignment: at its own, an AC2 edge pads 20 bytes to 24.
+#[derive(Clone, Copy, Debug)]
+#[repr(Rust, packed(4))]
+struct Weight(f64);
+
+/// The mutable graph minimum-degree eliminates; a grounded one carries its ground as the last vertex. Its weights are `f64` whatever the scalar: a pair's fill merges into it pivot after pivot, and a running `f32` sum drifts with them (#631).
+pub(super) struct EliminationGraph<I, C: Copies> {
+    lists: Lists<Edge<I, C>, I>,
     degrees: C::Degrees,
 }
 
-impl<T: Real, I: Index, C: Copies> EliminationGraph<T, I, C> {
+impl<I: Index, C: Copies> EliminationGraph<I, C> {
     pub(super) fn new() -> Self {
         Self {
             lists: Lists::new(),
@@ -108,7 +113,7 @@ impl<T: Real, I: Index, C: Copies> EliminationGraph<T, I, C> {
     }
 
     /// Each of `m`'s vertices, then its ground's, its edges plus one slot: the first fill edge reallocating measured +2-3% on grids.
-    pub(super) fn room(m: &Sdd<T, I>) -> Vec<u32> {
+    pub(super) fn room<T: Real>(m: &Sdd<T, I>) -> Vec<u32> {
         let mut room = vec![1u32; m.n() + usize::from(m.ground().is_some())];
         // Saturated, a list past u32 slots fails in its growth, not as a wrapped room.
         m.grounded_edges(|k, j, _| {
@@ -119,13 +124,13 @@ impl<T: Real, I: Index, C: Copies> EliminationGraph<T, I, C> {
     }
 
     /// `m`'s edges in the [`room`](Self::room) it counted; its ground the order pins.
-    pub(super) fn load(&mut self, m: &Sdd<T, I>, room: &[u32], split: C) {
+    pub(super) fn load<T: Real>(&mut self, m: &Sdd<T, I>, room: &[u32], split: C) {
         self.reset(room, split);
-        m.grounded_edges(|k, j, w| self.push_pair(k, j, split, w));
+        m.grounded_edges(|k, j, w| self.push_pair(k, j, split, widen(w)));
     }
 
     /// `pairs` on `n` vertices, each pair once with its capped copies.
-    pub(super) fn load_merged(&mut self, pairs: &[Pair<T, I, C>], n: usize, split: C) {
+    pub(super) fn load_merged(&mut self, pairs: &[Pair<f64, I, C>], n: usize, split: C) {
         let mut room = vec![1u32; n];
         for &(k, j, _, _) in pairs {
             room[k.index()] = room[k.index()].saturating_add(1);
@@ -145,7 +150,7 @@ impl<T: Real, I: Index, C: Copies> EliminationGraph<T, I, C> {
             to: I::from_index(0),
             mirror: 0,
             copies: split,
-            weight: T::zero(),
+            weight: Weight(0.0),
         };
         self.lists.load(room, unused);
         self.degrees.load(room.len());
@@ -165,8 +170,11 @@ impl<T: Real, I: Index, C: Copies> EliminationGraph<T, I, C> {
         self.degrees.get(v, self.lists.len(v))
     }
 
-    pub(super) fn neighbors(&self, v: usize) -> impl ExactSizeIterator<Item = (I, C, T)> + '_ {
-        self.lists.get(v).iter().map(|e| (e.to, e.copies, e.weight))
+    pub(super) fn neighbors(&self, v: usize) -> impl ExactSizeIterator<Item = (I, C, f64)> + '_ {
+        self.lists
+            .get(v)
+            .iter()
+            .map(|e| (e.to, e.copies, e.weight.0))
     }
 
     /// Drops `v`'s edges from both sides.
@@ -180,20 +188,20 @@ impl<T: Real, I: Index, C: Copies> EliminationGraph<T, I, C> {
         self.degrees.release(v);
     }
 
-    pub(super) fn push_pair(&mut self, u: I, v: I, copies: C, weight: T) {
+    pub(super) fn push_pair(&mut self, u: I, v: I, copies: C, weight: f64) {
         let (len_u, len_v) = (self.lists.len(u.index()), self.lists.len(v.index()));
         self.push_at(u, v, (len_u, len_v), copies, weight);
     }
 
     /// `u — v` appended to lists of `lens`, each half's mirror the other list's length.
     #[inline(always)] // A merged load's second caller left it out of line: AC2 bipartite builds +2.5%.
-    fn push_at(&mut self, u: I, v: I, (len_u, len_v): (u32, u32), copies: C, weight: T) {
+    fn push_at(&mut self, u: I, v: I, (len_u, len_v): (u32, u32), copies: C, weight: f64) {
         // A list's length is a u32 that its growth keeps in range, so a mirror never truncates.
         let edge = |to, mirror| Edge {
             to,
             mirror,
             copies,
-            weight,
+            weight: Weight(weight),
         };
         self.lists.push(u.index(), edge(v, len_v));
         self.lists.push(v.index(), edge(u, len_u));
@@ -203,9 +211,9 @@ impl<T: Real, I: Index, C: Copies> EliminationGraph<T, I, C> {
 
     /// Absorbed into an `u — v` pair already held, so the degree counts it once, where `search` finds it worth a search; otherwise the star's merge absorbs the duplicate.
     #[inline(always)] // Out of line or left to rustc, the pivot loop measured +2% of a bipartite build.
-    pub(super) fn push_fill<S: Sign<T, I>>(
+    pub(super) fn push_fill<S: Sign<f64, I>>(
         &mut self,
-        (u, v, copies, weight): Pair<T, I, C>,
+        (u, v, copies, weight): Pair<f64, I, C>,
         search: &mut FillSearch,
         split: C,
         sign: S,
@@ -222,12 +230,12 @@ impl<T: Real, I: Index, C: Copies> EliminationGraph<T, I, C> {
             return self.push_at(u, v, lens, copies, weight);
         };
         let edge = self.lists.get(a.index())[at];
-        let (mut sum, mut merged) = (edge.copies, edge.weight);
+        let (mut sum, mut merged) = (edge.copies, edge.weight.0);
         let cancelled = absorb(sign, split, (&mut sum, &mut merged), (copies, weight));
         for end in [a, b] {
             self.degrees.remove(end.index(), edge.copies.get());
         }
-        if merged == T::zero() {
+        if merged == 0.0 {
             self.swap_remove(b.index(), edge.mirror as usize);
             self.swap_remove(a.index(), at);
         } else {
@@ -235,22 +243,22 @@ impl<T: Real, I: Index, C: Copies> EliminationGraph<T, I, C> {
                 self.degrees.add(end.index(), sum.get());
             }
             let half = &mut self.lists.get_mut(a.index())[at];
-            (half.copies, half.weight) = (sum, merged);
+            (half.copies, half.weight) = (sum, Weight(merged));
             let half = &mut self.lists.get_mut(b.index())[edge.mirror as usize];
-            (half.copies, half.weight) = (sum, merged);
+            (half.copies, half.weight) = (sum, Weight(merged));
         }
-        if let Some(ground) = sign.ground().filter(|_| cancelled != T::zero()) {
+        if let Some(ground) = sign.ground().filter(|_| cancelled != 0.0) {
             self.ground_both((a, b), ground, cancelled, search, split, sign);
         }
     }
 
     /// `cancelled` grounded at both `ends`, as the star grounds a merge's; out of line, so `push_fill` inlines without its recursion.
     #[inline(never)]
-    fn ground_both<S: Sign<T, I>>(
+    fn ground_both<S: Sign<f64, I>>(
         &mut self,
         ends: (I, I),
         ground: I,
-        cancelled: T,
+        cancelled: f64,
         search: &mut FillSearch,
         split: C,
         sign: S,
@@ -274,12 +282,15 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::{EliminationGraph, FillSearch, Landings};
+    use super::{Edge, EliminationGraph, FillSearch, Landings};
     use crate::factor::cholesky::approximate::REUSED_UP_TO;
     use crate::factor::clique_tree::{Copies, Multi, Single};
     use crate::factor::sign::{Signed, Unsigned};
 
     const N: usize = 8;
+
+    /// An AC2 edge carries no padding.
+    const _: () = assert!(size_of::<Edge<u32, Multi>>() == 20);
 
     /// A fresh pivot's search, every list within reach and the remainder sparse: it searches until it misses thrice.
     fn searching() -> FillSearch {
@@ -290,7 +301,7 @@ mod tests {
         /// Pairs pushed and vertices eliminated leave each mirror pointing back, through moves, in-place growth and compaction.
         #[test]
         fn mirrors_point_back(ops in vec((0..N, 0..N, 0u8..8), 0..300)) {
-            let mut graph = EliminationGraph::<f64, u32, Single>::new();
+            let mut graph = EliminationGraph::<u32, Single>::new();
             // Past REUSED_UP_TO, so eliminations compact; only the first N vertices are used.
             let mut room = vec![0; REUSED_UP_TO + 1];
             room[..N].fill(1);
@@ -333,7 +344,7 @@ mod tests {
         #[test]
         fn short_lists_merge_fill(pushes in vec((0..N, 0..N, 1u32..5, 1u8..9), 0..200)) {
             let split = Multi::split(4).expect("AC2");
-            let mut graph = EliminationGraph::<f64, u32, Multi>::new();
+            let mut graph = EliminationGraph::<u32, Multi>::new();
             graph.reset(&[1; N], split);
             let mut want = std::collections::HashMap::new();
             for &(u, v, copies, weight) in pushes.iter().filter(|p| p.0 != p.1) {
@@ -363,7 +374,7 @@ mod tests {
         fn signed_fill_keeps_degrees(ops in vec((0..N, 0..N, 0u8..8, 1u32..5, -3i8..4), 0..300)) {
             let split = Multi::split(4).expect("AC2");
             let sign = Signed { ground: N as u32 };
-            let mut graph = EliminationGraph::<f64, u32, Multi>::new();
+            let mut graph = EliminationGraph::<u32, Multi>::new();
             graph.reset(&[1; N + 1], split);
             let mut alive = [true; N];
             for (u, v, eliminate, copies, weight) in ops {
@@ -424,14 +435,14 @@ mod tests {
     /// A searched pair merges and the degree counts it once; past the pivot's reach, a duplicate stands beside it and the degree counts both.
     #[test]
     fn fill_merges_within_reach() {
-        let mut graph = EliminationGraph::<f64, u32, Single>::new();
+        let mut graph = EliminationGraph::<u32, Single>::new();
         graph.reset(&[1; 24], Single);
         graph.push_pair(0, 1, Single, 1.0);
         for k in 0..7 {
             graph.push_pair(0, 2 + k, Single, 1.0);
             graph.push_pair(1, 9 + k, Single, 1.0);
         }
-        let to_one = |graph: &EliminationGraph<f64, u32, Single>| {
+        let to_one = |graph: &EliminationGraph<u32, Single>| {
             graph.neighbors(0).filter(|&(to, _, _)| to == 1).count()
         };
         graph.push_fill(
@@ -458,7 +469,7 @@ mod tests {
             let pairs: Vec<_> = (1..9u32)
                 .map(|neighbor| (0, neighbor, split.cap(neighbor), f64::from(neighbor)))
                 .collect();
-            let mut graph = EliminationGraph::<f64, u32, C>::new();
+            let mut graph = EliminationGraph::<u32, C>::new();
             graph.load_merged(&pairs, 9, split);
             graph.lists.assert_consistent();
             for neighbor in 1..9u32 {
@@ -483,12 +494,12 @@ mod tests {
     #[test]
     fn signed_fill_cancels_onto_the_ground() {
         let sign = Signed { ground: 3u32 };
-        let mut graph = EliminationGraph::<f64, u32, Single>::new();
+        let mut graph = EliminationGraph::<u32, Single>::new();
         graph.reset(&[2; 4], Single);
         let mut search = searching();
         graph.push_fill((0, 1, Single, 2.0), &mut search, Single, sign);
         graph.push_fill((0, 1, Single, -0.5), &mut search, Single, sign);
-        let lists = |graph: &EliminationGraph<f64, u32, Single>, x| {
+        let lists = |graph: &EliminationGraph<u32, Single>, x| {
             graph
                 .neighbors(x)
                 .map(|(to, _, w)| (to, w))
@@ -508,7 +519,7 @@ mod tests {
         split: C,
         ops: &[(usize, usize, u8, u32)],
     ) -> Result<(), TestCaseError> {
-        let mut graph = EliminationGraph::<f64, u32, C>::new();
+        let mut graph = EliminationGraph::<u32, C>::new();
         let mut room = vec![0; REUSED_UP_TO + 1];
         room[..N].fill(1);
         graph.reset(&room, split);
