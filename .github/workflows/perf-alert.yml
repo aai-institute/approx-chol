@@ -1,6 +1,8 @@
 name: Perf Alert
 
 # Post-merge only: a wall-clock gate on shared runners flakes and gets disabled (#60).
+# A runner is compared only with the reference for its own CPU model; the `record` job proposes
+# one for a CPU, or a retuned workload, that has none. Only that job can write.
 
 on:
   push:
@@ -26,6 +28,12 @@ jobs:
     env:
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "true"
+    outputs:
+      best_ns: ${{ steps.compare.outputs.best_ns }}
+      workload: ${{ steps.compare.outputs.workload }}
+      cpu: ${{ steps.compare.outputs.cpu }}
+      has_reference: ${{ steps.compare.outputs.has_reference }}
+      reference_branch: ${{ steps.compare.outputs.reference_branch }}
     steps:
       - uses: actions/checkout@v7
       # Build-only environment: this job needs neither the test stack nor `ci`'s coverage tooling.
@@ -42,5 +50,30 @@ jobs:
         shell: bash
         run: pixi run -e wheel bench-wallclock | tee bench.out
 
-      - name: Compare against committed reference
+      - name: Compare against this CPU's committed reference
+        id: compare
         run: pixi run -e wheel python scripts/check-wallclock-reference.py --bench-output bench.out --commit "${{ github.sha }}"
+
+  record:
+    name: Propose a reference for a new runner CPU
+    needs: wallclock
+    if: github.ref == 'refs/heads/main' && needs.wallclock.outputs.has_reference == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      BEST_NS: ${{ needs.wallclock.outputs.best_ns }}
+      WORKLOAD: ${{ needs.wallclock.outputs.workload }}
+      CPU: ${{ needs.wallclock.outputs.cpu }}
+      BRANCH: ${{ needs.wallclock.outputs.reference_branch }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # This job may land on another CPU, so it records what the bench job measured.
+      - name: Add the reference
+        run: |
+          printf 'WALLCLOCK_WORKLOAD=%s\nWALLCLOCK_BEST_NS=%s\n' "$WORKLOAD" "$BEST_NS" > bench.out
+          python3 scripts/check-wallclock-reference.py --bench-output bench.out --cpu "$CPU" --update
+
+      - name: Push reference branch
+        run: bash scripts/push-wallclock-reference.sh "$BRANCH" "$CPU" "$BEST_NS" "$GITHUB_SHA"

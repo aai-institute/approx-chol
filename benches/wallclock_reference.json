@@ -1,7 +1,6 @@
 {
-  "_comment": "threshold_pct sits well above the 6-19% best-of-N spread measured across candidate workloads, so only sustained real regressions alert. best_ns ships null because a reference is only meaningful measured on CI hardware; the Perf Reference workflow seeds it.",
+  "_comment": "Fixed (not rolling) references for the Perf Alert workflow (#60), one per runner CPU (model name and vCPU count): hosted ubuntu-latest runners come on several CPU models, and the same code measured 79 ms on one runner and 102 ms on another. A run is compared only against a reference for its own CPU and workload. References are only meaningful measured on CI hardware: Perf Alert proposes one for a CPU or workload it has none for, and the Perf Reference workflow refreshes the CPU it lands on.",
   "threshold_pct": 25.0,
   "refresh_min_delta_pct": 10.0,
-  "workload": "banded/n=160000/half=6/runs=9/f64/Config{seed:0,sampling:CliqueTree{copies:1},frustrated:Cover(Auto),exact_max_dim:24,complement:Same}/ScalingPolicy{tolerance:3e-5,max_iterations:256}",
-  "best_ns": 80214841
+  "references": {}
 }
