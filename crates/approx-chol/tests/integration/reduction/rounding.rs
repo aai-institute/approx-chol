@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use approx_chol::input::{CsrRef, FactorWidth2};
 use approx_chol::{factorize, ApproxInverse, Config, Real};
+use rstest::rstest;
 
 use crate::common::bits::bits;
 use crate::common::entry::{by_type, floats, Entry, Factored, Types};
@@ -206,4 +207,25 @@ fn star_factors<T: Real>() -> bool {
 fn a_stated_ground_on_a_deficit_row_is_no_ground() {
     assert!(star_factors::<f32>());
     assert!(star_factors::<f64>());
+}
+
+/// #638: vertices 1 and 2 joined by two columns whose `u_2/u_1`, 1 and `1e300`, disagree, on a `u_1` of `1e10` that overflows the second: no null vector, so no scaling by one.
+#[test]
+fn an_overflowed_cycle_ratio_certifies_no_null_vector() {
+    let (a, b) = ([0u32, 1, 1], [1u32, 2, 2]);
+    let (x, y) = ([1e5, 1e-5, 1e150], [-1e-5, -1e-5, -1e-150]);
+    let gram = FactorWidth2::new(3, (&a, &x), (&b, &y)).unwrap();
+    let factor: ApproxInverse = factorize(gram).unwrap();
+    assert!(factor.components().all(|c| c.clamp().is_none()));
+    let solved = crate::common::solve::Solve::solve(&factor, &[0.0, 0.0, 1.0]).unwrap()[2];
+    assert!((solved / 1e10 - 1.0).abs() < 1e-9, "x_2 = {solved:e}");
+}
+
+/// A path has a null vector whatever its ratios: `u` down to a subnormal `1e-312` floats it, in either column order.
+#[rstest]
+fn a_path_floats_on_a_subnormal_ratio(#[values([0, 1], [1, 0])] order: [u32; 2]) {
+    let (a, b) = (order, order.map(|k| k + 1));
+    let gram = FactorWidth2::new(3, (&a, &[1e-78; 2]), (&b, &[-1e78; 2])).unwrap();
+    let factor: ApproxInverse = factorize(gram).unwrap();
+    assert_eq!(floats(&factor), [true]);
 }
