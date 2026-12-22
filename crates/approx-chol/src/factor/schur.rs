@@ -150,20 +150,23 @@ impl<T: Real, I: Index> BipartiteBlock<T, I> {
             .collect()
     }
 
-    /// `S`'s ground on each kept vertex, its surplus `s_k` plus every star's share `|c_ek| s_e / d_e` in ascending `e`, exact under either formation, what a clique tree draws onto the ground dropped: a twisted cover's draws none, so its kept side stays connected (#437).
+    /// `S`'s ground on each kept vertex, its surplus `s_k` plus every star's share `|c_ek| s_e / d_e` in ascending `e`, summed in `f64` and narrowed once, exact under either formation, what a clique tree draws onto the ground dropped: a twisted cover's draws none, so its kept side stays connected (#437).
     fn kept_ground(&self, inv_pivot: &[T]) -> Option<Vec<T>> {
         let (c, grounding) = (&self.cross, &self.grounding);
         let s = &grounding.surplus()?[c.n_rows()..];
-        let mut ground = vec![T::zero(); s.len()];
+        let mut ground = vec![0.0; s.len()];
         for (e, &inv_pivot) in inv_pivot.iter().enumerate() {
             if let Some(s_e) = grounding.edge(e) {
                 for (k, &c) in c.row(e) {
-                    ground[k] = ground[k] + share(c.abs(), s_e, inv_pivot);
+                    ground[k] += widen(share(c.abs(), s_e, inv_pivot));
                 }
             }
         }
-        (ground.iter_mut().zip(s)).for_each(|(g, &s)| *g = s + *g);
-        Some(ground)
+        Some(
+            (ground.into_iter().zip(s))
+                .map(|(g, &s)| narrow(widen(s) + g))
+                .collect(),
+        )
     }
 
     /// `S` exact by kept row in its layout, `S = D_k − Cᵀ D_e⁻¹ C`, through a `Cᵀ` freed before the rows close, each vertex's rows grounded by `ground`.
@@ -425,7 +428,7 @@ impl<T: Real, I: Index> Fill<T, I> {
                 .max(len.div_ceil(MERGE_RUNS_PER_TASK * threads.tasks()));
             rows.extend(len, min_len, threads, |mut sums, i| {
                 for &(hi, w) in &sorted[starts[i]..starts[i + 1]] {
-                    sums.add(hi.index(), w);
+                    sums.add(hi.index(), widen(w));
                 }
             });
         }
@@ -440,13 +443,13 @@ fn add_shares<'c, T: Real + 'c, I: Index>(
     inv_pivot: &[T],
     k: usize,
     part: impl Iterator<Item = (usize, &'c T)>,
-    sums: &mut ColumnSums<'_, T, I>,
+    sums: &mut ColumnSums<'_, I>,
     vertex: &impl Fn(usize, T, T) -> usize,
 ) {
     for (e, &c_ek) in part {
         for (j, &c_ej) in c.row(e).skip_while(|&(j, _)| j <= k) {
             let w = share(c_ek.abs(), c_ej.abs(), inv_pivot[e]);
-            sums.add(vertex(j, c_ek, c_ej), w);
+            sums.add(vertex(j, c_ek, c_ej), widen(w));
         }
     }
 }

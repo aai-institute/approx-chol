@@ -1,6 +1,6 @@
 use super::graph::EliminationGraph;
 use crate::factor::clique_tree::Copies;
-use crate::{Index, Real};
+use crate::Index;
 
 /// Bucket queue over live degree estimates (Julia's `ApproxCholPQ`).
 pub(super) struct MinDegreeOrder<I> {
@@ -32,9 +32,9 @@ impl<I: Index> MinDegreeOrder<I> {
     }
 
     /// The vertices `queued` holds; the never-pivoted vertex, or one pivoted already, is not. Keys scale as for `scale_n` vertices: the graph's, or its block's before the local minima left it.
-    pub(super) fn load<T: Real, C: Copies>(
+    pub(super) fn load<C: Copies>(
         &mut self,
-        graph: &EliminationGraph<T, I, C>,
+        graph: &EliminationGraph<I, C>,
         split: C,
         queued: impl Fn(usize) -> bool,
         edge_ends: usize,
@@ -91,9 +91,9 @@ impl<I: Index> MinDegreeOrder<I> {
     }
 
     /// Re-keys `vertices`, in their order, from `graph`'s degrees: a pivot moves only its star.
-    pub(super) fn update<T: Real, C: Copies>(
+    pub(super) fn update<C: Copies>(
         &mut self,
-        graph: &EliminationGraph<T, I, C>,
+        graph: &EliminationGraph<I, C>,
         vertices: impl Iterator<Item = I>,
     ) {
         for v in vertices.map(I::index) {
@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn a_saturated_key_follows_its_degree_down() {
         let split = Multi::split(1 << 31).expect("AC2");
-        let mut graph = EliminationGraph::<f64, u32, Multi>::new();
+        let mut graph = EliminationGraph::<u32, Multi>::new();
         graph.reset(&[2; 4], split);
         for v in 0..3 {
             graph.push_pair(v, v + 1, split, 1.0);

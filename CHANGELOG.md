@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An `f32` factor no longer drifts with a vertex's degree: the weights that many eliminated vertices add onto one pair, and their grounds, are summed in `f64` and narrowed once. Two vertices joined through 10⁶ others were off by 1e-2, now by 1e-8. `f32` factors change in their bits, `f64` ones do not; an `f32` build peaks higher, by 13-23% where measured, and with eight copies per edge takes about 17% longer. A solve still sums in `f32`. ([#631])
 - Python `factorize` checks a `float32` matrix's symmetry within 8 epsilons of `float32`, not of `float64`, so one whose triangles its rounding parts, as in `D @ L @ D` or a normalized Laplacian, is no longer refused. The upper triangle is still the one factored: where rows sum to zero but for rounding, `A` can be grounded or clamped and `A.T` not. ([#628])
 - A block short of diagonal dominance by less than `1e-9`, so not scaled, keeps its larger grounds: each row was charged the worst relative deficit of its own diagonal, which could drop a heavy row's real ground. The energy its clamped rows add is taken out of the surplus instead, so one solve near a weak spot can differ from the exact one more than before, which PCG recovers. A block singular to rounding, as next to an edge about `1e15` times its grounds, is still charged by row. ([#627])
 
@@ -421,5 +422,6 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#627]: https://github.com/aai-institute/approx-chol/issues/627
 [#645]: https://github.com/aai-institute/approx-chol/issues/645
 [#628]: https://github.com/aai-institute/approx-chol/issues/628
+[#631]: https://github.com/aai-institute/approx-chol/issues/631
 [#634]: https://github.com/aai-institute/approx-chol/issues/634
 [#639]: https://github.com/aai-institute/approx-chol/issues/639

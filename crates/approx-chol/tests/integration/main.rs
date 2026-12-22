@@ -9,6 +9,7 @@ mod config;
 mod control;
 mod cover_surplus;
 mod errors;
+mod f32_accumulation;
 mod frustrated_bipartite_band;
 mod huge_copies;
 mod interop;

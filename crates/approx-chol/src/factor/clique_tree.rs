@@ -42,6 +42,8 @@ pub(super) struct CliqueTreeSampler<T, I, C: Copies> {
     /// The star's weights' prefix sums, heaviest last, so each suffix's draw range is one subtraction; `f64`, as `f32` loses short suffixes (#275).
     cumsum: Vec<f64>,
     split: C,
+    /// The least weight a fill edge takes.
+    least: T,
     /// Scratch [`Copies::draw`] reuses across entries; one copy never touches it.
     tally: Vec<(usize, u32)>,
     /// A signed star's neighbors its merges cancelled to zero: coupled no more, but moved.
@@ -51,11 +53,17 @@ pub(super) struct CliqueTreeSampler<T, I, C: Copies> {
 impl<T: Real, I: Index, C: Copies> CliqueTreeSampler<T, I, C> {
     /// `split` caps every merge, so one sampler cannot mix two.
     pub(super) fn new(split: C) -> Self {
+        Self::at_least(T::min_positive_value(), split)
+    }
+
+    /// No fill weighs below `least`, for weights a narrower scalar's factor is stored from.
+    pub(super) fn at_least(least: T, split: C) -> Self {
         Self {
             entries: Vec::new(),
             scatter: Vec::new(),
             cumsum: Vec::new(),
             split,
+            least,
             tally: Vec::new(),
             dropped: Vec::new(),
         }
@@ -113,7 +121,7 @@ impl<T: Real, I: Index, C: Copies> CliqueTreeSampler<T, I, C> {
         sign: S,
         ground: f64,
     ) -> Option<f64> {
-        let entries = &self.entries;
+        let (entries, least) = (&self.entries, self.least);
         let (_, rest) = entries.split_last()?;
         self.cumsum.clear();
         let mut acc = 0.0;
@@ -130,7 +138,7 @@ impl<T: Real, I: Index, C: Copies> CliqueTreeSampler<T, I, C> {
             let magnitude = widen(sign.magnitude(entry.weight));
             let total: T = narrow(magnitude * (suffix_past(&self.cumsum, Some(i)) / d));
             // Clamped, never dropped: the clique tree keeps the star's neighbors connected, and every weight's inverse finite.
-            let weight = (entry.copies).per_copy(total).max(T::min_positive_value());
+            let weight = (entry.copies).per_copy(total).max(least);
             let draw = || draw_after(&self.cumsum, rng, i);
             let window = i + 1..entries.len();
             let drawn = (entry.copies).draw::<T, ANY_ORDER>(&mut self.tally, window, weight, draw);

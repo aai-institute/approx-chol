@@ -448,35 +448,35 @@ pub(crate) fn tally_abs<T: Real>(
     sums[i] += sum;
 }
 
-/// One sparse row summed by column, each column's addends in arrival order: a sum per column, as wide as the row, and the columns touched, borrowed apart so the sums stay in registers.
-pub(crate) struct ColumnSums<'a, T, I> {
-    sums: &'a mut [T],
+/// One sparse row summed by column in `f64`, as a running `f32` sum drifts with its addends (#631), each column's in arrival order: a sum per column, as wide as the row, and the columns touched, borrowed apart so the sums stay in registers.
+pub(crate) struct ColumnSums<'a, I> {
+    sums: &'a mut [f64],
     touched: &'a mut Vec<I>,
 }
 
-impl<'a, T: Real, I: Index> ColumnSums<'a, T, I> {
+impl<'a, I: Index> ColumnSums<'a, I> {
     /// Over `sums`, all zero, and `touched`, empty, as [`drain`](Self::drain) leaves them.
-    pub(crate) fn new(sums: &'a mut [T], touched: &'a mut Vec<I>) -> Self {
+    pub(crate) fn new(sums: &'a mut [f64], touched: &'a mut Vec<I>) -> Self {
         Self { sums, touched }
     }
 
     /// Borrowed again, for a closure that takes it.
-    pub(crate) fn by_ref(&mut self) -> ColumnSums<'_, T, I> {
+    pub(crate) fn by_ref(&mut self) -> ColumnSums<'_, I> {
         ColumnSums::new(self.sums, self.touched)
     }
 
     /// No zero test on `w`: it costs the exact rows 6-8%, so [`drain`](Self::drain) drops what a zero addend leaves.
     #[inline(always)]
-    pub(crate) fn add(&mut self, column: usize, w: T) {
+    pub(crate) fn add(&mut self, column: usize, w: f64) {
         let sum = self.open(column);
         self.store(column, sum + w);
     }
 
     /// `column`'s sum so far, `column` touched where it reads zero: a column that returns to zero is touched again, and drains once.
     #[inline(always)]
-    pub(crate) fn open(&mut self, column: usize) -> T {
+    pub(crate) fn open(&mut self, column: usize) -> f64 {
         let sum = self.sums[column];
-        if sum == T::zero() {
+        if sum == 0.0 {
             self.touched.push(I::from_index(column));
         }
         sum
@@ -484,7 +484,7 @@ impl<'a, T: Real, I: Index> ColumnSums<'a, T, I> {
 
     /// `sum` as `column`'s, which [`open`](Self::open) touched.
     #[inline(always)]
-    pub(crate) fn store(&mut self, column: usize, sum: T) {
+    pub(crate) fn store(&mut self, column: usize, sum: f64) {
         self.sums[column] = sum;
     }
 
@@ -492,12 +492,12 @@ impl<'a, T: Real, I: Index> ColumnSums<'a, T, I> {
     #[inline(always)]
     pub(crate) fn drain<E>(
         &mut self,
-        mut emit: impl FnMut(I, T) -> Result<(), E>,
+        mut emit: impl FnMut(I, f64) -> Result<(), E>,
     ) -> Result<(), E> {
         self.touched.sort_unstable();
         for &j in self.touched.iter() {
-            let sum = std::mem::replace(&mut self.sums[j.index()], T::zero());
-            if sum != T::zero() {
+            let sum = std::mem::replace(&mut self.sums[j.index()], 0.0);
+            if sum != 0.0 {
                 emit(j, sum)?;
             }
         }
