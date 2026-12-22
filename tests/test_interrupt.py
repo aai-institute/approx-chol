@@ -3,6 +3,7 @@ import logging
 import signal
 import threading
 import time
+import warnings
 
 import numpy as np
 import pytest
@@ -109,16 +110,20 @@ def _logged(caplog, matrix, level) -> list[tuple[int, str]]:
 
 
 @pytest.mark.parametrize("large", [True, False])
-def test_a_build_logs_its_stages(large, caplog):
+def test_a_build_logs_its_stages_and_what_they_read_and_made(large, caplog):
     matrix = _grid(1000) if large else grid_laplacian(4, 4)
     assert (matrix.nnz > 1 << 15) == large
+    n = matrix.shape[0]
     info = _logged(caplog, matrix, logging.INFO)
     assert {level for level, _ in info} == {logging.INFO}
     expected = [
         "factorize",
         "  reduce",
+        f"    input: CSR, n = {n}, {matrix.nnz} entries",
+        "    coupled components: 1; scaled to dominance",
         "  reduce done in ",
         "  factor",
+        f"    factor: n = {n}, ",
         "  factor done in ",
         "factorize done in ",
     ]
@@ -170,8 +175,27 @@ def test_a_refused_matrix_logs_a_failed_build(n, caplog):
     assert len(ends) == 1 and "factorize failed" in ends[0], ends
 
 
+@pytest.mark.parametrize("off_diagonal, refuted", [(-1.0 - 1e-5, 0), (-1.5, 2)])
+def test_a_clamp_past_the_tolerance_warns_once_and_is_logged_at_info(
+    off_diagonal, refuted, caplog
+):
+    """Two such blocks, told of together: the ``RuntimeWarning`` is the one warning."""
+    block = sp.csr_matrix([[1.0, off_diagonal], [off_diagonal, 1.0]])
+    matrix = sp.block_diag([block, block], format="csr")
+    with warnings.catch_warnings(record=True) as warned:
+        warnings.simplefilter("always")
+        assert not _logged(caplog, matrix, logging.WARNING)
+    assert [w.category for w in warned] == [RuntimeWarning] * bool(refuted)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        texts = [text for _, text in _logged(caplog, matrix, logging.INFO)]
+    clamped = f"clamped: {2 - refuted} certified, {refuted} refuted, 0 unsettled, violation up to "
+    assert sum(clamped in text for text in texts) == 1, texts
+
+
 def test_the_finest_level_is_named_trace(caplog):
     assert logging.getLevelName(5) == "TRACE"
     with caplog.at_level("TRACE", logger="approx_chol"):
         approx_chol.factorize(grid_laplacian(4, 4))
-    assert {record.levelname for record in caplog.records} == {"INFO"}
+    # The level takes its name; a build this small says nothing below DEBUG.
+    assert {record.levelname for record in caplog.records} == {"INFO", "DEBUG"}

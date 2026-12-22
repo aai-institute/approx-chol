@@ -204,10 +204,15 @@ pub fn approx_chol::ApplyError::fmt(&self, &mut core::fmt::Formatter<'_>) -> cor
 impl core::marker::Copy for approx_chol::ApplyError
 impl core::marker::StructuralPartialEq for approx_chol::ApplyError
 #[non_exhaustive] pub enum approx_chol::Build
+pub approx_chol::Build::Arrange
+pub approx_chol::Build::Assemble
 pub approx_chol::Build::Factor
 pub approx_chol::Build::Factorize
 pub approx_chol::Build::Form
 pub approx_chol::Build::Reduce
+pub approx_chol::Build::Scaling
+pub approx_chol::Build::Scaling::first: usize
+pub approx_chol::Build::Scaling::vertices: usize
 impl core::clone::Clone for approx_chol::Build
 pub fn approx_chol::Build::clone(&self) -> Self
 impl core::cmp::Eq for approx_chol::Build
@@ -223,6 +228,7 @@ impl core::marker::Copy for approx_chol::Build
 impl core::marker::StructuralPartialEq for approx_chol::Build
 impl inflight::observe::Reports for approx_chol::Build
 pub type approx_chol::Build::Event = approx_chol::BuildEvent
+pub fn approx_chol::Build::level(&self) -> inflight::observe::Level
 pub fn approx_chol::Build::name(&self) -> &'static str
 #[non_exhaustive] pub enum approx_chol::BuildError
 pub approx_chol::BuildError::Interrupted(inflight::Interruption)
@@ -247,17 +253,37 @@ impl core::marker::StructuralPartialEq for approx_chol::BuildError
 impl inflight::Interrupting for approx_chol::BuildError
 pub fn approx_chol::BuildError::interruption(&self) -> core::option::Option<inflight::Interruption>
 #[non_exhaustive] pub enum approx_chol::BuildEvent
+pub approx_chol::BuildEvent::Csr
+pub approx_chol::BuildEvent::Csr::n: usize
+pub approx_chol::BuildEvent::Csr::nnz: usize
+pub approx_chol::BuildEvent::FactorWidth2
+pub approx_chol::BuildEvent::FactorWidth2::columns: usize
+pub approx_chol::BuildEvent::FactorWidth2::n: usize
+pub approx_chol::BuildEvent::Factored
+pub approx_chol::BuildEvent::Factored::bytes: usize
+pub approx_chol::BuildEvent::Factored::n: usize
+pub approx_chol::BuildEvent::Factored::nnz: usize
+pub approx_chol::BuildEvent::Factored::steps: usize
+pub approx_chol::BuildEvent::Reduced
+pub approx_chol::BuildEvent::Reduced::certified: usize
+pub approx_chol::BuildEvent::Reduced::coupled: usize
+pub approx_chol::BuildEvent::Reduced::null_vector: usize
+pub approx_chol::BuildEvent::Reduced::perron: usize
+pub approx_chol::BuildEvent::Reduced::refuted: usize
+pub approx_chol::BuildEvent::Reduced::unsettled: usize
+pub approx_chol::BuildEvent::Reduced::violation: f64
+pub approx_chol::BuildEvent::Scaled
+pub approx_chol::BuildEvent::Scaled::iterations: usize
+pub approx_chol::BuildEvent::Scaled::outcome: approx_chol::ScalingOutcome
+pub approx_chol::BuildEvent::Scaled::violation: f64
 impl core::clone::Clone for approx_chol::BuildEvent
 pub fn approx_chol::BuildEvent::clone(&self) -> Self
-impl core::cmp::Eq for approx_chol::BuildEvent
 impl core::cmp::PartialEq for approx_chol::BuildEvent
 pub fn approx_chol::BuildEvent::eq(&self, &Self) -> bool
 impl core::fmt::Debug for approx_chol::BuildEvent
 pub fn approx_chol::BuildEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for approx_chol::BuildEvent
 pub fn approx_chol::BuildEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for approx_chol::BuildEvent
-pub fn approx_chol::BuildEvent::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for approx_chol::BuildEvent
 impl core::marker::StructuralPartialEq for approx_chol::BuildEvent
 #[non_exhaustive] pub enum approx_chol::CoverSurplus
@@ -357,6 +383,8 @@ impl core::cmp::Eq for approx_chol::ScalingOutcome
 impl core::cmp::PartialEq for approx_chol::ScalingOutcome
 pub fn approx_chol::ScalingOutcome::eq(&self, &Self) -> bool
 impl core::fmt::Debug for approx_chol::ScalingOutcome
+pub fn approx_chol::ScalingOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for approx_chol::ScalingOutcome
 pub fn approx_chol::ScalingOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for approx_chol::ScalingOutcome
 impl core::marker::StructuralPartialEq for approx_chol::ScalingOutcome

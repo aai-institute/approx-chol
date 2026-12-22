@@ -15,12 +15,12 @@ impl<T: Real, I: Index> Reduced<T, I> {
         stage: Stage<'_>,
     ) -> Result<Self, BuildError> {
         let threads = stage.threads();
-        assemble_incidence(cells, v, threads)?.reduced(
-            stage,
-            |vertices, (off_diagonal, grounding), _| {
-                let m = Congruent::incidence(vertices, off_diagonal);
-                Ok(m.block(Balance::Balanced, grounding, Scaling::Identity, 0.0))
-            },
-        )
+        let assembled = (stage.scope()).within(crate::Build::Assemble, |_| {
+            assemble_incidence(cells, v, threads)
+        })?;
+        assembled.reduced(stage, |vertices, (off_diagonal, grounding), _| {
+            let m = Congruent::incidence(vertices, off_diagonal);
+            Ok(m.block(Balance::Balanced, grounding, Scaling::Identity, 0.0))
+        })
     }
 }

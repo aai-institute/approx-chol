@@ -7,11 +7,12 @@ use std::sync::Mutex;
 
 use approx_chol::input::{CsrRef, Input, Laplacian, Side};
 use approx_chol::{
-    factorize_complement, factorize_progress, factorize_with, Build, BuildError, Complement,
-    Config, Control, ScalingPolicy, Sgdd, Threads,
+    factorize_complement, factorize_progress, factorize_with, Build, BuildError, BuildEvent,
+    Complement, Config, Control, ScalingOutcome, ScalingPolicy, Sgdd, Threads,
 };
 use inflight::{
-    Closed, Ended, Flag, Interrupt, Interrupting, Interruption, Listen, Progress, Timings,
+    Closed, Convergence, Ended, Flag, Interrupt, Interrupting, Interruption, Level, Listen,
+    Progress, Timings,
 };
 
 use crate::common::bipartite::Bipartite;
@@ -108,6 +109,16 @@ fn paths(count: usize, len: usize) -> (Vec<usize>, Vec<usize>, Vec<f64>) {
     graph.csr(false)
 }
 
+/// The stages among the scopes that closed, in order: a stage's own steps left out.
+fn stages(closed: &[(&'static str, Ended)]) -> Vec<(&'static str, Ended)> {
+    let stage = |name: &str| matches!(name, "reduce" | "form" | "factor" | "factorize");
+    closed
+        .iter()
+        .copied()
+        .filter(|(name, _)| stage(name))
+        .collect()
+}
+
 fn interrupted<R>(built: Result<R, BuildError>) -> Option<Interruption> {
     built.err().as_ref().and_then(Interrupting::interruption)
 }
@@ -168,6 +179,19 @@ fn a_reduce_checks_before_each_block() {
     // A valued Gram's block, certified, settles on a pass over `V` after it: two more, before that pass and before settling.
     let gram = Disjoint::new(&[40], |_| true);
     assert_eq!(reduce(gram.view().into()), 3 + 1 + 2, "values");
+}
+
+/// Eight blocks short of dominance on one thread, the flag raised as the third one's scaling closes: the reduce stops before the fourth, whose scaling never completes.
+#[test]
+fn a_reduce_stops_before_the_next_block_s_scaling() {
+    let gram = Disjoint::new(&[40; 8], |_| false);
+    let listener = Recorder::stopping_at("scaling", 3);
+    let control = listener.control();
+    let reduced = Sgdd::reduce(gram.view(), ScalingPolicy::default(), ONE, control);
+    assert_eq!(interrupted(reduced), Some(Interruption::Requested));
+    let closed = listener.closed.lock().unwrap();
+    let scaled = |&&(name, ended): &&(&str, Ended)| name == "scaling" && ended == Ended::Completed;
+    assert_eq!(closed.iter().filter(scaled).count(), 3, "{closed:?}");
 }
 
 #[test]
@@ -296,7 +320,7 @@ fn a_complement_forms_and_factors_under_its_control() {
 
 #[test]
 fn a_one_shot_build_names_its_two_stages_inside_it() {
-    let gram = Disjoint::new(&[50; 4], |_| false);
+    let gram = Disjoint::new(&[50; 4], |k| k == 3);
     let recorder = Recorder::default();
     let built = factorize_with(
         gram.view(),
@@ -307,7 +331,12 @@ fn a_one_shot_build_names_its_two_stages_inside_it() {
     built.unwrap();
     let closed = recorder.closed.lock().unwrap();
     let names: Vec<_> = closed.iter().map(|&(name, _)| name).collect();
-    assert_eq!(names, ["reduce", "factor", "factorize"]);
+    // The fourth block's null vector scales it.
+    let reduce = ["assemble", "arrange", "scaling", "scaling", "scaling"];
+    assert_eq!(
+        names,
+        [&reduce[..], &["reduce", "factor", "factorize"]].concat()
+    );
 
     let graph = Bipartite::three_groups();
     let timings = Timings::default();
@@ -319,8 +348,68 @@ fn a_one_shot_build_names_its_two_stages_inside_it() {
         Control::new(&(), &timings),
     );
     built.unwrap();
-    let names: Vec<_> = timings.totals().into_keys().collect();
-    assert_eq!(names, ["factor", "factorize", "reduce"]);
+    let totals = timings.totals();
+    assert!(["factor", "factorize", "reduce"]
+        .iter()
+        .all(|stage| totals.contains_key(stage)));
+}
+
+/// The last estimate of the scaling under way, how each scaling ended after it, and how many clamps the reduction found refuted and unsettled.
+#[derive(Default)]
+struct Converging {
+    estimate: Mutex<Option<f64>>,
+    scaled: Mutex<Vec<([f64; 2], ScalingOutcome)>>,
+    uncertified: Mutex<Option<[usize; 2]>>,
+}
+
+impl Listen<Build> for Converging {
+    fn hears(&self, level: Level) -> bool {
+        level != Level::Trace
+    }
+
+    fn converge(&self, convergence: Convergence) {
+        *self.estimate.lock().unwrap() = Some(convergence.estimate);
+    }
+
+    fn event(&self, _: Level, event: &BuildEvent) {
+        match *event {
+            BuildEvent::Scaled {
+                outcome, violation, ..
+            } => {
+                let last = self.estimate.lock().unwrap().take();
+                let mut scaled = self.scaled.lock().unwrap();
+                scaled.push(([last.expect("an estimate"), violation], outcome));
+            }
+            BuildEvent::Reduced {
+                refuted, unsettled, ..
+            } => *self.uncertified.lock().unwrap() = Some([refuted, unsettled]),
+            _ => {}
+        }
+    }
+}
+
+/// A scaling's last estimate is the violation it ends on, also where it takes no step; the reduction counts those that certify nothing.
+#[rstest::rstest]
+#[case::certified(ScalingPolicy::default(), ScalingOutcome::Certified)]
+#[case::out_of_steps(ScalingPolicy::new(1e-9, 0).unwrap(), ScalingOutcome::Unsettled)]
+#[case::out_of_steps_later(ScalingPolicy::new(1e-12, 2).unwrap(), ScalingOutcome::Unsettled)]
+fn a_scaling_ends_on_its_last_estimate(
+    #[case] policy: ScalingPolicy,
+    #[case] ends: ScalingOutcome,
+) {
+    let gram = Disjoint::new(&[50; 2], |_| false);
+    let heard = Converging::default();
+    Sgdd::reduce(gram.view(), policy, ONE, Control::new(&(), &heard)).unwrap();
+    let scaled = heard.scaled.lock().unwrap();
+    assert_eq!(scaled.len(), 2);
+    for &([last, violation], outcome) in scaled.iter() {
+        assert_eq!((last, outcome), (violation, ends));
+    }
+    let unsettled = match ends {
+        ScalingOutcome::Certified => 0,
+        _ => 2,
+    };
+    assert_eq!(*heard.uncertified.lock().unwrap(), Some([0, unsettled]));
 }
 
 /// The reduce completes and the factor is interrupted: each stage ends as it ran, the one-shot build as its factor.
@@ -337,7 +426,7 @@ fn an_interrupted_factor_ends_the_one_shot_build_interrupted() {
     assert_eq!(interrupted(built), Some(Interruption::Requested));
     let interrupted = Ended::Interrupted(Interruption::Requested);
     assert_eq!(
-        *listener.closed.lock().unwrap(),
+        stages(&listener.closed.lock().unwrap()),
         [
             ("reduce", Ended::Completed),
             ("factor", interrupted),
@@ -364,7 +453,7 @@ fn a_failed_reduce_ends_the_one_shot_build_failed() {
     assert!(matches!(error, BuildError::OutOfRange { .. }), "{error:?}");
     assert_eq!(error.interruption(), None);
     assert_eq!(
-        *recorder.closed.lock().unwrap(),
+        stages(&recorder.closed.lock().unwrap()),
         [("reduce", Ended::Failed), ("factorize", Ended::Failed)]
     );
 }
@@ -382,7 +471,7 @@ fn an_interrupted_reduce_ends_the_one_shot_build_interrupted() {
     assert_eq!(interrupted(built), Some(Interruption::Requested));
     let interrupted = Ended::Interrupted(Interruption::Requested);
     assert_eq!(
-        *recorder.closed.lock().unwrap(),
+        stages(&recorder.closed.lock().unwrap()),
         [("reduce", interrupted), ("factorize", interrupted)]
     );
 }

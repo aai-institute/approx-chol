@@ -33,6 +33,18 @@ impl<T: Real, J: PrimInt> Input<'_, T, J> {
             Lowered::FactorWidth2(v) => v.n(),
         }
     }
+
+    /// Its size, as a build reports it.
+    pub(crate) fn event(&self) -> crate::BuildEvent {
+        let n = self.n();
+        match self.0 {
+            Lowered::Csr(csr) => crate::BuildEvent::Csr { n, nnz: csr.nnz() },
+            Lowered::FactorWidth2(v) => crate::BuildEvent::FactorWidth2 {
+                n,
+                columns: v.n_columns(),
+            },
+        }
+    }
 }
 
 /// An [`Input`] as the core reads it: a CSR matrix stored whole or by its upper triangle, or `V W Vᵀ`.

@@ -172,6 +172,11 @@ impl<'a, T: Real, I: PrimInt> CsrArrays<'a, T, I> {
         self.row_ptrs.len() - 1
     }
 
+    /// Stored entries.
+    pub(crate) fn nnz(&self) -> usize {
+        self.col_indices.len()
+    }
+
     /// Unsorted rows are rewritten here, at construction to check them and again to factor: keeping the copy would cost `Input` its `Copy`. [`CsrRef::in_place`] leaves none.
     fn canonical(&self, values: &'static str) -> Result<Canonical<'a, T, I>, InputError> {
         match self.order {
