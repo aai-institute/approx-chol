@@ -129,6 +129,33 @@ fn an_unscaled_deficit_past_its_row_rounding_is_reported() {
     assert_eq!(clamp.vertices, Vec::from_iter(0..14), "the whole star");
     assert_eq!(clamp.scaling, ScalingOutcome::Certified);
     assert!(clamp.violation > 16.0 * f64::EPSILON, "{clamp:?}");
+    assert_eq!(floats(&factor), [true], "singular but for it");
+}
+
+/// A block pays no more for its clamps than they add up to. Each row was charged the worst relative deficit of its own diagonal: the heavy one's `9e-4`, so its ground of `5e-4` went, and `x` came out `2.5e5` times too large (#627).
+#[test]
+fn a_light_rows_clamp_leaves_a_heavy_rows_ground() {
+    // The path 0-1-2-3, vertex 2 short by 1.8e-9: within the row slack, so unscaled.
+    let (ptrs, columns) = ([0, 2, 5, 8, 10], [0, 1, 0, 1, 2, 1, 2, 3, 2, 3]);
+    let (heavy, short) = (1e6_f64, 2.0 - 1.8e-9);
+    let values = [
+        heavy + 5e-4,
+        -heavy,
+        -heavy,
+        heavy + 1.0,
+        -1.0,
+        -1.0,
+        short,
+        -1.0,
+        -1.0,
+        1.0 + 2e-9,
+    ];
+    let factor = reduce(&ptrs, &columns, &values).expect("admitted");
+    assert_eq!(factor.clamps().len(), 1, "a deficit past rounding");
+    let x = factor.solve(&[1.0, 0.0, 0.0, 0.0]).expect("solves");
+    // From rationals.
+    let exact = 1999.9993378;
+    assert!((x[0] / exact - 1.0_f64).abs() < 1e-3, "{:e}", x[0]);
 }
 
 /// Not dominant, so admitted clamped, the violation reported: a pair's `ρ` is exact, certified within the tolerance and refuted past it.
