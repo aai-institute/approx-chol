@@ -1,6 +1,7 @@
 name: Perf Reference
 
-# Sole writer of the reference: a laptop measurement is meaningless against a runner (#60).
+# Refreshes the reference for the CPU this run lands on. References come only from CI runs:
+# a laptop measurement is meaningless against a runner (#60).
 
 on:
   workflow_dispatch:
@@ -14,7 +15,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  REFERENCE_FILE: benches/wallclock_reference.json
 
 jobs:
   refresh:
@@ -44,28 +44,13 @@ jobs:
         shell: bash
         run: pixi run -e wheel bench-wallclock | tee bench.out
 
-      # --reference from the env the push step diffs, so both agree on the written file.
-      - name: Update reference
-        run: pixi run -e wheel python scripts/check-wallclock-reference.py --reference "$REFERENCE_FILE" --bench-output bench.out --update
+      - name: Update this CPU's reference
+        id: update
+        run: pixi run -e wheel python scripts/check-wallclock-reference.py --bench-output bench.out --update
 
       # A branch: a merge during the slow bench breaks fast-forward, and bot-opened PRs skip required checks.
       - name: Push refresh branch
         env:
-          SOURCE_SHA: ${{ github.sha }}
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-        run: |
-          if git diff --quiet -- "$REFERENCE_FILE"; then
-            printf 'Reference unchanged, so no branch was pushed. The comparison is in the step above.\n' | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          best_ns="$(pixi run -e wheel python -c 'import json,sys; print(json.load(open(sys.argv[1]))["best_ns"])' "$REFERENCE_FILE")"
-          stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-          branch="perf/reference-$stamp"
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          git add "$REFERENCE_FILE"
-          git commit -m "chore(perf): refresh wall-clock reference to ${best_ns}ns (#60)" -m "Measured on ${SOURCE_SHA}."
-          git push origin "$branch"
-          printf 'Refreshed the reference to %s ns, measured on `%s`.\n\n[Open the pull request](%s/compare/main...%s?expand=1) — opening it yourself runs the required checks, which a bot-opened pull request cannot.\n' \
-            "$best_ns" "$SOURCE_SHA" "$REPO_URL" "$branch" | tee -a "$GITHUB_STEP_SUMMARY"
+          BEST_NS: ${{ steps.update.outputs.best_ns }}
+          CPU: ${{ steps.update.outputs.cpu }}
+        run: bash scripts/push-wallclock-reference.sh "perf/reference-$(date -u +%Y%m%dT%H%M%SZ)" "$CPU" "$BEST_NS" "$GITHUB_SHA"
