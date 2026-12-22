@@ -2,7 +2,6 @@ mod normalized;
 mod perron;
 
 use normalized::Normalized;
-use perron::InverseIteration;
 
 use crate::storage::OffDiagonal;
 use inflight::Halt;
@@ -102,7 +101,7 @@ pub enum ScaleVector {
     /// A Perron vector iterated until it certifies the policy's tolerance. The component is grounded, a singular one too, so its factor projects no null vector out; it floats only where no row is dominant.
     #[non_exhaustive]
     PerronVector {
-        /// The CG steps it took, each a product with the shifted `N`: what the policy's [`max_iterations`](ScalingPolicy::max_iterations) caps. The bracket probes between them are not counted.
+        /// The CG steps it took, `0` where the rows as given already certify, each a product with the shifted `N`: what the policy's [`max_iterations`](ScalingPolicy::max_iterations) caps. The bracket probes between them are not counted.
         iterations: usize,
     },
 }
@@ -245,23 +244,27 @@ pub(super) fn null_scaling<T: Real>(
 /// How far, in `ε`, a row ratio `Σ_j|a_ij|f_j / (a_ii f_i)` may sit from `1`: rounding's, and the dominance slack's floor.
 pub(super) const RATIO_BAND: f64 = 16.0;
 
-/// Scales from `N`'s Perron vector, iterated until it certifies the policy's tolerance or refutes it.
+/// Scales from a positive `y` that [`perron::certify`] takes to the policy's tolerance.
 pub(super) fn relax<T: Real, I: Index>(
     off_diagonal: &OffDiagonal<T, I>,
     diagonal: &[T],
     policy: &ScalingPolicy,
     stage: Stage<'_>,
 ) -> Result<Relaxation<T>, Halt<usize>> {
-    let threads = stage.threads();
-    let n = Normalized::new(off_diagonal, diagonal, threads);
-    // A ratio over `k` positive terms rounds by `(k + 3)ε`: no bracket closes tighter.
-    let rows: Box<[f64]> = (off_diagonal.degrees().into_iter())
-        .map(|k| (k + 3) as f64 * f64::EPSILON)
-        .collect();
-    let rounding = rows.iter().copied().fold(3.0 * f64::EPSILON, f64::max);
-    let band = (RATIO_BAND * widen(T::epsilon())).max(rounding);
-    let slack = policy.tolerance.max(RATIO_BAND * widen(T::epsilon()));
-    let iteration = InverseIteration::new(&n, slack, band, rows, rounding, policy.max_iterations);
-    let (y, vector) = iteration.map_err(Halt::Own)?.run(stage)?;
+    let n = Normalized::new(off_diagonal, diagonal, stage.threads());
+    // A ratio over `k` positive terms rounds by `(k + 3)ε`: no bracket closes tighter, and `ρ` itself may sit a band past `1`, which the first shift must cover.
+    let least = |k: usize| {
+        let band = (RATIO_BAND * widen(T::epsilon())).max((k + 3) as f64 * f64::EPSILON);
+        band / perron::FIRST_SHIFT
+    };
+    // The entries are counted, one pass, only where a count may matter.
+    let tolerance = match policy.tolerance >= least(n.n()) {
+        true => policy.tolerance,
+        false => {
+            let degree = off_diagonal.degrees().into_iter().max().unwrap_or(0);
+            policy.tolerance.max(least(degree))
+        }
+    };
+    let (y, vector) = perron::certify(&n, tolerance, policy.max_iterations, stage)?;
     positive(n.scales(&y), vector).map_err(Halt::Own)
 }

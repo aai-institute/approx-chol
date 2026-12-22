@@ -213,7 +213,7 @@ fn exact_response<T: Real>(graph: &Graph, tolerance: f64) -> f64 {
 
 /// A grid of rows dominant by 1%, ten of them at a fifth of their diagonal: `1ᵀM1 < 0` refutes it, so no energy is there to keep. Grounded by one, the clamped factor answered with the constant mode, at `1e12`.
 #[rstest]
-fn a_refuted_block_keeps_its_grounds(#[values(128)] max_iterations: usize) {
+fn a_refuted_block_keeps_its_grounds(#[values(128, 0)] max_iterations: usize) {
     let n = 400;
     let (row_ptrs, columns, mut values) = dld(n, &grid(20), 1.0, 0);
     for i in 0..n {
@@ -313,6 +313,50 @@ fn iterations_as_given(graph: &Graph) -> Option<usize> {
     let b: Vec<f64> = (0..graph.n).map(|_| lcg.unit() - 0.5).collect();
     let apply = |x: &[f64]| graph.apply(x);
     pcg_iterations(apply, |r| factor.solve(r).unwrap(), &b, 1e-8, 1000)
+}
+
+/// A pair that owes, joined to 1000 grounded vertices by unit edges: through one of them it draws no more than the edge carries. Taking the whole ground of each it met first left every one its own small eigenvalue.
+#[test]
+fn a_clamp_draws_no_more_than_an_edge_carries() {
+    let (arms, heavy) = (1000, 1e8);
+    let mut lcg = Lcg(3);
+    let mut edges = vec![Edge::negative(0, 1, heavy)];
+    edges.extend((0..arms).map(|i| Edge::negative(0, i + 2, 1.0)));
+    let mut graph = Graph::new(arms + 2, edges);
+    for ground in &mut graph.ground[2..] {
+        *ground = 10f64.powf(3.0 * lcg.unit());
+    }
+    // Under the `Σ g/(1 + g)` the arms hold the pair by, so `A` stays definite.
+    graph.ground[..2].fill(-0.35 * arms as f64);
+    let iterations = iterations_as_given(&graph);
+    assert!(iterations.is_some_and(|it| it <= 12), "{iterations:?}");
+}
+
+/// Paths of 100 grounded at the far end, the near one owing and beside a larger ground: the path carries a hundredth of its edges, so the ground beside pays. Paid along the path, stored first, each lost its far ground; so did each whose own vertices hold a little, when any of that counted as near.
+#[rstest]
+#[case::bare(0.0)]
+#[case::noisy(1e-9)]
+fn a_clamp_draws_little_from_far_off(#[case] along: f64) {
+    let (copies, length) = (32, 100);
+    let width = length + 3;
+    let mut lcg = Lcg(5);
+    let mut graph = Graph::new(copies * width, Vec::new());
+    for copy in 0..copies {
+        let at = copy * width;
+        let near = at + length;
+        let path = (at..near).map(|i| Edge::negative(i, i + 1, 1.25));
+        graph.edges.extend(path);
+        graph.edges.push(Edge::negative(near, near + 1, 32768.0));
+        graph.edges.push(Edge::negative(near, near + 2, 1.75));
+        if copy > 0 {
+            graph.edges.push(Edge::negative(at - 1, near + 2, 1.0));
+        }
+        graph.ground[at..near].fill_with(|| along * lcg.unit());
+        let far = 0.75 * 10f64.powf(-lcg.unit());
+        (graph.ground[at], graph.ground[near], graph.ground[near + 2]) = (far, -far, 16.0);
+    }
+    let iterations = iterations_as_given(&graph);
+    assert!(iterations.is_some_and(|it| it <= 12), "{iterations:?}");
 }
 
 /// What one clique owes another holds: the 256 edges between them carry it 250 times over, one alone but half. 60 small grounded regions hang on by `1e-8`, and paid for the rest when only one edge counted.
@@ -524,6 +568,50 @@ fn a_wide_diagonal_keeps_its_start_in_range() {
     let (row_ptrs, columns, values) = dense_csr(&dense);
     let factor = reduce(&row_ptrs, &columns, &values).expect("admitted");
     assert_eq!(only(&factor).clamp(), None);
+}
+
+/// `y = 1`'s quotient proves `ρ(N) ≥ 1.0008`; the identity's `√d` leaves less and takes its place, its own quotient under `1`.
+#[test]
+fn a_refutation_outlives_the_vector_that_proved_it() {
+    let edges = [
+        (0, 1, 1.005),
+        (1, 2, 1e-8),
+        (2, 3, 0.509),
+        (2, 4, 0.509),
+        (3, 4, 0.479),
+    ];
+    let y = [1.0, 1.0, 101.4, 99.3, 99.3];
+    let mut a = vec![vec![0.0; 5]; 5];
+    for (i, j, n) in edges {
+        a[i][j] = -n * y[i] * y[j];
+        a[j][i] = a[i][j];
+    }
+    for i in 0..5 {
+        a[i][i] = y[i] * y[i];
+    }
+    let (row_ptrs, columns, values) = dense_csr(&a);
+    let policy = ScalingPolicy::new(3e-5, 0).expect("valid");
+    let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
+    let clamp = only(&factor).clamp().expect("rows short of dominance");
+    assert_eq!(clamp.scaling, ScalingOutcome::Refuted, "{clamp:?}");
+}
+
+/// Rows short by up to 2% under a tolerance of 5%: certified as they stand, no step spent.
+#[test]
+fn rows_within_a_loose_tolerance_certify_as_given() {
+    let mut graph = common::grid::grid(20, 20);
+    for ((i, j), degree) in graph.entries() {
+        if i == j {
+            graph.ground[i] = -0.02 * degree * ((7919 * i) % 1000) as f64 / 1000.0;
+        }
+    }
+    let (row_ptrs, columns, values) = graph.csr(false);
+    let csr = CsrRef::new(graph.n, &row_ptrs, &columns, &values).expect("valid shape");
+    let policy = ScalingPolicy::new(0.05, 0).expect("valid");
+    let factor = factorize_with(csr, Config::default(), policy).expect("admitted");
+    let clamp = only(&factor).clamp().expect("rows short of dominance");
+    assert_eq!(clamp.scaling, ScalingOutcome::Certified, "{clamp:?}");
+    assert!(clamp.violation <= 0.05, "{clamp:?}");
 }
 
 /// A `k × k` unit grid with its edges raised by `1 + η`, a path of `l` vertices hung from vertex 0 by weight `w`, each tail row's diagonal `4×` its off-diagonal sum, all as `D A D`: the tail's Perron components fall to `1e-21` and below, so `low` stays near `0.2`.
