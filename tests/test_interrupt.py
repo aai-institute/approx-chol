@@ -129,6 +129,37 @@ def test_a_build_logs_its_stages(large, caplog):
     assert not _logged(caplog, matrix, logging.WARNING)
 
 
+class _Stop(Exception):
+    pass
+
+
+@pytest.mark.parametrize("large", [True, False])
+def test_an_exception_from_a_handler_stops_the_build_and_is_raised_as_is(large):
+    matrix = _grid(1000) if large else grid_laplacian(4, 4)
+    start = time.monotonic()
+    approx_chol.factorize(matrix, threads=1)
+    alone = time.monotonic() - start
+
+    class Raising(logging.Handler):
+        def emit(self, record):
+            raise _Stop
+
+    logger, handler = logging.getLogger("approx_chol"), Raising()
+    level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    try:
+        start = time.monotonic()
+        with pytest.raises(_Stop):
+            approx_chol.factorize(matrix, threads=1)
+        took = time.monotonic() - start
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+    # Above the threshold the first line goes out mid-build; below, once the build has ended.
+    assert not large or took < alone / 2, (took, alone)
+
+
 @pytest.mark.parametrize("n", [4, 20_000])
 def test_a_refused_matrix_logs_a_failed_build(n, caplog):
     """On either side of the size that releases the GIL."""
