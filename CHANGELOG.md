@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A block short of diagonal dominance by less than `1e-9`, so not scaled, keeps its larger grounds: each row was charged the worst relative deficit of its own diagonal, which could drop a heavy row's real ground. ([#627])
+- A block short of diagonal dominance by less than `1e-9`, so not scaled, keeps its larger grounds: each row was charged the worst relative deficit of its own diagonal, which could drop a heavy row's real ground. The energy its clamped rows add is taken out of the surplus instead, so one solve near a weak spot can differ from the exact one more than before, which PCG recovers. A block singular to rounding, as next to an edge about `1e15` times its grounds, is still charged by row. ([#627])
 
 ## [0.10.0] - 2026-12-16
 
