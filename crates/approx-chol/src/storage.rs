@@ -1,6 +1,6 @@
 //! Sparse storage shapes every stage reads.
 
-use crate::{narrow, widen, Index, Real, Sum2, Threads};
+use crate::{narrow, widen, Held, Index, Real, Sum2, Threads};
 
 /// Compressed sparse rows.
 #[cfg_attr(
@@ -15,6 +15,12 @@ pub(crate) struct Rows<T, I> {
     indices: Vec<I>,
     values: Vec<T>,
     n_cols: usize,
+}
+
+impl<T: Copy, I: Copy> Held for Rows<T, I> {
+    fn held(&self) -> usize {
+        self.ptrs.held() + self.indices.held() + self.values.held()
+    }
 }
 
 impl<T: Real, I: Index> Rows<T, I> {

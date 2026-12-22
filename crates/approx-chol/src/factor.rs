@@ -32,7 +32,7 @@ use crate::order::{on_claimed, Order, Slots};
 use crate::sgdd::{BlockComplement, Congruence, CoupledBlock, IrreducibleBlock, Packed, Report};
 use crate::storage::OffDiagonal;
 use crate::{Batch, Build, Index, MemStack, Real, StackReq, Stage, Threads};
-use crate::{Clamp, Indexed};
+use crate::{Clamp, Held, Indexed};
 use apply::{Stack, PACKING};
 use block_elimination::BlockElimination;
 use cholesky::{Cholesky, Workspace};
@@ -135,6 +135,19 @@ impl<T: Real> ApproxInverse<T> {
     pub fn nnz(&self) -> usize {
         let coupled = on!(&self.blocks, blocks => blocks.iter().map(Block::nnz).sum::<usize>());
         coupled + self.inverse_pivots.len()
+    }
+
+    /// Bytes the factor holds, itself and every allocation it owns, each by the size it was asked for.
+    pub fn bytes(&self) -> usize {
+        let Self {
+            order,
+            blocks,
+            inverse_pivots,
+            coupled: _,
+        } = self;
+        let blocks =
+            on!(blocks, each => size_of_val(&**each) + each.iter().map(Held::held).sum::<usize>());
+        size_of::<Self>() + order.held() + blocks + inverse_pivots.held()
     }
 
     /// One per irreducible block of `A` the factored matrix meets, coupled blocks by their component's lowest vertex in the input's numbering, then isolated vertices; dead vertices are in none.
@@ -381,6 +394,19 @@ pub(crate) struct Block<T, I> {
     cholesky: Cholesky<T, I>,
     grounding_unproven: bool,
     clamp: Option<Box<Clamp>>,
+}
+
+impl<T: Copy, I: Copy> Held for Block<T, I> {
+    fn held(&self) -> usize {
+        let Self {
+            congruence,
+            elimination,
+            cholesky,
+            grounding_unproven: _,
+            clamp,
+        } = self;
+        congruence.held() + elimination.held() + cholesky.held() + clamp.held()
+    }
 }
 
 impl<T: Real, I: Index> Block<T, I> {
