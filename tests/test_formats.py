@@ -82,3 +82,15 @@ def test_a_converted_matrix_reports_positions_in_the_csr_read():
     csr = coo.tocsr()
     assert np.isnan(csr.data[caught.value.position])
     assert (caught.value.kind, caught.value.parameter) == ("out_of_range", "data")
+
+
+@pytest.mark.parametrize("index", [np.int32, np.int64])
+def test_unsorted_rows_factor_as_sorted_and_stay_as_passed(index):
+    """Each row of ``MATRIX`` from its last entry to its first."""
+    back = np.lexsort((-MATRIX.indices, MATRIX.tocoo().row))
+    arrays = (MATRIX.indptr, MATRIX.indices[back], MATRIX.data[back])
+    passed = [a.astype(t) for a, t in zip(arrays, (index, index, np.float64))]
+    solved = _solve(MatrixLike(*passed, MATRIX.shape))
+    np.testing.assert_array_equal(bits(solved), bits(_solve(MATRIX)))
+    for array, before in zip(passed, arrays):
+        np.testing.assert_array_equal(array, before)

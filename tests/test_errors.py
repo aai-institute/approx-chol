@@ -94,6 +94,13 @@ INPUT_ERRORS = [
         "data[1] is outside the representable range",
         id="out_of_range_subnormal",
     ),
+    # Row 1 is unsorted: the position is the caller's, not 3, where sorting puts it.
+    pytest.param(
+        _duck([0, 2, 4], [1, 0, 1, 0], [-1, 2, np.nan, -1]),
+        ("out_of_range", "data", 2),
+        "data[2] is outside the representable range",
+        id="out_of_range_unsorted",
+    ),
     pytest.param(
         _u32([0, 2, 4], [0, 1, 0, 1], [2, -1, -2, 2]),
         ("not_symmetric", None, 0),

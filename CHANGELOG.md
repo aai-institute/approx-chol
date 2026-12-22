@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ApproxInverse::pack_scratch(width, threads)`: what solving one pack of `width` columns in place takes, for a caller that holds its own packs.
 - `factorize_progress(n)`: one count over a `factorize_with` build of an `n`-vertex matrix, its Reduce and Factor summed against `2n`; `factorize_progress(n).on_progress(|done, total| …)` with `Control::listening` gives a Rust caller one progress bar. `Tally` is re-exported from inflight 0.7.3. ([#620])
+- `CsrRef::in_place`: `CsrRef::named` for arrays the caller gives up, whose unsorted rows it sorts in them once instead of in a copy at each read. ([#634])
 - Python `factorize(..., progress=)` calls `progress(done, total)` on the calling thread as the build goes above 32768 stored entries, else once at its end, `total` twice the vertices from the first call; an exception it raises stops the build. ([#606])
 
 ### Changed
@@ -26,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** `Threads`, `Control` and `Interruption` are inflight 0.7's; a crate that passes its own takes inflight 0.7.
 - `Real` requires `Default`, which inflight's packs fill spare columns with; it is sealed, so no impl breaks.
 - Rows of `[T; K]` wider than 8 are solved in packs of 8, copied straight from their rows (inflight 0.7.1), where they were solved in place at once: `scratch` asks at most one pack's, whatever the columns, and no longer overflows for a huge count. `pack_scratch` beyond 8 columns asks what that copy takes, from inflight's `pack_scratch`, the rule `apply` routes by.
+- Python `factorize` sorts a matrix's unsorted rows once, in its own copy, where it sorted them twice, each into another copy. Results keep their bits. ([#634])
 
 ### Fixed
 
@@ -416,3 +418,4 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#623]: https://github.com/aai-institute/approx-chol/issues/623
 [#627]: https://github.com/aai-institute/approx-chol/issues/627
 [#645]: https://github.com/aai-institute/approx-chol/issues/645
+[#634]: https://github.com/aai-institute/approx-chol/issues/634
