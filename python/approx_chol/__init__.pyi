@@ -280,9 +280,10 @@ def factorize(
 
     The build logs to the ``approx_chol`` logger, at ``INFO`` each stage as it
     opens and closes. Above 32768 stored entries the log goes out as the build
-    runs, and at ``INFO`` on a console a stage open for half a second gets a
-    ``tqdm`` row; below, it goes out once the build ends. An exception from a
-    handler propagates to the caller, and stops a build still running.
+    runs, and at ``INFO`` on a console, with tqdm installed, a stage open for
+    half a second gets a row; below, it goes out once the build ends. An
+    exception from a handler propagates to the caller, and stops a build still
+    running.
 
     Args:
         matrix: A 2-D scipy sparse array or matrix, or a CSR's ``indptr``,

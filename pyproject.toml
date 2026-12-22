@@ -31,9 +31,11 @@ classifiers = [
 dependencies = [
     "numpy>=1.24",
     "scipy>=1.12",
-    # The log's bar at INFO on a console.
-    "tqdm>=4.60",
 ]
+
+[project.optional-dependencies]
+# The log's bar at INFO on a console.
+progress = ["tqdm>=4.60"]
 
 [project.urls]
 Repository = "https://github.com/aai-institute/approx-chol"
