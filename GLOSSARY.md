@@ -192,14 +192,16 @@ Terms for dominance of a rounded $A$ under a computed scaling $d$.
 - **Numerically floating:** $|1 - \rho_i| \le \beta$ for every row with $a_{ii} > 0$ under the
   computed $d$. It does not prove singularity; a balanced component that is numerically floating is
   treated as floating, unless a scaling found by iteration made it so: that one is grounded.
-- **Dropped surplus** $E' \le 0$, in $A$'s coordinates: on a numerically floating balanced component,
-  the surpluses of the reduced matrix, inside the band, are set to $0$. On a balanced component
+- **Dropped surplus** $E' \le 0$, but for the one raise below, in $A$'s coordinates: on a numerically
+  floating balanced component, the surpluses of the reduced matrix, inside the band, are set to $0$. On a balanced component
   scaled by iteration and not refuted, or clamped unscaled and not numerically singular, what the
   clamp adds to
   $\mathbf{1}^\top \tilde A \mathbf{1}$ of the reduced matrix $\tilde A$ is taken out of its
   surpluses, first within each strongly joined set of rows, as far as the edges that leave the set
   could not carry its deficits, the rest from all alike, down to a floor at rounding
-  where it was scaled.
+  where it was scaled. Where such a scaling was taken on past the tolerance and leaves the component
+  numerically singular, every surplus is $10^{-8}$ of its scaled diagonal instead, or the tolerance
+  if less, which may raise it.
   $0$ elsewhere.
 - **Target matrix** $A_r = A + E + E'$: the matrix $B$ targets.
 

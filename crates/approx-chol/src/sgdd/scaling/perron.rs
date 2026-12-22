@@ -63,6 +63,15 @@ const NEXT_SHIFT: f64 = 2.0;
 /// The share of `y₀`'s least entry a settled residual is under. From the Perron vector `y`'s worst ratio is then `ρ + (shift − ρ)/16`, at [`NEXT_SHIFT`] a certificate for `ρ − 1` to `14/15` of the tolerance.
 const UNSOLVED: f64 = 1.0 / 16.0;
 
+/// The most steps to a certificate from which [`Search::settle`] goes on, for twice as many and [`DUE`] more. Few steps mean a gap in `N`'s spectrum, as hubs leave, so each further digit costs about as many as the last; without one they grow like `1/√tolerance`. The graphs of #645 certify in 3 to 28 steps and settle in 3 to 40 more; grids of 200² and up take 72 to certify.
+const SHORT: usize = 32;
+
+/// The step by which a settling must have brought the worst violation down tenfold, or it ends: those that settled had by 75 and more, within's blocks that did not by 3 (#645).
+const DUE: usize = 16;
+
+/// The ground of a settled block that is singular to rounding: small enough to cost CG nothing, large enough that its factor does not answer rounding with the null vector. From `1e-8` to `1e-6` stars and wheels took at most 9 steps to 1e-10 and `f32` factors at most 12, singular or grounded; at `1e-10` singular ones in `f32` stalled (#645).
+const SETTLED_GROUND: f64 = 1e-8;
+
 /// The search for a positive `y` with `Ny ≤ top·y`: the nearest one so far, its bracket, and the steps every solve shares.
 struct Search<'n, 'a, T, I> {
     n: &'n Normalized<'a, T, I>,
@@ -77,6 +86,8 @@ struct Search<'n, 'a, T, I> {
     work: Vec<f64>,
     iterations: usize,
     max_iterations: usize,
+    /// The step count at which the search ends unless its bracket's top is under the value.
+    due: Option<(usize, f64)>,
 }
 
 impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
@@ -94,6 +105,7 @@ impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
             work,
             iterations: 0,
             max_iterations,
+            due: None,
         };
         let identity = n.identity();
         if let Ok(bracket) = Bracket::of(n, &identity, &mut search.work) {
@@ -121,6 +133,7 @@ impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
         self.bracket.high > self.top
             && self.floor <= self.top
             && self.iterations < self.max_iterations
+            && (self.due).is_none_or(|(at, high)| self.iterations < at || self.bracket.high <= high)
     }
 
     /// Keeps what a `y`'s bracket proves from below, whether or not the `y` is.
@@ -140,6 +153,24 @@ impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
             self.y.extend_from_slice(y);
             self.bracket = bracket;
         }
+    }
+
+    /// From a certificate on to `tolerance`, and whether every row then balances: the search's last solve, where [`SHORT`] and [`DUE`] say that is cheap. Short of it the `y` that certified stays: one between the two factors no better (#645).
+    fn settle(&mut self, tolerance: f64, stage: Stage<'_>) -> Result<bool, Halt<usize>> {
+        let certified = self.iterations;
+        if certified <= SHORT && self.bracket.high > 1.0 + tolerance {
+            let (y, bracket) = (peaked(&self.y), self.bracket);
+            let due = certified + DUE;
+            self.top = 1.0 + tolerance;
+            self.max_iterations = self.max_iterations.min(due + 2 * certified);
+            self.due = Some((due, 1.0 + (bracket.high - 1.0) / 10.0));
+            self.solve(1.0 + FIRST_SHIFT * tolerance, &y, stage)?;
+            if self.bracket.high > self.top {
+                (self.y, self.bracket) = (y, bracket);
+            }
+        }
+        // No row short by more than `tolerance`, nor holding more than four of it: a real ground holds more somewhere, and a settled row of a singular block held 1.5 (#645).
+        Ok(self.bracket.low >= 1.0 - 4.0 * tolerance && self.bracket.high <= 1.0 + tolerance)
     }
 
     /// CG on `(shift·I − N) y = y₀`, probed for a certificate. `Some(y)`, the magnitudes to start over from, once this system has no more to give: its residual is under [`UNSOLVED`] of `y₀`, or a direction refutes or has its curvature at rounding, `ρ` at the shift. `None` once [`steps`](Self::steps) ends it or a value leaves range.
@@ -206,10 +237,11 @@ impl<'n, 'a, T: Real, I: Index> Search<'n, 'a, T, I> {
     }
 }
 
-/// A positive `y` with `Ny ≤ (1 + tolerance) y`, so `ρ(N) ≤ 1 + tolerance`; or, where `N` refutes it or `max_iterations` end first, the iterate nearest one. `stage` a safe point before each step; `Err` at the row whose ratio is not finite.
+/// A positive `y` with `Ny ≤ (1 + tolerance) y`, so `ρ(N) ≤ 1 + tolerance`, and taken on to `settled` where that is cheap; or, where `N` refutes it or `max_iterations` end first, the iterate nearest one. `stage` a safe point before each step; `Err` at the row whose ratio is not finite.
 pub(super) fn certify<T: Real, I: Index>(
     n: &Normalized<'_, T, I>,
     tolerance: f64,
+    settled: f64,
     max_iterations: usize,
     stage: Stage<'_>,
 ) -> Result<(Vec<f64>, Scaling), Halt<usize>> {
@@ -224,9 +256,17 @@ pub(super) fn certify<T: Real, I: Index>(
         shift = 1.0 + NEXT_SHIFT * tolerance;
         (y0, reached) = (peaked(&y), search.bracket.high);
     }
+    let outcome = search.outcome();
+    // A tolerance no looser than `settled` asks for a direct solver, which a ground past rounding is not.
+    let settles = outcome == ScalingOutcome::Certified && settled < tolerance;
+    let ground = match settles && search.settle(settled, stage)? {
+        true => SETTLED_GROUND.min(tolerance),
+        false => 0.0,
+    };
     let scaling = Scaling::PerronVector {
-        outcome: search.outcome(),
+        outcome,
         iterations: search.iterations,
+        ground,
     };
     Ok((search.y, scaling))
 }
