@@ -109,7 +109,7 @@ impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
 }
 
 impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
-    /// `M = F A_c F` with `F = S R`, formed once with its rows, which decide the clamp; `relax` runs only past the row test, and a frustrated `A_c` takes `S = I`. It, and a block on a Perron vector, ground on `M`'s rows at once.
+    /// `M = F A_c F` with `F = S R`, formed once with its rows, which decide the clamp; `relax` runs only past the row test, and a frustrated `A_c` takes `S = I`. It, and a block short of dominance past rounding, on a Perron vector or as given, ground on `M`'s rows at once.
     fn reduce(
         self,
         policy: &ScalingPolicy,
@@ -164,7 +164,13 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
             (folded.past_band(folded.rows.deficits())).map_or(0.0, |past| past.fold(0.0, f64::max));
         match (balance, folded.vector) {
             (_, Scaling::PerronVector { .. }) => {
-                Ok(Settling::Settled(folded.on_perron_vector(balance)?))
+                Ok(Settling::Settled(folded.grounded_by_energy(balance)?))
+            }
+            // Unscaled within the row slack, `y = 1` its positive vector, unless it is singular to rounding and may float.
+            (Balance::Balanced, Scaling::Identity)
+                if folded.clamped > 0.0 && !folded.in_singular_band() =>
+            {
+                Ok(Settling::Settled(folded.grounded_by_energy(balance)?))
             }
             (Balance::Balanced, _) => Ok(Settling::Pending(folded)),
             (Balance::Frustrated, _) => Ok(Settling::Settled(folded.frustrated()?)),
@@ -355,8 +361,8 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             .map(move |(i, (s, &abs))| s > widen(abs) || stated(i, s))
     }
 
-    /// `M` on a Perron vector, whose rows miss balance by up to the policy's tolerance either way. Its deficits clamp, which adds their energy along `1`: [`relieved`](relief::relieved) takes it out of the surplus down to [`GROUND_FLOOR`], so the factored matrix keeps `1ᵀM1`, a ground's or none, without `y` settling which. A refuted `M` has no such energy to keep, and a frustrated one's is not its rows': both keep their whole surplus. `M` floats only where no row has one: clamped, it is a Laplacian.
-    fn on_perron_vector(self, balance: Balance) -> Result<IrreducibleBlock<T, I>, BuildError> {
+    /// `M` on a positive vector, a Perron vector or the rows as given, whose rows miss balance by up to the policy's tolerance either way. Its deficits clamp, which adds their energy along `1`: [`relieved`](relief::relieved) takes it out of the surplus down to [`GROUND_FLOOR`], so the factored matrix keeps `1ᵀM1`, a ground's or none, without `y` settling which. A refuted `M` has no such energy to keep, and a frustrated one's is not its rows': both keep their whole surplus. `M` floats only where no row has one: clamped, it is a Laplacian.
+    fn grounded_by_energy(self, balance: Balance) -> Result<IrreducibleBlock<T, I>, BuildError> {
         let held = surplus(&self.rows);
         let relieves =
             balance == Balance::Balanced && self.vector.outcome() != ScalingOutcome::Refuted;
@@ -390,6 +396,12 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         });
         let grounding = grounding.map_err(|i| out_of_range(m.vertices(), i))?;
         Ok(m.block(Balance::Frustrated, grounding, vector, clamped))
+    }
+
+    /// Whether `M` is singular to rounding by its rows, [`within_band`].
+    fn in_singular_band(&self) -> bool {
+        let (ones, trace) = self.band();
+        within_band::<T>(ones, trace)
     }
 
     /// `(ε·1ᵀM1, ε·tr M)` from `M`'s rows, `1ᵀM1 = tr M − Σ|offdiag(M)|`, so `tr M` cannot overflow.
