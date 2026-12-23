@@ -377,7 +377,7 @@ fn an_apply_with_nothing_to_solve_accepts_an_empty_stack() {
     }
 }
 
-/// Past the spread's threshold in small blocks: 300 paths of 3 to 32 vertices interleaved in the numbering, listed, the short ones dense; 200 contiguous paths of 25, runs; 50 contiguous 12-cycles with one positive edge, covers; then a 120×120 grid, which takes the whole budget alone.
+/// Enough work in small blocks to spread: 300 paths of 3 to 32 vertices interleaved in the numbering, listed, the short ones dense; 400 contiguous paths of 25, runs; 50 contiguous 12-cycles with one positive edge, covers; then a 120×120 grid, solved beside them.
 fn many_components() -> ApproxInverse {
     let lens: Vec<usize> = (0..300).map(|c| 3 + c % 30).collect();
     let mut ids: Vec<Vec<usize>> = vec![Vec::new(); lens.len()];
@@ -393,7 +393,7 @@ fn many_components() -> ApproxInverse {
     let mut edges: Vec<Edge> = (ids.iter())
         .flat_map(|path| path.windows(2).map(|p| Edge::negative(p[0], p[1], 1.0)))
         .collect();
-    for _ in 0..200 {
+    for _ in 0..400 {
         edges.extend((next..next + 24).map(|v| Edge::negative(v, v + 1, 1.5)));
         next += 25;
     }
@@ -425,10 +425,10 @@ fn many_components() -> ApproxInverse {
 #[test]
 fn a_budget_spread_over_many_components_changes_no_bit() {
     let factor = many_components();
-    assert_eq!(factor.components().len(), 551);
+    assert_eq!(factor.components().len(), 751);
     assert!(
         factor.n_steps() - 120 * 120 > 8192,
-        "small blocks past the spread's threshold"
+        "enough work in small blocks to spread"
     );
     assert_spread_changes_no_bit(&factor);
 }

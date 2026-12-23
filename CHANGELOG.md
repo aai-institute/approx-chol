@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Applies at several threads solve components of unequal size at once, up to twice as fast, and thousands of tiny ones 2 to 4 times. `scratch` grows where more of them run at once. ([#629])
+
 ## [0.11.0] - 2026-12-23
 
 Breaking: the default scaling suits a preconditioner, not a direct solve, and `Threads`, `Control` and the column blocks are inflight 0.9's. Upgrading: [MIGRATING.md](MIGRATING.md).
@@ -431,6 +435,7 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [aai-institute/inflight#91]: https://github.com/aai-institute/inflight/issues/91
 [#645]: https://github.com/aai-institute/approx-chol/issues/645
 [#628]: https://github.com/aai-institute/approx-chol/issues/628
+[#629]: https://github.com/aai-institute/approx-chol/issues/629
 [#631]: https://github.com/aai-institute/approx-chol/issues/631
 [#634]: https://github.com/aai-institute/approx-chol/issues/634
 [#635]: https://github.com/aai-institute/approx-chol/issues/635

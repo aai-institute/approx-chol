@@ -128,7 +128,7 @@ impl<T: Real> ApproxInverse<T> {
 
     /// Total elimination steps: every slot but a floating block's gauge, whichever arm factored it.
     pub fn n_steps(&self) -> usize {
-        self.coupled.all.steps + self.inverse_pivots.len()
+        self.coupled.steps + self.inverse_pivots.len()
     }
 
     /// Entries of `L` stored over every component, its diagonal included, counted as scipy's `nnz` counts stored values: a dense factor's whole packed triangle, explicit zeros too, an approximate one's steps and their neighbors, eliminated rows with their pivots, and an isolated vertex's pivot.
@@ -165,8 +165,8 @@ impl<T: Real> ApproxInverse<T> {
     /// solved in place, the part of [`scratch`](Self::scratch) a caller holding its own packs
     /// needs; wider, copied in packs of 8 straight from its rows.
     pub fn pack_scratch(&self, width: usize, threads: Threads) -> StackReq {
-        let room = Room::of(self, threads);
-        inflight::pack::pack_scratch::<T>(self.n(), width, PACKING, |width| room.pack(width))
+        let room = |width| Room::of(self, width, threads).pack(width);
+        inflight::pack::pack_scratch::<T>(self.n(), width, PACKING, room)
     }
 
     /// Applies the approximate inverse to every column of `block` at once, each bit for bit as it would be alone, a NaN's sign and payload aside, through scratch allocated for this call, what `block`'s layout takes at `threads`, or at one thread where memory is short; [`ApplyError::Scratch`] if neither can be. Its rows and errors are [`apply_with`](Self::apply_with)'s.
