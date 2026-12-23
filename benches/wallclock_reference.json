@@ -2,5 +2,26 @@
   "_comment": "Fixed (not rolling) references for the Perf Alert workflow (#60), one per runner CPU (model name and vCPU count): hosted ubuntu-latest runners come on several CPU models, and the same code measured 79 ms on one runner and 102 ms on another. A run is compared only against a reference for its own CPU and workload. References are only meaningful measured on CI hardware: Perf Alert proposes one for a CPU or workload it has none for, and the Perf Reference workflow refreshes the CPU it lands on.",
   "threshold_pct": 25.0,
   "refresh_min_delta_pct": 10.0,
-  "references": {}
+  "references": {
+    "AMD EPYC 7763 64-Core Processor x4": {
+      "best_ns": 96423180,
+      "workload": "banded/n=160000/half=6/runs=9/f64/Config{seed:0,sampling:CliqueTree{copies:1},frustrated:Cover(Auto),exact_max_dim:24,complement:Same}/ScalingPolicy{tolerance:3e-5,max_iterations:256}",
+      "commit": "c2abd996c20c88f70d669b48c0e0e91d6ea620f0"
+    },
+    "AMD EPYC 9V45 96-Core Processor x4": {
+      "best_ns": 59264806,
+      "workload": "banded/n=160000/half=6/runs=9/f64/Config{seed:0,sampling:CliqueTree{copies:1},frustrated:Cover(Auto),exact_max_dim:24,complement:Same}/ScalingPolicy{tolerance:3e-5,max_iterations:256}",
+      "commit": "f29f4bb6287193b404ad14c8647a822783e3e645"
+    },
+    "AMD EPYC 9V74 80-Core Processor x4": {
+      "best_ns": 80245121,
+      "workload": "banded/n=160000/half=6/runs=9/f64/Config{seed:0,sampling:CliqueTree{copies:1},frustrated:Cover(Auto),exact_max_dim:24,complement:Same}/ScalingPolicy{tolerance:3e-5,max_iterations:256}",
+      "commit": "592a6177ff7fbbde3f2dfd29defda70e77196339"
+    },
+    "Intel(R) Xeon(R) 6975P-C x4": {
+      "best_ns": 75132581,
+      "workload": "banded/n=160000/half=6/runs=9/f64/Config{seed:0,sampling:CliqueTree{copies:1},frustrated:Cover(Auto),exact_max_dim:24,complement:Same}/ScalingPolicy{tolerance:3e-5,max_iterations:256}",
+      "commit": "e0cc5dbee748bcf1c72fd6da58bfe37a52f6dfd9"
+    }
+  }
 }
