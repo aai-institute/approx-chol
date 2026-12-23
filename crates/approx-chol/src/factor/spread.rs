@@ -139,6 +139,8 @@ impl Cost {
 #[derive(Clone, Copy, Debug, Default)]
 struct Work {
     blocks: usize,
+    /// Those and the ones left out, which claims pass over.
+    slots: usize,
     total: usize,
     /// The part whose passes a budget splits within a block.
     splits: usize,
@@ -151,7 +153,10 @@ struct Work {
 impl Work {
     /// The blocks of `0..n` that `cost` gives, claimed with those it leaves out.
     fn of(n: usize, cost: impl Fn(usize) -> Option<Cost>) -> Self {
-        let mut sum = Self::default();
+        let mut sum = Self {
+            slots: n,
+            ..Self::default()
+        };
         let mut claims = [0; CLAIM_SIZES];
         for k in 0..n {
             let cost = cost(k);
@@ -175,7 +180,7 @@ impl Work {
     /// The busiest thread's work with the blocks at once on `tasks`, and the blocks of a claim that make it least: the heaviest claim, started after an even share of the others, as claims go in the blocks' order (Graham's bound).
     fn at_once(&self, tasks: usize) -> (usize, usize) {
         let sizes = (self.claims.iter().enumerate()).map(|(size, &most)| {
-            let claims = self.blocks.div_ceil(1 << size);
+            let claims = self.slots.div_ceil(1 << size).min(self.blocks);
             let before = match claims <= tasks {
                 true => 0,
                 false => (self.total - most) / tasks,
@@ -350,6 +355,8 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
+    use inflight::parallel::testing::{assert_pool_independent, in_pool};
+
     use super::*;
     use crate::input::{BipartiteFactorWidth2, FactorWidth1, Laplacian};
     use crate::MemBuffer;
@@ -368,7 +375,7 @@ mod tests {
             };
             bytes(most) > bytes(1)
         };
-        inflight::parallel::testing::in_pool(4, || {
+        in_pool(4, || {
             assert!(!at_once(3, 2), "two of four packs, three paths");
             assert!(at_once(3, 4), "four packs, three paths");
             assert!(at_once(1, 2), "two of four packs, one path");
@@ -437,14 +444,15 @@ mod tests {
         crate::factorize(Laplacian::new(180_000, &from, &to).unwrap()).unwrap()
     }
 
-    fn plan_at(factor: &ApproxInverse, width: usize, threads: usize, regions: usize) -> Plan {
-        let threads = Threads::Count(std::num::NonZeroUsize::new(threads).unwrap());
-        Plan::of(&factor.coupled, width, threads, |_| regions)
+    /// The plan of a pool of `threads`, on a stack of any size.
+    fn plan_at(factor: &ApproxInverse, width: usize, threads: usize) -> Plan {
+        let plan = || Plan::of(&factor.coupled, width, Threads::All, |_| usize::MAX);
+        in_pool(threads, plan)
     }
 
     /// The block solved first and the threads solving the others at once, on four threads.
     fn plan(factor: &ApproxInverse, width: usize) -> (Option<usize>, usize) {
-        let plan = plan_at(factor, width, 4, usize::MAX);
+        let plan = plan_at(factor, width, 4);
         (plan.first.map(|first| first.k), plan.workers)
     }
 
@@ -485,18 +493,31 @@ mod tests {
     #[test]
     fn large_neighbours_are_claimed_apart() {
         let factor = grids([(300, 300); 3].into_iter().chain((0..200).map(|_| (1, 25))));
-        let plan = plan_at(&factor, 1, 4, usize::MAX);
+        let plan = plan_at(&factor, 1, 4);
         assert_eq!((plan.workers, plan.claim), (4, 1));
-        let largest = plan_at(&grids([(300, 300)]), 1, 1, 1).longest;
+        let largest = plan_at(&grids([(300, 300)]), 1, 1).longest;
         assert!(plan.longest < 2 * largest);
+    }
+
+    /// Claims of two of the eight others are five, not four: one thread takes two.
+    #[test]
+    fn claims_pass_over_the_block_solved_first() {
+        let cost = |total| Cost {
+            total,
+            splits: 0,
+            cells: 0,
+        };
+        let rest = Work::of(9, |k| (k != 0).then(|| cost(100_000)));
+        assert_eq!((rest.blocks, rest.slots), (8, 9));
+        assert!(rest.at_once(4).0 > 250_000);
     }
 
     /// Both passes of each split into twice an even share: no gain in turn on two threads, all of it at once.
     #[test]
     fn split_passes_count_by_the_budget() {
         let two = panels(2, (3000, 50), 0);
-        assert_eq!(plan_at(&two, 1, 2, usize::MAX).workers, 2);
-        assert_eq!(plan_at(&two, 1, 4, usize::MAX).workers, 1);
+        assert_eq!(plan_at(&two, 1, 2).workers, 2);
+        assert_eq!(plan_at(&two, 1, 4).workers, 1);
     }
 
     /// Sixteen entries a firm or fewer keep the forward serial, so only the backward splits.
@@ -516,8 +537,8 @@ mod tests {
     #[test]
     fn a_split_star_plans_no_less_than_nothing() {
         let star = panels(1, (140_000, 1), 2000);
-        for threads in [2, 3, 4, 64] {
-            let plan = plan_at(&star, 8, threads, usize::MAX);
+        for threads in [2, 3, 4, 12] {
+            let plan = plan_at(&star, 8, threads);
             assert!(plan.longest > 0 && plan.longest <= star.coupled.all.total);
         }
     }
@@ -527,9 +548,8 @@ mod tests {
     fn a_stack_for_one_thread_still_spreads_the_small() {
         let factor = scattered_grid_and_paths();
         let one = room(&factor, 1, Threads::ONE).size_bytes();
-        let four = Threads::Count(std::num::NonZeroUsize::new(4).unwrap());
         let fits = |cells| one / (size_of::<f64>() * cells);
-        let plan = Plan::of(&factor.coupled, 1, four, fits);
+        let plan = in_pool(4, || Plan::of(&factor.coupled, 1, Threads::All, fits));
         assert_eq!(
             (plan.first.map(|first| first.k), plan.workers),
             (Some(0), 4)
@@ -546,7 +566,7 @@ mod tests {
         ] {
             let row = |i: usize| std::array::from_fn(|j| ((i * 7919 + j * 31) % 1009) as f64);
             let b: Vec<[f64; 8]> = (0..factor.n()).map(row).collect();
-            inflight::parallel::testing::assert_pool_independent(|| {
+            assert_pool_independent(|| {
                 // Its full scratch, then one thread's, which other plans fit.
                 [Threads::All, Threads::ONE].map(|held| {
                     let mut x = b.clone();
