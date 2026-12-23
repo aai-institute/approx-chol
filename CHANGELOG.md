@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Applies at several threads solve components of unequal size at once, up to twice as fast, and thousands of tiny ones 2 to 4 times. `scratch` grows where more of them run at once. ([#629])
+- Applies at several threads solve components of unequal size at once, up to twice as fast, and thousands of tiny ones beside a larger one 1.2 to 3 times as fast. `scratch` grows where more of them run at once. ([#629])
 
 ## [0.11.0] - 2026-12-23
 
