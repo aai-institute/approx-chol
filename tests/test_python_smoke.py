@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -134,6 +136,23 @@ def test_only_a_deficit_past_the_tolerance_warns():
     message = _warning(_pair(-(1.0 + 1e-4)))
     assert message.startswith("1 block(s) fell short of diagonal dominance by up to")
     assert message.endswith("the deficit was clamped")
+
+
+def test_a_warning_names_the_line_that_called_factorize():
+    # In a fresh interpreter: Python shows a warning once per text and line, and pytest resets that memory.
+    script = """import approx_chol, scipy.sparse as sp
+pair = sp.csr_matrix([[1.0, -2.0], [-2.0, 1.0]])
+approx_chol.factorize(pair)
+approx_chol.factorize(pair)
+"""
+    run = subprocess.run(
+        [sys.executable, "-W", "default", "-c", script],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    shown = [line for line in run.stderr.splitlines() if "RuntimeWarning" in line]
+    assert [line.split(": ")[0] for line in shown] == ["<string>:3", "<string>:4"]
 
 
 def test_each_cause_counts_its_own_blocks():

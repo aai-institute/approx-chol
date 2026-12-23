@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A block short of diagonal dominance by less than `1e-9`, so not scaled, keeps its larger grounds: each row was charged the worst relative deficit of its own diagonal, which could drop a heavy row's real ground. The energy its clamped rows add is taken out of the surplus instead, so one solve near a weak spot can differ from the exact one more than before, which PCG recovers. A block singular to rounding, as next to an edge about `1e15` times its grounds, is still charged by row. ([#627])
 - Python: a forked child of a process that built or applied finishes, on one thread if the parent used rayon's pool, with the same bits. It hung wherever a call split work, and on macOS died of SIGTRAP in a build above 32768 stored entries. inflight 0.8.1 has the fix. ([#630])
 - A `FactorWidth2` whose entry ratios around a cycle leave `f64`'s normal range no longer gets a certified null vector from it: an overflowed ratio agreed with any other, and the solve could be off by many orders of magnitude. Only ratios spanning some 300 decades do this. ([#638])
+- Python: a scaling warning names the line that called `factorize`, so calls on two lines each warn. It named the package's own line, and Python shows a text once per line, so a second matrix with the same figures passed in silence. ([#636])
 
 ## [0.10.0] - 2026-12-16
 
@@ -435,5 +436,6 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#631]: https://github.com/aai-institute/approx-chol/issues/631
 [#634]: https://github.com/aai-institute/approx-chol/issues/634
 [#635]: https://github.com/aai-institute/approx-chol/issues/635
+[#636]: https://github.com/aai-institute/approx-chol/issues/636
 [#639]: https://github.com/aai-institute/approx-chol/issues/639
 [#638]: https://github.com/aai-institute/approx-chol/issues/638
