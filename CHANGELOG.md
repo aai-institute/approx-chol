@@ -7,44 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-23
+
+Breaking: the default scaling suits a preconditioner, not a direct solve, and `Threads`, `Control` and the column blocks are inflight 0.9's. Upgrading: [MIGRATING.md](MIGRATING.md).
+
 ### Added
 
-- `ApproxInverse::pack_scratch(width, threads)`: what solving one pack of `width` columns in place takes, for a caller that holds its own packs.
-- `factorize_progress(n)`: one count over a `factorize_with` build of an `n`-vertex matrix, its Factor's `n` vertices; `factorize_progress(n).on_progress(|done, total| …)` with `Control::listening` gives a Rust caller one progress bar. `Tally` is re-exported from inflight. ([#620])
-- Python: a build logs to the `approx_chol` logger at its level, a line as each stage opens and closes and what it read and made between, and with `approx-chol[progress]`, which adds tqdm, a row on a console at `INFO` for a stage open half a second, above 32768 stored entries. ([aai-institute/inflight#91])
-- `BuildEvent` says what a build read and made, at levels: its input, the scalings, the clamps by what their scaling proved, the factor's entries and bytes. `Build` implements `Display`, and gains a reduction's passes and scalings (`Assemble`, `Arrange`, `Scaling`) at `Debug`. ([aai-institute/inflight#91])
-- `ApproxInverse::bytes`: the bytes a factor holds.
-- `CsrRef::in_place`: `CsrRef::named` for arrays the caller gives up, whose unsorted rows it sorts in them once instead of in a copy at each read. Its `rounded_to` names the type that rounded the values, `Scalar::F32` for ones widened from it, whose epsilon then judges their symmetry. ([#628], [#634])
+- `ApproxInverse::bytes` and `pack_scratch`.
+- `CsrRef::in_place` sorts the caller's own arrays instead of copies, and its `rounded_to` names the type whose rounding the symmetry check allows. ([#628], [#634])
+- `factorize_progress(n)` counts a whole `factorize_with` build as one, for a single progress bar. ([#620])
+- `BuildEvent` reports a build's input, scalings, clamps and factor size, by level. `Build` implements `Display` and gains `Assemble`, `Arrange` and `Scaling`. ([aai-institute/inflight#91])
+- Python: builds log to the `approx_chol` logger, and `approx-chol[progress]` adds a progress bar. ([aai-institute/inflight#91])
 
 ### Changed
 
-- A build's progress moves inside a large block: its approximate elimination counts its share of the block's vertices every 256 pivots, so a build of one large component reports more than its two ends. Dense blocks and a complement's forming still count once a block is made. A Reduce reports no count: its time does not follow from its vertices. ([#606])
-- **BREAKING:** a block short of diagonal dominance, and not a Gram whose columns certify its null vector, is scaled only until every row holds to the policy's tolerance, and the energy its clamped rows add is taken out of the surplus again, first within the strongly joined rows around them. `ScalingPolicy::default()` is `3e-5` in at most `256` steps, from `1e-9` in `2048`. Building a scaled 1M grid is 5 times faster, at about as many PCG iterations. ([#623])
-  - Such a block floats only where its scaled rows balance exactly: otherwise a singular one is grounded. `solve` then no longer projects its null vector out of the right-hand side, so pass one in the matrix's range, or the matrix as a `FactorWidth2`, which still floats.
-  - Where few steps reach the tolerance, the scaling goes on toward `1e-11` for at most twice as many and 16 more, and a block then singular to rounding is grounded by `1e-8` of its diagonal, or the tolerance if less: stopped short, the factor of a singular block with hubs, a star or a wheel, could stall PCG. ([#645])
-  - A small block factored exactly is no longer a direct solver at the default: the nearer it is to singular, the more of a right-hand side one solve can miss, up to all of it, which PCG recovers. For a direct solve pass a tight tolerance, such as `ScalingPolicy::new(1e-13, 100_000)`.
-  - Most scaled blocks now report a `Clamp`, `Certified` with a violation within the tolerance. `Refuted` and `Unsettled` name those past it, and Python warns only of these. An `Unsettled` one need not precondition worse; where CG takes many iterations, try a larger `max_iterations`. ([#646])
-  - `grounding_unproven` says a component's clamp is `Unsettled`: its scaling stopped before it proved the tolerance either way.
-- **BREAKING:** `MatrixMut`, `ColumnMajor`, `Columns` and `LayoutError` are inflight 0.9's `pack` types, re-exported at the same paths; the faer, ndarray and nalgebra blocks come with inflight's features of those names, which this crate's enable. `Columns` takes its element type, `Columns<'s, T, C>`, so the rows it checks are those of the columns it solves; `Columns::new(&mut columns)` infers it. A layout of your own is copied column by column; `ColumnMajor`, `Columns` and the libraries' blocks are read where they are.
-- **BREAKING:** `Threads`, `Control` and `Interruption` are inflight 0.9's; a crate that passes its own takes inflight 0.9, where a `Listen<Build>` hears each event with its level, `fn event(&self, level: Level, event: &Event)`.
-- An apply to 8 columns or more held column by column is 1.1–1.4 times faster where measured, from 10,000 to 105,000 vertices, as inflight 0.9 copies them in and out of packs faster.
-- A block of nine columns or more is solved several packs at once where the factor's components leave a thread budget idle, as one large component does: 32 columns on a grid used one thread at any budget. Results keep their bits. `scratch` past 8 columns grows with the budget, up to a pack's on each thread; a smaller stack still serves, solving fewer packs at once. A layout of your own solves its packs one after another, as before.
-- A progress callback may use rayon, which could deadlock a build. Counts that arrive while it runs reach it as one, so on several threads it hears fewer.
-- A stage states its total as it opens: a listener's first progress from a Form or Factor is `(0, n)`, before any block is counted.
-- `Real` requires `Default`, which inflight's packs fill spare columns with; it is sealed, so no impl breaks.
-- Rows of `[T; K]` wider than 8 are solved in packs of 8, copied straight from their rows (inflight 0.7.1), where they were solved in place at once: `scratch` asks at most one pack's, whatever the columns, and no longer overflows for a huge count. `pack_scratch` beyond 8 columns asks what that copy takes, from inflight's `pack_scratch`, the rule `apply` routes by.
-- Python `factorize` sorts a matrix's unsorted rows once, in its own copy, where it sorted them twice, each into another copy. Results keep their bits. ([#634])
-- `InputError::NotSymmetric`'s message names the tolerance, 8 machine epsilons, and `(A + A.T) / 2`, which makes a matrix symmetric whose triangles rounding parts further, as cancellation does in a weighted Gram. ([#639])
+- **Breaking:** `ScalingPolicy::default()` is `3e-5` in at most `256` steps, from `1e-9` in `2048`, and scaling stops soon after it reaches the tolerance. Large scaled builds are several times faster; a single solve is less exact. ([#623])
+- **Breaking:** a singular block that needs scaling is grounded, so `solve` no longer projects its null vector out; as a `FactorWidth2` it still floats. As CSR, PCG can stall on a right-hand side with as little as `1e-12` of its norm along the null vector. ([#645])
+- **Breaking:** `Threads`, `Control`, `Interruption`, `MatrixMut`, `ColumnMajor`, `Columns` and `LayoutError` are inflight 0.9's.
+- Singular scaled CSR blocks take more memory to build, and those with hubs up to 1.5 times as long. ([#645], [#669])
+- Most scaled blocks report a `Certified` clamp; Python warns only of `Refuted` and `Unsettled` ones. ([#646])
+- Nine columns or more are solved on several threads where the components leave some idle; `scratch` then grows with the thread budget. ([#656])
+- Faster applies to 8 columns or more.
+- Progress moves within a large block, and a Reduce reports none. ([#606])
+- `InputError::NotSymmetric` says how to make the matrix symmetric. ([#639])
 
 ### Fixed
 
-- An `f32` factor no longer drifts with a vertex's degree: the weights that many eliminated vertices add onto one pair, and their grounds, are summed in `f64` and narrowed once. Two vertices joined through 10⁶ others were off by 1e-2, now by 1e-8. `f32` factors change in their bits, `f64` ones do not; an `f32` build peaks higher, by 13-23% where measured, and with eight copies per edge takes about 17% longer. A solve still sums in `f32`. ([#631])
-- Python `factorize` checks a `float32` matrix's symmetry within 8 epsilons of `float32`, not of `float64`, so one whose triangles its rounding parts, as in `D @ L @ D` or a normalized Laplacian, is no longer refused. The upper triangle is still the one factored: where rows sum to zero but for rounding, `A` can be grounded or clamped and `A.T` not. ([#628])
-- Python `Config` and `ScalingPolicy` pickle and copy with every field, so one can be passed to a `spawn` process pool, and name `approx_chol` as their module. ([#635])
-- A block short of diagonal dominance by less than `1e-9`, so not scaled, keeps its larger grounds: each row was charged the worst relative deficit of its own diagonal, which could drop a heavy row's real ground. The energy its clamped rows add is taken out of the surplus instead, so one solve near a weak spot can differ from the exact one more than before, which PCG recovers. A block singular to rounding, as next to an edge about `1e15` times its grounds, is still charged by row. ([#627])
-- Python: a forked child of a process that built or applied finishes, on one thread if the parent used rayon's pool, with the same bits. It hung wherever a call split work, and on macOS died of SIGTRAP in a build above 32768 stored entries. inflight 0.8.1 has the fix. ([#630])
-- A `FactorWidth2` whose entry ratios around a cycle leave `f64`'s normal range no longer gets a certified null vector from it: an overflowed ratio agreed with any other, and the solve could be off by many orders of magnitude. Only ratios spanning some 300 decades do this. ([#638])
-- Python: a scaling warning names the line that called `factorize`, so calls on two lines each warn. It named the package's own line, and Python shows a text once per line, so a second matrix with the same figures passed in silence. ([#636])
+- `f32` factors no longer drift with a vertex's degree; `f32` builds take more memory. ([#631])
+- A block barely short of dominance keeps its larger grounds. ([#627])
+- A `FactorWidth2` whose entry ratios overflow no longer gets a wrong null vector. ([#638])
+- A progress callback that uses rayon no longer deadlocks the build.
+- Python: a forked child no longer hangs or crashes. ([#630])
+- Python: `float32` matrices symmetric to `float32` rounding are accepted. ([#628])
+- Python: `Config` and `ScalingPolicy` pickle and copy with every field. ([#635])
+- Python: a scaling warning names the line that called `factorize`. ([#636])
 
 ## [0.10.0] - 2026-12-16
 
@@ -317,7 +313,8 @@ Upgrading from 0.7: [MIGRATING.md](MIGRATING.md).
 
 Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust, with Python bindings and optional serde.
 
-[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.0
 [0.10.0]: https://github.com/aai-institute/approx-chol/releases/tag/v0.10.0
 [0.9.0]: https://github.com/aai-institute/approx-chol/releases/tag/v0.9.0
 [0.8.3]: https://github.com/aai-institute/approx-chol/releases/tag/v0.8.3
@@ -441,3 +438,5 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#639]: https://github.com/aai-institute/approx-chol/issues/639
 [#638]: https://github.com/aai-institute/approx-chol/issues/638
 [#646]: https://github.com/aai-institute/approx-chol/issues/646
+[#669]: https://github.com/aai-institute/approx-chol/issues/669
+[#656]: https://github.com/aai-institute/approx-chol/pull/656
