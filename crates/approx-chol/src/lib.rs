@@ -251,9 +251,14 @@ const _: () = assert!(
 /// Values, terms times right-hand sides, a pass over `x` splits into tasks from: below, 100k-row single sums lost 8–13% to the split.
 const SPLIT_VALUES: usize = 1 << 19;
 
-/// `threads` for a pass over `values` past [`SPLIT_VALUES`], else the calling thread alone.
+/// Whether a pass over `values` splits into tasks.
+fn pass_splits(values: usize) -> bool {
+    values >= SPLIT_VALUES
+}
+
+/// `threads` for a pass over `values` that [splits](pass_splits), else the calling thread alone.
 fn pass_threads(values: usize, threads: Threads) -> Threads {
-    match values >= SPLIT_VALUES {
+    match pass_splits(values) {
         true => threads,
         false => Threads::ONE,
     }
