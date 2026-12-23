@@ -124,7 +124,7 @@ fn an_ndarray_array1_applies_as_a_vec() {
     assert!(outer.slice(s![1..;2]).iter().all(|x| x.is_nan()));
 }
 
-/// Columns of row stride 1 fill packs from where they are, a single one solved in place as a `Vec` is; strided ones are staged through a column more.
+/// Columns of row stride 1 fill packs from where they are, a single one solved in place as a `Vec` is; strided ones too, but for a single one, which is copied.
 #[test]
 fn ndarray_contiguous_columns_solve_where_they_are() {
     let factor = factor();
@@ -141,8 +141,8 @@ fn ndarray_contiguous_columns_solve_where_they_are() {
         });
         assert_eq!(
             staged,
-            packed + n,
-            "{k} columns: a strided block takes one column more"
+            packed + if k == 1 { n } else { 0 },
+            "{k} columns: a strided block takes one column more only when alone"
         );
         if k == 1 {
             let vec: Vec<f64> = (0..n).map(|i| value(i, 0)).collect();

@@ -176,7 +176,7 @@ impl Reports for Build {
     }
 }
 
-/// One count over a [`factorize_with`](crate::factorize_with) build of an `n`-vertex matrix: its [`Factor`](Build::Factor)'s `n` vertices, as its [`Reduce`](Build::Reduce) counts none. Hand it a closure with [`Tally::on_progress`], or poll it. The closure runs under the count's lock: one that uses rayon can steal another block of the build and wait there for itself.
+/// One count over a [`factorize_with`](crate::factorize_with) build of an `n`-vertex matrix: its [`Factor`](Build::Factor)'s `n` vertices, as its [`Reduce`](Build::Reduce) counts none. Hand it a closure with [`Tally::on_progress`], or poll it. The closure may use rayon.
 ///
 /// ```
 /// # use approx_chol::{factorize_progress, factorize_with, input::CsrRef, Config, Control, ScalingPolicy};

@@ -248,17 +248,17 @@ fn a_closure_hears_a_whole_build_as_one_count() {
     assert_eq!(heard.last(), Some(&(total, Some(total))));
 }
 
-/// Many small blocks: a listener hears at most about a thousand reports, not one a block, fewer where threads share a count, after the one that opens the count. On four threads, as each thread's last vertices short of a step wait for the stage's end.
+/// Many small blocks: a listener hears at most about a thousand reports, not one a block, after the one that opens the count. One thread hears each; on four, those that come while it hears another are one.
 #[test]
 fn progress_comes_a_thousandth_of_the_vertices_at_a_time() {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
-        .build()
-        .unwrap();
-    pool.install(progress_comes_a_thousandth_of_the_vertices_on_this_pool);
+    for (threads, least) in [(1, 500), (4, 2)] {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
+        pool.unwrap()
+            .install(|| progress_comes_a_thousandth_of_the_vertices_on_this_pool(least));
+    }
 }
 
-fn progress_comes_a_thousandth_of_the_vertices_on_this_pool() {
+fn progress_comes_a_thousandth_of_the_vertices_on_this_pool(least: usize) {
     let (count, len) = (1 << 12, 2);
     let (ptrs, cols, vals) = paths(count, len);
     let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
@@ -274,7 +274,7 @@ fn progress_comes_a_thousandth_of_the_vertices_on_this_pool() {
     factored.unwrap();
     let progress = recorder.progress.lock().unwrap();
     let reports = progress.len();
-    assert!((500..=1026).contains(&reports), "{reports}");
+    assert!((least..=1026).contains(&reports), "{reports}");
     assert!(
         progress.windows(2).all(|w| w[0].0 <= w[1].0),
         "{progress:?}"
