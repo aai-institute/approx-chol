@@ -42,13 +42,13 @@ impl ScalingPolicy {
         self.tolerance
     }
 
-    /// The scaling iterations a block may spend; past them it is factored on the best scales found and reported unsettled.
+    /// The scaling iterations a block may spend; past them it is factored on the best scales found and reported [`Unsettled`](ScalingOutcome::Unsettled).
     pub fn max_iterations(&self) -> usize {
         self.max_iterations
     }
 }
 
-/// `3e-5` in at most `256` steps, measured in #623: a tighter tolerance saves few PCG iterations for the steps it costs, up to a third on a grounded ring at `3e-6` and none on within's panels. A 9M grid takes 144 steps to it and a 4M ring 168, two 100×100 grids joined by one edge 184: cut at 128, their factor takes 61 PCG iterations for 35.
+/// `3e-5` in at most `256` steps, measured in #623: a tighter tolerance saves few PCG iterations for the steps it costs, up to a third on a grounded ring at `3e-6` and none on within's panels. A 9M grid takes 144 steps to it and a 4M ring 168, two 100×100 grids joined by one edge 184: cut at 128, their factor takes 61 PCG iterations for 35. Scaled grids whose weights spread over 2¹⁶ to 2²⁰ take up to 430 and mostly end unsettled: 512 would certify them, but it reduces a 1M one in 1.2 to 1.5 times as long for a factor that takes 36 to 39 PCG iterations for 38 to 42 (#646).
 impl Default for ScalingPolicy {
     fn default() -> Self {
         Self {
@@ -92,7 +92,7 @@ pub enum ScalingOutcome {
     Certified,
     /// Proven not dominant past the tolerance.
     Refuted,
-    /// Neither proven: the iteration stopped first.
+    /// Neither proven: the iteration stopped first. The factor need not precondition worse for it: at the default budget, grids whose weights spread over many decades often end here and take about as many PCG iterations as certified. Long thin graphs with such weights, as a path, can take several times as many; a larger [`max_iterations`](ScalingPolicy::max_iterations) brings them down.
     Unsettled,
 }
 

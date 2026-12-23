@@ -321,4 +321,8 @@ def factorize(
         RuntimeWarning: If a block falls short of diagonal dominance by more
             than ``scaling.tolerance``, so its deficit was clamped: no scaling
             makes it dominant, or it stopped first, as at ``scaling.max_iterations``.
+            One that stopped first need not precondition worse: a grid whose
+            weights spread over many decades often stops first and takes about
+            as many CG iterations. Where CG takes many, as on a long thin graph
+            with such weights, try a larger ``scaling.max_iterations``.
     """

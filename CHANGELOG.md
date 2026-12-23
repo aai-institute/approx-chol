@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Such a block floats only where its scaled rows balance exactly: otherwise a singular one is grounded. `solve` then no longer projects its null vector out of the right-hand side, so pass one in the matrix's range, or the matrix as a `FactorWidth2`, which still floats.
   - Where few steps reach the tolerance, the scaling goes on toward `1e-11` for at most twice as many and 16 more, and a block then singular to rounding is grounded by `1e-8` of its diagonal, or the tolerance if less: stopped short, the factor of a singular block with hubs, a star or a wheel, could stall PCG. ([#645])
   - A small block factored exactly is no longer a direct solver at the default: the nearer it is to singular, the more of a right-hand side one solve can miss, up to all of it, which PCG recovers. For a direct solve pass a tight tolerance, such as `ScalingPolicy::new(1e-13, 100_000)`.
-  - Most scaled blocks now report a `Clamp`, `Certified` with a violation within the tolerance. `Refuted` and `Unsettled` name those past it, and Python warns only of these.
+  - Most scaled blocks now report a `Clamp`, `Certified` with a violation within the tolerance. `Refuted` and `Unsettled` name those past it, and Python warns only of these. An `Unsettled` one need not precondition worse; where CG takes many iterations, try a larger `max_iterations`. ([#646])
   - `grounding_unproven` says a component's clamp is `Unsettled`: its scaling stopped before it proved the tolerance either way.
 - **BREAKING:** `MatrixMut`, `ColumnMajor`, `Columns` and `LayoutError` are inflight 0.9's `pack` types, re-exported at the same paths; the faer, ndarray and nalgebra blocks come with inflight's features of those names, which this crate's enable. `Columns` takes its element type, `Columns<'s, T, C>`, so the rows it checks are those of the columns it solves; `Columns::new(&mut columns)` infers it. A layout of your own is copied column by column; `ColumnMajor`, `Columns` and the libraries' blocks are read where they are.
 - **BREAKING:** `Threads`, `Control` and `Interruption` are inflight 0.9's; a crate that passes its own takes inflight 0.9, where a `Listen<Build>` hears each event with its level, `fn event(&self, level: Level, event: &Event)`.
@@ -437,3 +437,4 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#635]: https://github.com/aai-institute/approx-chol/issues/635
 [#639]: https://github.com/aai-institute/approx-chol/issues/639
 [#638]: https://github.com/aai-institute/approx-chol/issues/638
+[#646]: https://github.com/aai-institute/approx-chol/issues/646
