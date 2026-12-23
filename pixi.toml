@@ -60,7 +60,7 @@ develop = { cmd = "maturin develop --uv --release --locked", env = { CARGO_PROFI
 # Day-to-day build: parallel codegen, no fat LTO. Timings you quote use `develop`.
 develop-fast = { cmd = "maturin develop --uv --profile fast --locked", env = { CARGO_PROFILE_FAST_STRIP = "false" } }
 # uv fetches mypy and scipy-stubs, for the LinearOperator base (pinned here, as no environment or lock carries them); the stub is checked against a fresh debug build.
-stubtest = { cmd = "maturin develop --uv --locked && uv run --no-project --with 'mypy>=2.4,<2.5' --with 'numpy>=2,<3' --with 'scipy-stubs>=1.18,<1.19' python -m mypy.stubtest approx_chol", env = { PYTHONPATH = "$PIXI_PROJECT_ROOT/python" } }
+stubtest = { cmd = "maturin develop --uv --locked && uv run --no-project --with 'mypy>=2.5,<2.6' --with 'numpy>=2,<3' --with 'scipy-stubs>=1.18,<1.19' python -m mypy.stubtest approx_chol", env = { PYTHONPATH = "$PIXI_PROJECT_ROOT/python" } }
 bench-wallclock = "cargo bench -p approx-chol --bench wallclock_banded --locked"
 coverage = "./scripts/coverage-with-python.sh"
 deny = "cargo deny --locked check"
