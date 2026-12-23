@@ -22,6 +22,11 @@
       "best_ns": 75132581,
       "workload": "banded/n=160000/half=6/runs=9/f64/Config{seed:0,sampling:CliqueTree{copies:1},frustrated:Cover(Auto),exact_max_dim:24,complement:Same}/ScalingPolicy{tolerance:3e-5,max_iterations:256}",
       "commit": "e0cc5dbee748bcf1c72fd6da58bfe37a52f6dfd9"
+    },
+    "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz x4": {
+      "best_ns": 101109022,
+      "workload": "banded/n=160000/half=6/runs=9/f64/Config{seed:0,sampling:CliqueTree{copies:1},frustrated:Cover(Auto),exact_max_dim:24,complement:Same}/ScalingPolicy{tolerance:3e-5,max_iterations:256}",
+      "commit": "0f03f7da0f518adb8bf8dc7355757b095aa17a29"
     }
   }
 }
