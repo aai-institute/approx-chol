@@ -494,13 +494,13 @@ fn stops_inside_its_block<R>(
 
 /// A square grid grounded at its first vertex, reduced to one block.
 fn grounded_grid(side: usize) -> Sgdd<f64> {
-    scaled_grid(side, 1.0, |_| 1.0)
+    scaled_grid(side, |v| f64::from(v == 0), |_| 1.0)
 }
 
-/// `D (L + G) D` of a square grid with its `ground` on the first vertex, reduced to one block.
-fn scaled_grid(side: usize, ground: f64, d: impl Fn(usize) -> f64) -> Sgdd<f64> {
+/// `D (L + G) D` of a square grid, reduced to one block.
+fn scaled_grid(side: usize, ground: impl Fn(usize) -> f64, d: impl Fn(usize) -> f64) -> Sgdd<f64> {
     let mut graph = crate::common::grid::grid(side, side);
-    graph.ground[0] = ground;
+    graph.ground = (0..side * side).map(ground).collect();
     let d: Vec<f64> = (0..side * side).map(d).collect();
     let (ptrs, cols, vals) = crate::common::scaling::congruent::<f64>(&graph, &d);
     let (ptrs, cols): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&cols));
@@ -521,16 +521,17 @@ fn an_interruption_before_a_pivot_counts_only_completed_pivots() {
     }
 }
 
-/// One large block moves its factor's progress as its pivot loop goes, a check's pivots at a time, and still ends at every vertex once: a scaled one too, whether it floats on its first factor or is factored again on its ground.
+/// One large block moves its factor's progress as its pivot loop goes, a check's pivots at a time, and still ends at every vertex once: a scaled one too, whether it floats on its first factor or is factored again on its ground. One whose rows all have a surplus is factored once, on them.
 #[test]
 fn a_large_block_counts_its_pivots_as_it_goes() {
     let d = |i: usize| 1.0 + (i % 7) as f64 / 8.0;
-    let scaled = |ground| scaled_grid(64, ground, d);
+    let scaled = |ground: f64| scaled_grid(64, move |v| if v == 0 { ground } else { 0.0 }, d);
     // A factor as a floating block, which a scaled one's first is, has no pivot 4096, and so no check before it.
     for (block, floats, checks) in [
         (grounded_grid(64), false, 16),
         (scaled(0.0), true, 15),
         (scaled(1.0), false, 15),
+        (scaled_grid(64, |_| 1e-2, d), false, 16),
     ] {
         let recorder = Recorder::default();
         let factor = block.factor(Config::default(), ONE, Control::new(&(), &recorder));

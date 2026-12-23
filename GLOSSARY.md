@@ -204,7 +204,9 @@ Terms for dominance of a rounded $A$ under a computed scaling $d$.
   could not carry its deficits, the rest from all alike, down to a floor at rounding
   where it was scaled. Where such a scaling was taken on past the tolerance and leaves the component
   numerically singular, every surplus is $10^{-8}$ of its scaled diagonal instead, or the tolerance
-  if less, which may raise it. Where a $w$ as above is found, they are all set to $0$.
+  if less, which may raise it. Where a $w$ as above is found, they are all set to $0$; where its
+  least $w^\top \tilde A w$ is a ground instead, one vertex may take the whole of it and the others
+  $0$.
   $0$ elsewhere.
 - **Target matrix** $A_r = A + E + E'$: the matrix $B$ targets.
 

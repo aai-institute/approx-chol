@@ -1069,6 +1069,64 @@ fn a_share_along_the_null_vector_costs_pcg_nothing(
     }
 }
 
+/// A small ground goes whole on the vertex the first factor left without a pivot, at the energy the search measured, which its clamped rows misstate: PCG takes about as many steps as on a singular block, a grid at most 37 whatever its ground. Factored again on those rows, the grids took up to 60.
+#[rstest]
+#[case::path((2000, path(2000)), 13)]
+#[case::wheel(wheel(2400), 13)]
+#[case::grid((10_000, grid(100)), 40)]
+fn a_small_ground_is_held_at_one_vertex(
+    #[case] (n, edges): (usize, Vec<(usize, usize)>),
+    #[case] most: usize,
+    #[values(1e-9, 1e-6, 1e-4)] ground: f64,
+    #[values(1, 10)] every: usize,
+) {
+    for seed in 0..4 {
+        let (row_ptrs, columns, mut values, d) = singular_dld(&(n, edges.clone()), seed);
+        for i in (0..n).step_by(n / every) {
+            let row = row_ptrs[i] as usize..row_ptrs[i + 1] as usize;
+            let at = row
+                .clone()
+                .find(|&k| columns[k] as usize == i)
+                .expect("a diagonal");
+            values[at] += ground * d[i] * d[i];
+        }
+        let factor = reduce(&row_ptrs, &columns, &values).expect("admitted");
+        assert!(!only(&factor).floats(), "seed {seed}");
+        let times = |x: &[f64]| times(&row_ptrs, &columns, &values, x);
+        let mut lcg = Lcg(seed + 100);
+        let b = times(&(0..n).map(|_| lcg.unit() - 0.5).collect::<Vec<_>>());
+        let iterations = pcg_iterations(times, |r| factor.solve(r).unwrap(), &b, 1e-10, 300);
+        assert!(
+            iterations.is_some_and(|it| it <= most),
+            "seed {seed}: {iterations:?}"
+        );
+    }
+}
+
+/// Singular blocks certified on scales far from their null vector's, as a weak edge or a graded path lets them: their rows' surpluses are up to 8 times their deficits, which is no sign of a ground.
+#[rstest]
+#[case::weakly_joined([1.0, 1.0, 8.0, 8.0].to_vec(), [1.0, 2f64.powi(-17), 64.0].to_vec(), 0)]
+#[case::graded(vec![1.0; 10_000], (1..10_000).map(|i| 10f64.powf(4e-4 * f64::from(i))).collect(), 2000)]
+fn a_singular_block_certified_far_from_its_null_vector_floats(
+    #[case] null: Vec<f64>,
+    #[case] weights: Vec<f64>,
+    #[case] steps: usize,
+) {
+    let n = null.len();
+    let mut lcg = Lcg(0);
+    let graded = |z: &f64| if n > 4 { 0.5 + lcg.unit() } else { 1.0 / z };
+    let d: Vec<f64> = null.iter().map(graded).collect();
+    let (row_ptrs, columns, values) = congruent_laplacian(&d, &path(n), &weights, 0.0);
+    let policy = ScalingPolicy::new(3e-5, steps).expect("valid");
+    let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
+    let block = only(&factor);
+    assert!(
+        !block.grounding_unproven() && block.floats(),
+        "{:?}",
+        block.clamp()
+    );
+}
+
 /// A scaling cut off after few steps leaves rows far from balance, and a `w` that spreads over decades: the energy and what rounding may leave of it are taken at that `w`, so a singular block still floats. Read as `1ᵀMw`, against the bound at `w = 1`, most of these were grounded at rounding, and some stalled PCG.
 #[rstest]
 #[case::path((200, path(200)), 4, 20)]

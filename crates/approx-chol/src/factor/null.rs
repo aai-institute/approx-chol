@@ -1,4 +1,4 @@
-//! Whether a balanced block scaled to a tolerance is singular, which its rows do not say: factored as if it were, a few CG steps on that factor find its null vector, or that it has a ground.
+//! Whether a balanced block scaled to a tolerance is singular, which its rows do not say: factored as if it were, a few CG steps on that factor find its null vector, or that it has a ground, which the same factor can often take.
 
 use super::cholesky::Cholesky;
 use crate::sgdd::Congruence;
@@ -26,7 +26,17 @@ const EXACT: f64 = 1.0 + 1e-10;
 /// The most factors a block is searched on, each of `M` on the scales the one before came to.
 const ROUNDS: usize = 8;
 
-/// `F W` and the factor that solves `M` on its null vector `W 1`; `None` where the search finds none. `factor` makes `M`'s as a floating Laplacian. Where `M` is far from one that is a poor preconditioner, but the `w` it comes to brings `M` nearer, and it is factored again on those scales.
+/// What a search's `w` is.
+enum Found {
+    /// `M`'s null vector, as far as its entries say.
+    Null,
+    /// The `w` of least energy, which is the ground.
+    Ground(f64),
+    /// Short of either.
+    Short,
+}
+
+/// `F W` and the factor of `W M W`, floating on `M`'s null vector `W 1` or holding its ground at one vertex; `None` where the search finds no null vector and the factor cannot hold the ground. `factor` makes `M`'s as a floating Laplacian. Where `M` is far from one that is a poor preconditioner, but the `w` it comes to brings `M` nearer, and it is factored again on those scales. Rows that all have a surplus are not searched.
 #[allow(clippy::type_complexity)]
 pub(super) fn float<T: Real, I: Index>(
     congruence: &Congruence<T>,
@@ -36,22 +46,34 @@ pub(super) fn float<T: Real, I: Index>(
     stage: Stage<'_>,
 ) -> Result<Option<(Congruence<T>, Cholesky<T, I>)>, Interruption> {
     let mut m = Scaled::new(congruence.clone(), off_diagonal.clone(), diagonal);
+    if m.dominant() {
+        return Ok(None);
+    }
     for _ in 0..ROUNDS {
         let floating = factor(&m.off_diagonal, &m.congruence)?;
-        let Some((w, null)) = m.search(&floating, stage)? else {
+        let Some((w, found)) = m.search(&floating, stage)? else {
             return Ok(None);
         };
         let (low, high) =
             (w.iter()).fold((f64::INFINITY, 0.0f64), |(l, h), &w| (l.min(w), h.max(w)));
-        let near = if floating.approximate() { NEAR } else { EXACT };
-        if null && high <= near * low {
-            return Ok(m.congruence.rescaled(&w).map(|f| (f, floating)));
-        }
-        drop(floating);
-        match m.rescaled(&w) {
-            Some(nearer) => m = nearer,
-            None => return Ok(None),
-        }
+        let near = high <= low * floating.floating().map_or(EXACT, |_| NEAR);
+        let kept = match found {
+            Found::Null if near => floating,
+            Found::Ground(ground) if near && m.gathers(&w, ground, &floating) => {
+                floating.grounded(ground)
+            }
+            Found::Ground(_) => return Ok(None),
+            Found::Null | Found::Short => {
+                // Freed before the next is made.
+                drop(floating);
+                match m.rescaled(&w) {
+                    Some(nearer) => m = nearer,
+                    None => return Ok(None),
+                }
+                continue;
+            }
+        };
+        return Ok(m.congruence.rescaled(&w).map(|f| (f, kept)));
     }
     Ok(None)
 }
@@ -81,6 +103,14 @@ impl<T: Real, I: Index> Scaled<T, I> {
         }
     }
 
+    /// Whether every row has a surplus past its rounding. No singular `M` does: its null vector `w > 0` would make `Σ w_i (M1)_i = 0`.
+    fn dominant(&self) -> bool {
+        let rows = self.diagonal.iter().zip(&self.degrees);
+        (rows.zip(&self.residues)).all(|((&d, &k), &r)| {
+            r > (ENTRY_ROUNDING * widen(T::epsilon()) + f64::EPSILON / 2.0 * k as f64) * widen(d)
+        })
+    }
+
     /// `W M W`; `None` where an entry leaves the range.
     fn rescaled(self, w: &[f64]) -> Option<Self> {
         let congruence = self.congruence.rescaled(w)?;
@@ -93,12 +123,12 @@ impl<T: Real, I: Index> Scaled<T, I> {
             .then(|| Self::new(congruence, off_diagonal, diagonal))
     }
 
-    /// CG on `M w = c 1` from `w = 1`, the scaling's own guess, by steps `⊥ 1`: a positive `w` and whether `M w = 0` as far as the entries say, or `None` once `M` shows a ground.
+    /// CG on `M w = c 1` from `w = 1`, the scaling's own guess, by steps `⊥ 1`: a positive `w` and what it is, or `None` where there is no such `w` to go on from.
     fn search(
         &self,
         floating: &Cholesky<T, I>,
         stage: Stage<'_>,
-    ) -> Result<Option<(Vec<f64>, bool)>, Interruption> {
+    ) -> Result<Option<(Vec<f64>, Found)>, Interruption> {
         let n = self.diagonal.len();
         let (mut w, mut r) = (vec![1.0; n], self.residues.clone());
         let (mut p, mut image, mut x) = (vec![0.0; n], vec![0.0; n], vec![T::zero(); n]);
@@ -107,17 +137,7 @@ impl<T: Real, I: Index> Scaled<T, I> {
         let mut rounding = self.rounding(&w);
         for _ in 0..STEPS {
             stage.check()?;
-            // `r` less its mean, brought to `T`'s range.
-            let mean = compensated_sum(&r, |_, r| r) / n as f64;
-            let scale = r
-                .iter()
-                .fold(f64::MIN_POSITIVE, |most, r| most.max((r - mean).abs()));
-            for (x, &r) in x.iter_mut().zip(&r) {
-                *x = narrow((r - mean) / scale);
-            }
-            floating.solve(&mut x[..], MemStack::new(&mut []));
-            let [sum, product] = compensated_sum(&x, |i, x| [widen(x), (r[i] - mean) * widen(x)]);
-            let (centre, product) = (sum / n as f64, product * scale);
+            let (scale, centre, product) = solve(floating, &r, &mut x);
             // `rᵀz` is about what further steps can take off `left`.
             if product <= SHARE * rounding.max(left) || product.is_nan() {
                 left = self.energy(&w);
@@ -126,8 +146,14 @@ impl<T: Real, I: Index> Scaled<T, I> {
                     return Ok(None);
                 }
                 if product <= SHARE * rounding.max(left) {
-                    let null = left.abs() <= rounding;
-                    return Ok((null || swing > SWING).then_some((w, null)));
+                    let found = match left {
+                        _ if left.abs() <= rounding => Found::Null,
+                        // More may still come off than `rᵀz` says.
+                        _ if swing > SWING => Found::Short,
+                        _ if left > 0.0 => Found::Ground(left),
+                        _ => return Ok(None),
+                    };
+                    return Ok(Some((w, found)));
                 }
             }
             let beta = product / last;
@@ -153,7 +179,17 @@ impl<T: Real, I: Index> Scaled<T, I> {
         }
         // Without a step a round would only repeat.
         let nearer = last.is_finite() && w.iter().all(|&w| w > 0.0);
-        Ok(nearer.then_some((w, false)))
+        Ok(nearer.then_some((w, Found::Short)))
+    }
+
+    /// Whether the factor's floating vertex can hold the whole `ground`, which `W M W` has spread like `w`: `ground` times the resistance between the two is at most `1`, up to which PCG took as many steps on one as on the other.
+    fn gathers(&self, w: &[f64], ground: f64, floating: &Cholesky<T, I>) -> bool {
+        let Some(vertex) = floating.floating() else {
+            return false;
+        };
+        let mut current: Vec<f64> = w.iter().map(|&x| x / w.len() as f64).collect();
+        current[vertex] -= 1.0;
+        ground * solve(floating, &current, &mut vec![T::zero(); w.len()]).2 <= 1.0
     }
 
     /// `wᵀMw` as `Σ_i (M1)_i w_i² + Σ_{i<j} |m_ij| (w_i − w_j)²`: what `w` is off by enters squared.
@@ -178,4 +214,17 @@ impl<T: Real, I: Index> Scaled<T, I> {
         }
         ENTRY_ROUNDING * widen(T::epsilon()) * entries.sqrt() + f64::EPSILON / 2.0 * terms.sqrt()
     }
+}
+
+/// `z = scale (x − centre)`, `floating`'s solve for `r` less its mean, brought to `T`'s range: `scale`, `centre` and `rᵀz`.
+fn solve<T: Real, I: Index>(floating: &Cholesky<T, I>, r: &[f64], x: &mut [T]) -> (f64, f64, f64) {
+    let n = r.len() as f64;
+    let mean = compensated_sum(r, |_, r| r) / n;
+    let scale = (r.iter()).fold(f64::MIN_POSITIVE, |most, r| most.max((r - mean).abs()));
+    for (x, &r) in x.iter_mut().zip(r) {
+        *x = narrow((r - mean) / scale);
+    }
+    floating.solve(x, MemStack::new(&mut []));
+    let [sum, product] = compensated_sum(x, |i, x| [widen(x), (r[i] - mean) * widen(x)]);
+    (scale, sum / n, product * scale)
 }

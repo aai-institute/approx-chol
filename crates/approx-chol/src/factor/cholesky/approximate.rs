@@ -513,6 +513,11 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
         }
     }
 
+    /// Pivots the one vertex left, on its `ground` alone.
+    pub(super) fn ground(&mut self, vertex: usize, ground: f64) {
+        self.push(vertex, (ground, std::iter::empty()), 0);
+    }
+
     /// The column's step, its entries appended.
     fn push(&mut self, vertex: usize, column: (f64, impl Iterator<Item = (I, f64)>), slots: usize) {
         self.write(vertex, column, slots, |steps, neighbor, share| {

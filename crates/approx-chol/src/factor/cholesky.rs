@@ -99,9 +99,23 @@ impl<T: Real, I: Index> Cholesky<T, I> {
         self.triangular.sheets() == 1 && self.triangular.pinned().is_some()
     }
 
-    /// Whether it is an approximate factor of one sheet.
-    pub(super) fn approximate(&self) -> bool {
-        matches!(self.triangular, Triangular::Folded(..))
+    /// The vertex an approximate floating factor of one sheet leaves without a pivot; `None` for any other.
+    pub(super) fn floating(&self) -> Option<usize> {
+        match self.triangular {
+            Triangular::Folded(_, pinned) => pinned,
+            _ => None,
+        }
+    }
+
+    /// Its [`floating`](Self::floating) vertex pivoted on `ground`.
+    pub(super) fn grounded(mut self, ground: f64) -> Self {
+        if let Triangular::Folded(steps, pinned) = &mut self.triangular {
+            pinned
+                .take()
+                .into_iter()
+                .for_each(|v| steps.ground(v, ground));
+        }
+        self
     }
 
     /// Cells [`solve`](Self::solve) takes: none on one sheet, which substitutes on `x` in place; a cover lifts `x` to rows of their own.
