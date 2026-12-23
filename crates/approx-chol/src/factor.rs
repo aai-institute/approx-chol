@@ -72,7 +72,7 @@ mod build;
 mod spread;
 #[cfg(test)]
 pub(crate) mod testing;
-use spread::{Coupled, Room};
+use spread::Coupled;
 
 impl<T: Real> ApproxInverse<T> {
     /// Factors every coupled summand in parallel, each keyed by its vertices once they are `order`'s.
@@ -165,7 +165,7 @@ impl<T: Real> ApproxInverse<T> {
     /// solved in place, the part of [`scratch`](Self::scratch) a caller holding its own packs
     /// needs; wider, copied in packs of 8 straight from its rows.
     pub fn pack_scratch(&self, width: usize, threads: Threads) -> StackReq {
-        let room = |width| Room::of(self, width, threads).pack(width);
+        let room = |width| spread::room(self, width, threads);
         inflight::pack::pack_scratch::<T>(self.n(), width, PACKING, room)
     }
 

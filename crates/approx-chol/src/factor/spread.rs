@@ -6,7 +6,7 @@ use inflight::parallel::{Disjoint, Partition, Regions};
 use super::apply::PACKING;
 use super::{ApproxInverse, Block};
 use crate::order::Order;
-use crate::{Batch, Index, MemStack, Real, StackReq, Threads, SPLIT_VALUES, SUM_CHUNK};
+use crate::{pass_splits, Batch, Index, MemStack, Real, StackReq, Threads};
 
 /// Work a block takes whatever its size, about 17 ns: 20,000 single vertices take longer than a grid of 10,000.
 const BLOCK_WORK: usize = 14;
@@ -34,31 +34,16 @@ fn cells<V>(count: usize) -> StackReq {
     }
 }
 
-/// What a solve at a budget takes from the stack, per right-hand side of a pack.
-pub(super) struct Room {
-    /// What the block solved first takes.
-    first: StackReq,
-    /// The most one of the others takes, on each thread solving them at once.
-    region: StackReq,
-    /// Threads solving the others at once.
-    regions: usize,
-}
-
-impl Room {
-    pub(super) fn of<T: Real>(inverse: &ApproxInverse<T>, width: usize, threads: Threads) -> Self {
-        let plan = Plan::of(&inverse.coupled, width, threads);
-        Self {
-            first: cells::<T>(plan.first.map_or(0, |first| first.cells)),
-            region: cells::<T>(plan.others.cells),
-            regions: plan.workers,
-        }
-    }
-
-    /// A pack of `width` right-hand sides, solved where it is.
-    pub(super) fn pack(&self, width: usize) -> StackReq {
-        let regions = self.region.array(width).array(self.regions);
-        self.first.array(width).or(regions)
-    }
+/// What solving a pack of `width` right-hand sides where it is takes from the stack at a budget: the block solved first alone, then a region per thread solving the others at once.
+pub(super) fn room<T: Real>(
+    inverse: &ApproxInverse<T>,
+    width: usize,
+    threads: Threads,
+) -> StackReq {
+    let plan = Plan::of(&inverse.coupled, width, threads);
+    let first = cells::<T>(plan.first.map_or(0, |first| first.work.cells)).array(width);
+    let region = cells::<T>(plan.cells).array(width);
+    first.or(region.array(plan.workers))
 }
 
 /// How a block of `columns` spends `threads`: its packs at once, at most `most`, where that leaves the longest thread less work than one after another, each over the whole budget.
@@ -70,13 +55,13 @@ pub(super) fn packs<T: Real>(
 ) -> ParallelPacks<impl Fn(usize, Threads) -> StackReq + '_> {
     let packs = PACKING.packs(columns).len();
     let coupled = &inverse.coupled;
-    let at_once = || (coupled.all.work).saturating_mul(packs.div_ceil(threads.tasks().min(most)));
+    let at_once = || (coupled.all.total).saturating_mul(packs.div_ceil(threads.tasks().min(most)));
     let in_turn = || packs.saturating_mul(Plan::of(coupled, PACKING.max_width(), threads).longest);
     let pays = packs > 1
         && coupled.steps.saturating_mul(columns) >= AT_ONCE_STEPS
         && at_once() < in_turn();
     ParallelPacks::new(PACKING, threads, |width, threads| {
-        Room::of(inverse, width, threads).pack(width)
+        room(inverse, width, threads)
     })
     .with_max_packs(if pays { most } else { 1 })
 }
@@ -94,24 +79,23 @@ pub(super) struct Coupled {
 impl Coupled {
     pub(super) fn of<T: Real, I: Index>(blocks: &[Block<T, I>], order: &Order) -> Self {
         let each = || (blocks.iter().enumerate()).map(|(k, b)| (k, Work::of(b, order, k)));
-        let largest = each().max_by_key(|(k, work)| (work.work, std::cmp::Reverse(*k)));
-        let mut rest = Work::default();
-        for (k, work) in each() {
-            if largest.is_some_and(|(largest, _)| largest != k) {
-                rest = rest.and(work);
-            }
-        }
-        Self {
-            steps: blocks.iter().map(Block::n_steps).sum(),
-            all: largest.map_or(rest, |(_, work)| rest.and(work)),
-            largest: largest.map(|(k, work)| Largest {
+        let largest = each()
+            .max_by_key(|(k, work)| (work.total, std::cmp::Reverse(*k)))
+            .map(|(k, work)| Largest {
                 k,
                 work,
                 projects: match blocks[k].cholesky.singular() {
                     true => order.slots(k).len(),
                     false => 0,
                 },
-            }),
+            });
+        let rest = each()
+            .filter(|(k, _)| largest.is_some_and(|largest| largest.k != *k))
+            .fold(Work::default(), |sum, (_, work)| sum.and(work));
+        Self {
+            steps: blocks.iter().map(Block::n_steps).sum(),
+            all: largest.map_or(rest, |largest| rest.and(largest.work)),
+            largest,
             rest,
         }
     }
@@ -121,7 +105,7 @@ impl Coupled {
 #[derive(Clone, Copy, Debug, Default)]
 struct Work {
     blocks: usize,
-    work: usize,
+    total: usize,
     /// The part whose passes a budget splits within a block.
     splits: usize,
     /// The most work of one block.
@@ -132,13 +116,14 @@ struct Work {
 
 impl Work {
     fn of<T: Real, I: Index>(block: &Block<T, I>, order: &Order, k: usize) -> Self {
-        let work = BLOCK_WORK + STEP_WORK * block.n_steps() + block.nnz();
+        let passes = |steps: usize, nnz: usize| STEP_WORK * steps + nnz;
+        let total = BLOCK_WORK + passes(block.n_steps(), block.nnz());
         let elimination = block.elimination.as_deref().filter(|e| e.splits());
         Self {
             blocks: 1,
-            work,
-            splits: elimination.map_or(0, |e| STEP_WORK * e.n_eliminated() + e.nnz()),
-            most: work,
+            total,
+            splits: elimination.map_or(0, |e| passes(e.n_eliminated(), e.nnz())),
+            most: total,
             cells: block.global_scratch_cells(order.slots(k)),
         }
     }
@@ -146,36 +131,43 @@ impl Work {
     fn and(self, other: Self) -> Self {
         Self {
             blocks: self.blocks + other.blocks,
-            work: self.work + other.work,
+            total: self.total + other.total,
             splits: self.splits + other.splits,
             most: self.most.max(other.most),
             cells: self.cells.max(other.cells),
         }
     }
 
-    /// One block after another, each on the whole of a budget above one thread: the passes it splits take half their time on four threads (single components, M2 Max), which other budgets are taken to do as well.
+    /// One block after another on a budget above one thread. The passes it splits count half: measured on four threads (single components, M2 Max), assumed for other budgets.
     fn in_turn(&self) -> usize {
-        self.work - self.splits / 2
+        self.total - self.splits / 2
     }
 
     /// The busiest thread's work with the blocks at once on `tasks`: the largest, started after an even share of the others, as claims go in the blocks' order (Graham's bound).
     fn at_once(&self, tasks: usize) -> usize {
         match self.blocks <= tasks {
             true => self.most,
-            false => self.most + (self.work - self.most) / tasks,
+            false => self.most + (self.total - self.most) / tasks,
         }
     }
 
-    /// The busiest thread's work, and the threads solving at once: one where spreading does not pay.
-    fn spread(&self, width: usize, threads: usize) -> (usize, usize) {
+    /// The blocks at once where that pays, else in turn.
+    fn spread(&self, width: usize, threads: usize) -> Plan {
         let tasks = threads.min(self.blocks).max(1);
         let (in_turn, at_once) = (self.in_turn(), self.at_once(tasks));
         let saves = in_turn.saturating_sub(at_once);
-        // Eight columns take 2.2 times one's time.
-        let columns = |work: usize| work.saturating_mul(width + 5) / 6;
-        match columns(saves) >= SPREAD_SAVES && saves >= self.work / SPREAD_SAVES_PART {
+        // Eight columns take 2.2 to 3.9 times one's time (single components on one thread, M2 Max): the least, so no width spreads for too little.
+        let pays = saves.saturating_mul(width + 5) / 6 >= SPREAD_SAVES
+            && saves >= self.total / SPREAD_SAVES_PART;
+        let (longest, workers) = match pays {
             true => (at_once, tasks),
             false => (in_turn, 1),
+        };
+        Plan {
+            first: None,
+            cells: self.cells,
+            workers,
+            longest,
         }
     }
 }
@@ -192,25 +184,22 @@ struct Largest {
 impl Largest {
     /// Its work for one of `width` columns on the whole budget.
     fn alone(&self, width: usize) -> usize {
-        let splits = self.projects > SUM_CHUNK && self.projects * width >= SPLIT_VALUES;
-        // Two projections, each about one entry a vertex.
-        self.work.in_turn() - if splits { self.projects } else { 0 }
+        // Two projections, each about one entry a vertex, take half their time.
+        let saves = match pass_splits(self.projects * width) {
+            true => self.projects,
+            false => 0,
+        };
+        self.work.in_turn() - saves
     }
-}
-
-/// The block a plan solves first, on the whole budget.
-#[derive(Clone, Copy, Debug)]
-struct First {
-    k: usize,
-    cells: usize,
 }
 
 /// How a solve at a budget runs the coupled blocks.
 #[derive(Clone, Copy, Debug)]
 struct Plan {
-    first: Option<First>,
-    /// The blocks after it.
-    others: Work,
+    /// Solved before the others, on the whole budget.
+    first: Option<Largest>,
+    /// The most cells one of the others takes.
+    cells: usize,
     /// Threads solving the others at once; one solves each on the whole budget.
     workers: usize,
     /// Work of the busiest thread, for one column.
@@ -219,29 +208,21 @@ struct Plan {
 
 impl Plan {
     fn of(coupled: &Coupled, width: usize, threads: Threads) -> Self {
-        let threads = threads.tasks();
-        let (longest, workers) = coupled.all.spread(width, threads);
-        let together = Self {
-            first: None,
-            others: coupled.all,
-            workers,
-            longest,
-        };
+        let (threads, all) = (threads.tasks(), coupled.all);
         let Some(largest) = coupled.largest.filter(|_| threads > 1) else {
             return Self {
-                longest: coupled.all.work,
-                ..together
+                first: None,
+                cells: all.cells,
+                workers: 1,
+                longest: all.total,
             };
         };
-        let (longest, workers) = coupled.rest.spread(width, threads);
+        let together = all.spread(width, threads);
+        let rest = coupled.rest.spread(width, threads);
         let largest_first = Self {
-            first: Some(First {
-                k: largest.k,
-                cells: largest.work.cells,
-            }),
-            others: coupled.rest,
-            workers,
-            longest: largest.alone(width) + longest,
+            first: Some(largest),
+            longest: largest.alone(width) + rest.longest,
+            ..rest
         };
         match largest_first.longest < together.longest {
             true => largest_first,
@@ -250,7 +231,7 @@ impl Plan {
     }
 }
 
-/// Solves every coupled block of `x`, of `n` rows, through `stack`, which holds one region of its [`Room`] or more: as many blocks at once as it holds regions, at most the plan's.
+/// Solves every coupled block of `x`, of `n` rows, through `stack`, which holds one region of its [`room`] or more: as many blocks at once as it holds regions, at most the plan's.
 pub(super) fn solve_blocks<T: Real, V: Batch<T>>(
     inverse: &ApproxInverse<T>,
     x: &mut [V],
@@ -270,10 +251,10 @@ impl Plan {
         threads: Threads,
         stack: &mut MemStack,
     ) {
-        if let Some(First { k, .. }) = self.first {
+        if let Some(Largest { k, .. }) = self.first {
             blocks[k].solve_global(order, k, x, threads, stack);
         }
-        let regions = Regions::fitting(stack, cells::<V>(self.others.cells), self.workers);
+        let regions = Regions::fitting(stack, cells::<V>(self.cells), self.workers);
         if regions.count() < 2 {
             for (k, block) in blocks.iter().enumerate() {
                 if !self.solves_first(k) {
@@ -368,10 +349,17 @@ mod tests {
         })
     }
 
+    fn two_unequal() -> ApproxInverse {
+        grids([(100, 100), (100, 101)])
+    }
+
+    fn paths_then_a_grid() -> ApproxInverse {
+        grids((0..2000).map(|_| (1, 25)).chain([(300, 300)]))
+    }
+
     #[test]
     fn unequal_blocks_solve_at_once() {
-        let two = grids([(100, 100), (100, 101)]);
-        assert_eq!(plan(&two, 8), (None, 2));
+        assert_eq!(plan(&two_unequal(), 8), (None, 2));
     }
 
     #[test]
@@ -379,15 +367,15 @@ mod tests {
         assert_eq!(plan(&grids([(10, 10); 4]), 8), (None, 1));
     }
 
-    /// Alone, no thread of the budget but one works; its projections split only from `SPLIT_VALUES` on, 90,000 vertices' at 8 columns and not at one.
+    /// Only its projections split, and only from `SPLIT_VALUES` on: 90,000 vertices' at 8 columns, not at one.
     #[test]
     fn the_largest_goes_first_where_its_own_passes_split() {
-        let last = grids((0..2000).map(|_| (1, 25)).chain([(300, 300)]));
+        let last = paths_then_a_grid();
         assert_eq!(plan(&last, 8), (Some(2000), 4));
         assert_eq!(plan(&last, 1), (None, 4));
     }
 
-    /// Four threads would take four regions for what one saves.
+    /// Spreading would save under a sixteenth of the work for a region per thread.
     #[test]
     fn a_giant_beside_little_else_takes_no_region_per_thread() {
         let giant = grids([(300, 300)].into_iter().chain((0..10).map(|_| (1, 25))));
@@ -396,23 +384,16 @@ mod tests {
 
     #[test]
     fn every_plan_solves_to_one_threads_bits() {
-        let shapes = [
-            grids([(100, 100), (100, 101)]),
-            grids((0..2000).map(|_| (1, 25)).chain([(300, 300)])),
-        ];
-        for factor in &shapes {
-            let rows = |i: usize| std::array::from_fn(|j| ((i * 7919 + j * 31) % 1009) as f64);
-            let b: Vec<[f64; 8]> = (0..factor.n()).map(rows).collect();
-            let solved = |threads| {
+        for factor in [two_unequal(), paths_then_a_grid()] {
+            let row = |i: usize| std::array::from_fn(|j| ((i * 7919 + j * 31) % 1009) as f64);
+            let b: Vec<[f64; 8]> = (0..factor.n()).map(row).collect();
+            inflight::parallel::testing::assert_pool_independent(|| {
                 let mut x = b.clone();
-                factor.apply(&mut x[..], threads).unwrap();
+                factor.apply(&mut x[..], Threads::All).unwrap();
                 x.into_iter()
-                    .flatten()
-                    .map(f64::to_bits)
+                    .map(|row| row.map(f64::to_bits))
                     .collect::<Vec<_>>()
-            };
-            let one = solved(Threads::ONE);
-            inflight::parallel::testing::in_pool(4, || assert!(solved(Threads::All) == one));
+            });
         }
     }
 }

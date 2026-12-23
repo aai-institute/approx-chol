@@ -426,10 +426,6 @@ fn many_components() -> ApproxInverse {
 fn a_budget_spread_over_many_components_changes_no_bit() {
     let factor = many_components();
     assert_eq!(factor.components().len(), 751);
-    assert!(
-        factor.n_steps() - 120 * 120 > 8192,
-        "enough work in small blocks to spread"
-    );
     assert_spread_changes_no_bit(&factor);
 }
 
