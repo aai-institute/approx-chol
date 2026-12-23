@@ -333,6 +333,14 @@ impl<'s> Stage<'s> {
         Self { pivots, ..self }
     }
 
+    /// The same stage for a block factored again: the first factor filled its part of the count.
+    pub(crate) fn again(self) -> Self {
+        Self {
+            block: None,
+            ..self
+        }
+    }
+
     /// A safe point before every [`PIVOTS_PER_CHECK`]-th of a loop's pivots, `pivot` the zero-based index, so the pivots already completed in this loop; a block of fewer pivots has none inside. Each counts the pivots completed since the last one as their share of the block's vertices, so one large block moves its stage's progress as it goes.
     ///
     /// # Errors

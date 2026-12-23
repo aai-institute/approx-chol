@@ -416,10 +416,10 @@ fn a_frustrated_block_keeps_its_grounds() {
     assert!((ratio - 1.0).abs() < 0.1, "{ratio:e}");
 }
 
-/// A singular `D L D`, eliminated exactly, is grounded, not floated: a solve in its range is off by no more than the scaling's tolerance makes it, so a tight one solves directly. Measured `1e-2` and `2e-5`, then `2e-14` at most.
+/// A singular `D L D`, eliminated exactly, floats on the null vector its factorization finds, so one solve in its range is direct at any tolerance: measured `1e-9` at the default, `1e-13` at a tight one.
 #[rstest]
-#[case::grid(grid(22), 22 * 22, ScalingPolicy::default(), 5e-2)]
-#[case::path(path(1000), 1000, ScalingPolicy::default(), 5e-2)]
+#[case::grid(grid(22), 22 * 22, ScalingPolicy::default(), 1e-7)]
+#[case::path(path(1000), 1000, ScalingPolicy::default(), 1e-7)]
 #[case::tight_grid(grid(22), 22 * 22, tight(), 1e-9)]
 #[case::tight_path(path(1000), 1000, tight(), 1e-9)]
 fn a_scaled_singular_block_solves_in_its_range(
@@ -431,14 +431,14 @@ fn a_scaled_singular_block_solves_in_its_range(
     let (row_ptrs, columns, values) = dld(n, &edges, 1.0, 0);
     let csr = CsrRef::new(n, &row_ptrs, &columns, &values).expect("valid shape");
     let factor = factorize_with(csr, dense(), policy).expect("admitted");
-    assert!(!only(&factor).floats());
+    assert!(only(&factor).floats());
     let times = |x: &[f64]| times(&row_ptrs, &columns, &values, x);
     let b = times(&(0..n).map(|i| (i % 5) as f64 - 2.0).collect::<Vec<_>>());
     let relative = relative_residual(&times(&factor.solve(&b).expect("solves")), &b);
     assert!(relative <= most, "{relative:e}");
 }
 
-/// Scaled to rounding, a singular block's `1ᵀM1` is rounding too, of either sign: grounded at that, its factor would answer rounding in `r` with the null vector, and PCG stall, as it does on seed 1; with the floor these take 28 to 31.
+/// Scaled to rounding, a singular block's `1ᵀM1` is rounding too, of either sign: it floats, as grounded at that its factor would answer rounding in `r` with the null vector, and PCG stall.
 #[test]
 fn a_ground_at_rounding_does_not_stall_pcg() {
     let k = 60;
@@ -446,6 +446,7 @@ fn a_ground_at_rounding_does_not_stall_pcg() {
     for seed in 0..8 {
         let (row_ptrs, columns, values) = weighted_dld(n, &edges, 6, seed);
         let factor = reduce_with(&row_ptrs, &columns, &values, tight()).expect("admitted");
+        assert!(only(&factor).floats(), "seed {seed}");
         let times = |x: &[f64]| times(&row_ptrs, &columns, &values, x);
         let b = times(&(0..n).map(|i| (i % 5) as f64 - 2.0).collect::<Vec<_>>());
         let iterations = pcg_iterations(times, |r| factor.solve(r).unwrap(), &b, 1e-10, 1000);
@@ -994,7 +995,7 @@ fn wheel(leaves: usize) -> (usize, Vec<(usize, usize)>) {
     (n, edges)
 }
 
-/// Singular `D L D` with hubs. Scaled only to the default tolerance, their factor answered with a null vector up to 1e5 times the rest, whose rounding in CG's next product stalled it, past 100 iterations at worst (#645). Scaled on, and grounded past rounding, stars take 2 to 1e-10 and wheels at most 9.
+/// Singular `D L D` with hubs. Grounded at what the scaling's tolerance left, their factor answered with a null vector up to 1e5 times the rest, whose rounding in CG's next product stalled it, past 100 iterations at worst (#645). Scaled on, and floating, stars take at most 2 to 1e-10 and wheels 9.
 #[rstest]
 #[case::star(stars(1, 2399), 3)]
 #[case::stars(stars(4, 5000), 3)]
@@ -1020,60 +1021,141 @@ fn a_singular_block_with_hubs_does_not_stall_pcg(
     }
 }
 
-/// `D (L + G) D` with hubs, `G` one leaf's ground within rounding of the trace, factored in `f32`: grounded, its factor solves any right-hand side, which floating it would not. Measured 7 at most.
+/// A singular `D L_w D` with its `D`: `D` and the weights uniform over `[½, 3/2)`.
+fn singular_dld(
+    (n, edges): &(usize, Vec<(usize, usize)>),
+    seed: u64,
+) -> (Vec<u32>, Vec<u32>, Vec<f64>, Vec<f64>) {
+    let mut lcg = Lcg(seed);
+    let mut draw = |count| -> Vec<f64> { (0..count).map(|_| 0.5 + lcg.unit()).collect() };
+    let (d, weights) = (draw(*n), draw(edges.len()));
+    let (row_ptrs, columns, values) = congruent_laplacian(&d, edges, &weights, 0.0);
+    (row_ptrs, columns, values, d)
+}
+
+/// A singular `D L D` floats on its null vector `D⁻¹1`, so a right-hand side with a share along it, a rounded projection's or more, takes PCG as many steps as one without. Grounded, its factor answered the share alone: at `1e-12` most of these stalled (#645).
 #[rstest]
-#[case::star(stars(1, 2399))]
-#[case::wheel(wheel(64))]
-fn a_ground_within_rounding_of_the_trace_is_solved(
-    #[case] (n, edges): (usize, Vec<(usize, usize)>),
+#[case::path((2000, path(2000)), 8)]
+#[case::star(stars(1, 2399), 5)]
+#[case::wheel(wheel(2400), 8)]
+#[case::small_grid((144, grid(12)), 22)]
+#[case::grid((10_000, grid(100)), 40)]
+fn a_share_along_the_null_vector_costs_pcg_nothing(
+    #[case] graph: (usize, Vec<(usize, usize)>),
+    #[case] most: usize,
 ) {
-    for seed in 0..8 {
-        let mut lcg = Lcg(seed);
-        let mut draw = |count| -> Vec<f64> { (0..count).map(|_| 0.5 + lcg.unit()).collect() };
-        let (d, weights, b) = (draw(n), draw(edges.len()), draw(n));
-        let (row_ptrs, columns, mut values) = congruent_laplacian(&d, &edges, &weights, 0.0);
-        let trace = 2.0 * weights.iter().sum::<f64>();
-        // The last row's last entry is its diagonal.
-        *values.last_mut().expect("a row") += f64::from(f32::EPSILON) * trace * d[n - 1] * d[n - 1];
-        let narrowed: Vec<f32> = values.iter().map(|&v| v as f32).collect();
-        let factor = reduce(&row_ptrs, &columns, &narrowed).expect("admitted");
-        assert!(!only(&factor).floats());
+    for seed in 0..4 {
+        let (row_ptrs, columns, values, d) = singular_dld(&graph, seed);
+        let factor = reduce(&row_ptrs, &columns, &values).expect("admitted");
+        assert!(only(&factor).floats(), "seed {seed}");
         let times = |x: &[f64]| times(&row_ptrs, &columns, &values, x);
-        let solve = |r: &[f64]| -> Vec<f64> {
-            let r: Vec<f32> = r.iter().map(|&r| r as f32).collect();
-            (factor.solve(&r).unwrap().iter().map(|&x| f64::from(x))).collect()
+        let unit = |v: Vec<f64>| -> Vec<f64> {
+            let norm = v.iter().map(|v| v * v).sum::<f64>().sqrt();
+            v.iter().map(|v| v / norm).collect()
         };
-        let iterations = pcg_iterations(times, solve, &b, 1e-6, 100);
+        let null = unit(d.iter().map(|d| 1.0 / d).collect());
+        let mut lcg = Lcg(seed + 100);
+        let b = unit(times(
+            &d.iter().map(|_| lcg.unit() - 0.5).collect::<Vec<_>>(),
+        ));
+        for share in [0.0, 1e-12, 1e-9] {
+            let b: Vec<f64> = b.iter().zip(&null).map(|(b, z)| b + share * z).collect();
+            let iterations = pcg_iterations(times, |r| factor.solve(r).unwrap(), &b, 1e-8, 100);
+            assert!(
+                iterations.is_some_and(|it| it <= most),
+                "seed {seed}, share {share:e}: {iterations:?}"
+            );
+        }
+    }
+}
+
+/// A scaling cut off after few steps leaves rows far from balance, and a `w` that spreads over decades: the energy and what rounding may leave of it are taken at that `w`, so a singular block still floats. Read as `1ᵀMw`, against the bound at `w = 1`, most of these were grounded at rounding, and some stalled PCG.
+#[rstest]
+#[case::path((200, path(200)), 4, 20)]
+#[case::wheel(wheel(400), 2, 15)]
+#[case::grid((1600, grid(40)), 0, 32)]
+#[case::large_grid((4900, grid(70)), 4, 40)]
+fn a_singular_block_floats_on_an_unsettled_scaling(
+    #[case] graph: (usize, Vec<(usize, usize)>),
+    #[case] steps: usize,
+    #[case] most: usize,
+) {
+    let policy = ScalingPolicy::new(3e-5, steps).expect("valid");
+    for seed in 0..4 {
+        let (row_ptrs, columns, values, _) = singular_dld(&graph, seed);
+        let factor = reduce_with(&row_ptrs, &columns, &values, policy).expect("admitted");
+        let block = only(&factor);
+        assert!(block.grounding_unproven(), "seed {seed}");
+        assert!(block.floats(), "seed {seed}");
+        let times = |x: &[f64]| times(&row_ptrs, &columns, &values, x);
+        let mut lcg = Lcg(seed + 100);
+        let b = times(&(0..graph.0).map(|_| lcg.unit() - 0.5).collect::<Vec<_>>());
+        let iterations = pcg_iterations(times, |r| factor.solve(r).unwrap(), &b, 1e-8, 100);
         assert!(
-            iterations.is_some_and(|it| it <= 15),
+            iterations.is_some_and(|it| it <= most),
             "seed {seed}: {iterations:?}"
         );
     }
 }
 
-/// An `f32` star whose ground is one rounding of its hub: scaled on, no row keeps a surplus, yet it does not float.
-#[test]
-fn a_ground_the_settled_rows_round_away_is_kept() {
-    let (hub, leaf, edge) = (3.270_031_7_f32, 1.09, -1.090_005_3);
-    let values = [hub, edge, edge, edge, edge, leaf, edge, leaf, edge, leaf];
-    let columns = [0, 1, 2, 3, 0, 1, 0, 2, 0, 3];
-    let factor = reduce(&[0, 4, 6, 8, 10], &columns, &values).expect("admitted");
-    assert!(!only(&factor).floats());
+/// Singular grids joined in a chain by weak edges: their rows' imbalance outweighs the joints, so the first factor is far from `M`, and one search on it ran out of steps or took what it had not yet removed for a ground. Each new round factors `M` on the scales the last one came to.
+#[rstest]
+fn weakly_joined_regions_float_on_one_null_vector(
+    #[values((5, 30), (20, 12))] (copies, k): (usize, usize),
+    #[values(1e-6, 1e-8, 1e-10)] joint: f64,
+) {
+    let part = common::grid::grid(k, k);
+    let mut graph = Graph::new(copies * part.n, part.edges.clone());
+    for at in (1..copies).map(|copy| copy * part.n) {
+        hang(&mut graph, &part, at, (at - 1, joint), 0.0);
+    }
+    for seed in 0..4 {
+        let mut lcg = Lcg(seed);
+        let d: Vec<f64> = (0..graph.n).map(|_| 0.5 + lcg.unit()).collect();
+        let (row_ptrs, columns, values) = congruent(&graph, &d);
+        let csr = CsrRef::new(graph.n, &row_ptrs, &columns, &values).expect("valid shape");
+        let factor = factorize_with(csr, Config::default(), ScalingPolicy::default());
+        let factor = factor.expect("admitted");
+        assert!(only(&factor).floats(), "seed {seed}");
+        let times = |x: &[f64]| times(&row_ptrs, &columns, &values, x);
+        let b = times(&(0..graph.n).map(|_| lcg.unit() - 0.5).collect::<Vec<_>>());
+        let iterations = pcg_iterations(times, |r| factor.solve(r).unwrap(), &b, 1e-8, 200);
+        assert!(
+            iterations.is_some_and(|it| it <= 36),
+            "seed {seed}: {iterations:?}"
+        );
+    }
 }
 
-/// `[4w, −2w, 0; −2w, w + 1, −1; 0, −1, 2]`, `w = r²`, dominant only once scaled, with a ground of one row at `1/2w` of its trace, which it keeps whether or not it is scaled on, and `x = (1, 2, 1)` solves `A x = e_1` (#308).
+/// An `f32` star and wheel with one leaf's ground at `ε/2` of the trace, what rounding leaves a singular one: they float as those do, and as 0.10.0 had them.
 #[rstest]
-#[case::wide(f64::from(1 << 24), 0.0_f64)]
-#[case::narrow(f64::from(1 << 10), 0.0_f32)]
-fn a_ground_near_rounding_outlasts_the_scaling<T: Real>(#[case] r: f64, #[case] _real: T) {
-    let w = r * r;
+#[case::star(stars(1, 2399))]
+#[case::wheel(wheel(64))]
+fn a_ground_within_rounding_floats(#[case] (n, edges): (usize, Vec<(usize, usize)>)) {
+    for seed in 0..8 {
+        let mut lcg = Lcg(seed);
+        let mut draw = |count| -> Vec<f64> { (0..count).map(|_| 0.5 + lcg.unit()).collect() };
+        let (d, weights) = (draw(n), draw(edges.len()));
+        let (row_ptrs, columns, mut values) = congruent_laplacian(&d, &edges, &weights, 0.0);
+        let trace = 2.0 * weights.iter().sum::<f64>();
+        // The last row's last entry is its diagonal.
+        *values.last_mut().expect("a row") +=
+            f64::from(f32::EPSILON) / 2.0 * trace * d[n - 1] * d[n - 1];
+        let narrowed: Vec<f32> = values.iter().map(|&v| v as f32).collect();
+        let factor = reduce(&row_ptrs, &columns, &narrowed).expect("admitted");
+        assert!(only(&factor).floats(), "seed {seed}");
+    }
+}
+
+/// `[4w, −2w, 0; −2w, w + 1, −1; 0, −1, 2]`, `w = 2⁴⁸`, dominant only once scaled, with a ground at `1/2w` of its trace, 1.3 times the most that counts as rounding: it is kept, and `x = (1, 2, 1)` solves `A x = e_1` as far as the scaled entries' own rounding lets it, which moves the ground by up to 27% (#308). In `f32`, and on some other scales of the matrix, it is under that and floats.
+#[test]
+fn a_ground_past_rounding_outlasts_the_scaling() {
+    let w = f64::from(1 << 24) * f64::from(1 << 24);
     let values = [4.0 * w, -2.0 * w, -2.0 * w, w + 1.0, -1.0, -1.0, 2.0];
-    let values = values.map(|v| T::from(v).expect("in range"));
     let factor = reduce(&[0, 2, 5, 7], &[0, 1, 0, 1, 2, 1, 2], &values).expect("admitted");
     assert!(!only(&factor).floats());
-    let x = (factor.solve(&[T::zero(), T::one(), T::zero()])).expect("solves");
+    let x = factor.solve(&[0.0, 1.0, 0.0]).expect("solves");
     for (x, exact) in x.iter().zip([1.0, 2.0, 1.0]) {
-        let x = x.to_f64().expect("finite");
-        assert!((x - exact).abs() <= 1e-3, "{x} for {exact}");
+        assert!((x / exact - 1.0).abs() <= 0.3, "{x} for {exact}");
     }
 }

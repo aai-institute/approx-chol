@@ -7,7 +7,7 @@ Each 0.10 item that changed and what takes its place; [CHANGELOG.md](CHANGELOG.m
 ### Blocks short of diagonal dominance
 
 - `ScalingPolicy::default()` now suits a preconditioner. For a direct solve pass `ScalingPolicy::new(1e-13, 100_000)`, in Python `ScalingPolicy(tolerance=1e-13, max_iterations=100_000)`.
-- A scaled singular block is usually grounded: pass a right-hand side in the matrix's range, or the matrix as a `FactorWidth2`.
+- A scaled singular block still has its null vector projected out of the right-hand side and the solution. Where a singular block's `Component::floats` is `false`, none was found, as with many regions joined by edges near rounding: pass a right-hand side in the matrix's range.
 - Match on a `Clamp`'s `scaling`: only `Refuted` and `Unsettled` are past the tolerance.
 
 ### inflight 0.8

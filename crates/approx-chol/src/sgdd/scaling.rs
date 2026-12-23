@@ -114,7 +114,7 @@ pub enum ScaleVector {
     Identity,
     /// `|u|` of a certified null vector; no iteration runs.
     NullVector,
-    /// A Perron vector iterated until it certifies the policy's tolerance. The component is grounded, a singular one too, so its factor projects no null vector out; it floats only where no row is dominant.
+    /// A Perron vector iterated until it certifies the policy's tolerance. A CSR's component then floats if its factorization finds a null vector; any other is grounded, unless no row is dominant.
     #[non_exhaustive]
     PerronVector {
         /// The CG steps it took, those past the tolerance included and `0` where the rows as given need none, each a product with the shifted `N`: what the policy's [`max_iterations`](ScalingPolicy::max_iterations) caps. The bracket probes between them are not counted.

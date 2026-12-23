@@ -120,9 +120,10 @@ class ScalingPolicy:
     scales found and reported unsettled. The defaults suit a preconditioner; a
     direct solver needs a tight ``tolerance``, such as ``1e-13``, as one solve
     with a near singular block can otherwise miss much of its right-hand side.
-    A scaled singular block is grounded, unless its scaled rows balance
-    exactly, and then does not project a right-hand side outside its range. An argument left out or
-    ``None`` keeps the default, which the getters report.
+    A scaled singular block floats on the null vector its factorization finds,
+    and a solve projects it out; where many regions are joined by edges near
+    rounding it may find none, and takes a right-hand side in its range. An
+    argument left out or ``None`` keeps the default, which the getters report.
 
     Raises:
         ValueError: If ``tolerance`` is outside ``[0, 1)``.

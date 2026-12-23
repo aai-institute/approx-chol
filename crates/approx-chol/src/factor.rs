@@ -6,6 +6,7 @@ mod cholesky;
 mod clique_tree;
 mod config;
 mod header;
+mod null;
 mod schur;
 mod sdd;
 mod sign;
@@ -29,7 +30,9 @@ pub use inflight::pack::{ColumnMajor, Columns, LayoutError, MatrixMut};
 #[cfg(feature = "serde")]
 use crate::order::Segment;
 use crate::order::{on_claimed, Order, Slots};
-use crate::sgdd::{BlockComplement, Congruence, CoupledBlock, IrreducibleBlock, Packed, Report};
+use crate::sgdd::{
+    BlockComplement, Congruence, CoupledBlock, Grounding, IrreducibleBlock, Packed, Report,
+};
 use crate::storage::OffDiagonal;
 use crate::{Batch, Build, Index, MemStack, Real, StackReq, Stage, Threads};
 use crate::{Clamp, Held, Indexed};
@@ -38,7 +41,7 @@ use block_elimination::BlockElimination;
 use cholesky::{Cholesky, Workspace};
 use inflight::{Interruption, Scope};
 use schur::BipartiteBlock;
-use sdd::{Route, Sdd};
+use sdd::{Layout, Route, Sdd};
 
 /// `log₂` of the multiply-adds a block elimination's task carries, below which a split costs more than it saves.
 const MULTIPLY_ADD_GRAIN_BITS: u32 = 17;
@@ -220,8 +223,26 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
         stage: Stage<'_>,
         reused: &mut Workspace<T, I>,
     ) -> Result<Block<T, I>, Interruption> {
-        let (congruence, off_diagonal, balance, grounding, report) = self.into_parts();
+        let (congruence, off_diagonal, balance, grounding, open, report) = self.into_parts();
         let streams = Streams::of(slots.vertex(0), config);
+        // The first factor fills the block's count, whichever is kept.
+        let mut counted = stage;
+        if let Some(diagonal) = open {
+            let floating = |m: &OffDiagonal<T, I>, f: &Congruence<T>| {
+                let OffDiagonal::General(m) = m.clone() else {
+                    unreachable!("only a CSR's block is open")
+                };
+                let m = Sdd::new(m, Grounding::ungrounded(), Layout::Like);
+                let (draws, tail) = (streams.cholesky(), f.factor_tail(0));
+                let stage = std::mem::replace(&mut counted, stage.again());
+                Cholesky::factor(m, config, draws, tail, reused, stage)
+            };
+            let found = null::float(&congruence, &off_diagonal, diagonal, floating, stage)?;
+            if let Some((congruence, cholesky)) = found {
+                return Ok(Block::new(Box::new(congruence), None, cholesky, report));
+            }
+        }
+        let stage = counted;
         let tail = |from: usize| congruence.factor_tail(from);
         let draws = streams.cholesky();
         let (elimination, cholesky) = match off_diagonal {
@@ -362,7 +383,7 @@ impl<'f, T: Real> Component<'f, T> {
         self.slots().vertices()
     }
 
-    /// Whether its clamp's scaling is [`Unsettled`](crate::ScalingOutcome::Unsettled): it stopped, as at the policy's budget, before it proved the tolerance either way, so its ground stands on rows short of dominance by more.
+    /// Whether its clamp's scaling is [`Unsettled`](crate::ScalingOutcome::Unsettled): it stopped, as at the policy's budget, before it proved the tolerance either way, so a ground it is given stands on rows short of dominance by more.
     pub fn grounding_unproven(self) -> bool {
         on!(&self.factor.blocks, blocks => blocks.get(self.k).is_some_and(|b| b.grounding_unproven))
     }

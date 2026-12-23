@@ -191,7 +191,10 @@ Terms for dominance of a rounded $A$ under a computed scaling $d$.
   does not prove that $A$ is GDD.
 - **Numerically floating:** $|1 - \rho_i| \le \beta$ for every row with $a_{ii} > 0$ under the
   computed $d$. It does not prove singularity; a balanced component that is numerically floating is
-  treated as floating, unless a scaling found by iteration made it so: that one is grounded.
+  treated as floating, unless a scaling found by iteration made it so. That one is judged by its
+  null vector if $A$ was given by its entries: it floats where the least $w^\top \tilde A w$ at a
+  fixed $\mathbf{1}^\top w$, over the reduced matrix $\tilde A$, is found within rounding. Otherwise
+  it is grounded.
 - **Dropped surplus** $E' \le 0$, but for the one raise below, in $A$'s coordinates: on a numerically
   floating balanced component, the surpluses of the reduced matrix, inside the band, are set to $0$. On a balanced component
   scaled by iteration and not refuted, or clamped unscaled and not numerically singular, what the
@@ -201,7 +204,7 @@ Terms for dominance of a rounded $A$ under a computed scaling $d$.
   could not carry its deficits, the rest from all alike, down to a floor at rounding
   where it was scaled. Where such a scaling was taken on past the tolerance and leaves the component
   numerically singular, every surplus is $10^{-8}$ of its scaled diagonal instead, or the tolerance
-  if less, which may raise it.
+  if less, which may raise it. Where a $w$ as above is found, they are all set to $0$.
   $0$ elsewhere.
 - **Target matrix** $A_r = A + E + E'$: the matrix $B$ targets.
 

@@ -99,6 +99,11 @@ impl<T: Real, I: Index> Cholesky<T, I> {
         self.triangular.sheets() == 1 && self.triangular.pinned().is_some()
     }
 
+    /// Whether it is an approximate factor of one sheet.
+    pub(super) fn approximate(&self) -> bool {
+        matches!(self.triangular, Triangular::Folded(..))
+    }
+
     /// Cells [`solve`](Self::solve) takes: none on one sheet, which substitutes on `x` in place; a cover lifts `x` to rows of their own.
     pub(super) fn scratch_cells(&self) -> usize {
         match self.triangular {

@@ -112,10 +112,14 @@ fn scaled_grid<T: Real>() -> String {
     assert!(at_once.components().any(unsettled), "relax never ran");
     let stopped = factor(ScalingPolicy::new(1e-9, 8).unwrap());
     let settled = factor(ScalingPolicy::default());
+    assert!(
+        settled.components().all(Component::floats),
+        "no null vector found"
+    );
     format!("{at_once:?}{stopped:?}{settled:?}")
 }
 
-/// One thread scatters the Perron product, more gather it: the factors, stopped after `0` and `8` iterations and settled, agree bit for bit, as do a stopped one's clamps, read off a product's bracket.
+/// One thread scatters the Perron product, more gather it: the factors, stopped after `0` and `8` iterations, or certified and floated on the null vector a search with the same product finds, agree bit for bit, as do a stopped one's clamps, read off a product's bracket.
 #[rstest]
 #[case::f64(scaled_grid::<f64>)]
 #[case::f32(scaled_grid::<f32>)]

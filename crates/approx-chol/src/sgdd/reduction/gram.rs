@@ -192,7 +192,8 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
         Settling::Pending(folded) => stage.block(folded.m.vertices().len(), |_| {
             folded.settle((ones[c], trace[c]), &gram)
         }),
-        Settling::Settled(block) => Ok(block),
+        // Its columns certify no null vector.
+        Settling::Settled(block) => Ok(block.open(None)),
     })
 }
 

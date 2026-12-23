@@ -86,6 +86,8 @@ pub(crate) struct IrreducibleBlock<T = f64, I = u32> {
     off_diagonal: OffDiagonal<T, I>,
     balance: Balance,
     grounding: Grounding<T>,
+    /// `M`'s diagonal, where its rows and grounding leave open whether it is singular.
+    open: Option<Vec<T>>,
     report: Report,
 }
 
@@ -117,7 +119,7 @@ pub(crate) trait ReducedBlock {
 impl<T: Real, I: Index> BlockComplement<T, I> {
     /// `block` onto its kept side; `first` is the whole block's first vertex in `A`.
     pub(super) fn new(block: IrreducibleBlock<T, I>, first: usize) -> Self {
-        let (congruence, off_diagonal, balance, grounding, report) = block.into_parts();
+        let (congruence, off_diagonal, balance, grounding, _, report) = block.into_parts();
         let OffDiagonal::Bipartite(cross) = off_diagonal else {
             unreachable!("a complement's layout leaves each block both sides")
         };
@@ -265,12 +267,21 @@ impl<'p, T: Real, I: Index> Congruent<'p, T, I> {
             off_diagonal,
             balance,
             grounding,
+            open: None,
             report: Report::new(scaling, clamped),
         }
     }
 }
 
 impl<T: Real, I: Index> IrreducibleBlock<T, I> {
+    /// Its factorization decides whether it is singular, from `M`'s `diagonal`; closed again by `None`.
+    pub(super) fn open(self, diagonal: Option<Vec<T>>) -> Self {
+        Self {
+            open: diagonal,
+            ..self
+        }
+    }
+
     /// Moved out, so each part is freed once its factor stops reading it.
     pub(crate) fn into_parts(self) -> BlockParts<T, I> {
         (
@@ -278,6 +289,7 @@ impl<T: Real, I: Index> IrreducibleBlock<T, I> {
             self.off_diagonal,
             self.balance,
             self.grounding,
+            self.open,
             self.report,
         )
     }
@@ -300,5 +312,6 @@ type BlockParts<T, I> = (
     OffDiagonal<T, I>,
     Balance,
     Grounding<T>,
+    Option<Vec<T>>,
     Report,
 );

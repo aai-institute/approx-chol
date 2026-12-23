@@ -120,6 +120,16 @@ impl<T: Real> Congruence<T> {
         }
     }
 
+    /// `F W` for a positive `w`, `None` where a factor leaves the range.
+    pub(crate) fn rescaled(&self, w: &[f64]) -> Option<Self> {
+        let factors: Box<[T]> = (w.iter().enumerate())
+            .map(|(i, &w)| crate::narrow(widen(self.factor(i)) * w))
+            .collect();
+        (factors.iter())
+            .all(|&f: &T| crate::in_range(f) && f != T::zero())
+            .then(|| Self::Scaled(ScaledFactors::new(factors)))
+    }
+
     /// `f_i`, vertex `i`'s entry of `F·1`.
     pub(super) fn factor(&self, i: usize) -> T {
         match self {
