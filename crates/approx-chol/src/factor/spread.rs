@@ -1,13 +1,18 @@
 //! A solve's budget spread over the coupled blocks by size: a block past the budget's share of the work on the whole budget, one after another, the rest at once when their work pays for waking the pool, one thread each.
 
+use inflight::pack::ParallelPacks;
 use inflight::parallel::{Disjoint, Partition, Regions};
 
+use super::apply::PACKING;
 use super::{ApproxInverse, Block};
 use crate::order::Order;
 use crate::{Batch, Index, MemStack, Real, StackReq, Threads};
 
 /// Steps of the blocks within the budget's share below which they stay on the calling thread: waking the pool cost ~20 µs per apply, and at 3,840–6,336 steps four threads at best broke even.
 const SPREAD_STEPS: usize = 8192;
+
+/// Steps times columns from which packs solve at once: four threads over one ran 0.3–1.1x at 16,000 and fewer, 1.2–2.4x from 32,000 on (paths and grids, 16 to 64 columns, medians, M2 Max).
+const AT_ONCE_STEPS: usize = 1 << 15;
 
 /// Claims per worker: a few dozen let unequal blocks even out, while 100,000 blocks of 9 vertices still claim dozens at once.
 const CLAIMS_PER_WORKER: usize = 16;
@@ -40,6 +45,24 @@ impl Room {
         let regions = self.region.array(width).array(self.regions);
         self.alone.array(width).or(regions)
     }
+}
+
+/// How a block of `columns` spends `threads`: its packs at once, at most `most`, where that leaves the longest thread fewer steps than one after another, each over the whole budget.
+pub(super) fn packs<T: Real>(
+    inverse: &ApproxInverse<T>,
+    columns: usize,
+    threads: Threads,
+    most: usize,
+) -> ParallelPacks<impl Fn(usize, Threads) -> StackReq + '_> {
+    let packs = PACKING.packs(columns).len();
+    let steps = inverse.coupled.all.steps;
+    let at_once = || steps.saturating_mul(packs.div_ceil(threads.tasks().min(most)));
+    let in_turn = || packs.saturating_mul(Spread::of(inverse, threads).longest(inverse));
+    let pays = packs > 1 && steps.saturating_mul(columns) >= AT_ONCE_STEPS && at_once() < in_turn();
+    ParallelPacks::new(PACKING, threads, |width, threads| {
+        Room::of(inverse, threads).pack(width)
+    })
+    .with_max_packs(if pays { most } else { 1 })
 }
 
 /// Every coupled block summed, and the most steps one takes.
@@ -110,14 +133,10 @@ impl Spread {
         let small = on!(&inverse.blocks, blocks => self.split(blocks, &inverse.order, |k, block| {
             alone = alone.max(block.global_scratch_cells(inverse.order.slots(k)));
         }));
-        let regions = match self.spreads(&small) {
-            true => self.tasks,
-            false => 1,
-        };
         Room {
             alone: cells::<T>(alone),
             region: cells::<T>(small.cells),
-            regions,
+            regions: self.workers(&small),
         }
     }
 
@@ -149,8 +168,18 @@ impl Spread {
         }
     }
 
-    fn spreads(&self, small: &Small) -> bool {
-        self.tasks > 1 && small.steps >= SPREAD_STEPS
+    /// The steps one pack's solve takes on its busiest thread: the blocks past the share one after another, then a thread's part of the others.
+    fn longest<T: Real>(&self, inverse: &ApproxInverse<T>) -> usize {
+        let small = on!(&inverse.blocks, blocks => self.split(blocks, &inverse.order, |_, _| ()));
+        inverse.coupled.all.steps - small.steps + small.steps.div_ceil(self.workers(&small))
+    }
+
+    /// Threads solving the blocks within the share at once: one where their work does not pay for waking the pool.
+    fn workers(&self, small: &Small) -> usize {
+        match small.steps >= SPREAD_STEPS {
+            true => self.tasks,
+            false => 1,
+        }
     }
 }
 
@@ -178,11 +207,7 @@ impl Spread {
             block.solve_global(order, k, x, threads, stack);
         });
         let region = cells::<V>(small.cells);
-        let workers = match self.spreads(&small) {
-            true => self.tasks,
-            false => 1,
-        };
-        let regions = Regions::fitting(stack, region, workers);
+        let regions = Regions::fitting(stack, region, self.workers(&small));
         if regions.count() < 2 {
             for (k, block) in blocks.iter().enumerate() {
                 if self.within(block) {
@@ -217,5 +242,32 @@ impl Spread {
             }
         };
         regions.run(stack, work);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::Laplacian;
+
+    /// Paths of 4096 vertices each: three keep three of four threads busy in turn, so packs run at once only where the stack holds enough of them; one keeps a single thread busy, so two already pay.
+    #[test]
+    fn packs_run_at_once_only_where_as_many_as_the_stack_holds_pay() {
+        let at_once = |paths: u32, most| {
+            let n = paths * 4096;
+            let (from, to): (Vec<u32>, Vec<u32>) = (paths..n).map(|i| (i - paths, i)).unzip();
+            let laplacian = Laplacian::new(n as usize, &from, &to).unwrap();
+            let factor: ApproxInverse = crate::factorize(laplacian).unwrap();
+            let bytes = |most| {
+                let packs = packs(&factor, 32, Threads::All, most);
+                packs.scratch_bound::<f64>(factor.n(), 32).size_bytes()
+            };
+            bytes(most) > bytes(1)
+        };
+        inflight::parallel::testing::in_pool(4, || {
+            assert!(!at_once(3, 2), "two of four packs, three paths");
+            assert!(at_once(3, 4), "four packs, three paths");
+            assert!(at_once(1, 2), "two of four packs, one path");
+        });
     }
 }

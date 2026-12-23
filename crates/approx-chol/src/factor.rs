@@ -156,10 +156,9 @@ impl<T: Real> ApproxInverse<T> {
         (0..components).map(|k| Component { factor: self, k })
     }
 
-    /// What [`apply_with`](Self::apply_with) takes from its stack for any block of `columns` columns at `threads`, whichever its layout; a copied block takes one pack's scratch whatever its columns. It serves every block of fewer columns; one thread's serves every budget, solving fewer blocks at once to the same bits.
+    /// What [`apply_with`](Self::apply_with) takes from its stack for any block of `columns` columns at `threads`, whichever its layout; a copied block takes a pack's scratch for each pack solved at once, at most one per thread, whatever its columns. It serves every block of fewer columns; one thread's serves every budget, solving fewer blocks and packs at once to the same bits.
     pub fn scratch(&self, columns: usize, threads: Threads) -> StackReq {
-        let room = Room::of(self, threads);
-        inflight::pack::scratch_bound::<T>(self.n(), columns, PACKING, |width| room.pack(width))
+        spread::packs(self, columns, threads, usize::MAX).scratch_bound::<T>(self.n(), columns)
     }
 
     /// What solving one pack of `width` columns takes from its stack at `threads`: up to 8 columns,
@@ -170,7 +169,7 @@ impl<T: Real> ApproxInverse<T> {
         inflight::pack::pack_scratch::<T>(self.n(), width, PACKING, |width| room.pack(width))
     }
 
-    /// Applies the approximate inverse to every column of `block` at once, each bit for bit as it would be alone, a NaN's sign and payload aside, through scratch allocated for this call, what `block`'s layout takes at `threads`; [`ApplyError::Scratch`] if it cannot be. Its rows and errors are [`apply_with`](Self::apply_with)'s.
+    /// Applies the approximate inverse to every column of `block` at once, each bit for bit as it would be alone, a NaN's sign and payload aside, through scratch allocated for this call, what `block`'s layout takes at `threads`, or at one thread where memory is short; [`ApplyError::Scratch`] if neither can be. Its rows and errors are [`apply_with`](Self::apply_with)'s.
     pub fn apply<M: MatrixMut<T> + ?Sized>(
         &self,
         block: &mut M,
@@ -179,7 +178,7 @@ impl<T: Real> ApproxInverse<T> {
         self.apply_on(block, threads, Stack::Allocate)
     }
 
-    /// As [`apply`](Self::apply), allocating nothing at `Count(1)`; a budget above one runs on rayon's pool, which builds itself on first use: `block` holds the right-hand sides on entry and `A⁺b` on floating blocks on return, `0` at vertices in no block. A block without columns is left as it is, whatever its rows; one with columns is [`ApplyError::Rows`] unless it has `n` rows, then [`ApplyError::Scratch`] unless `stack` holds what its layout takes at one thread, at most [`scratch`](Self::scratch) for its columns at one thread; either error leaves `block` as it was. The stack solves as many blocks at once as it holds regions, up to `threads`. A floating block's null vector is projected out of `b`, so a right-hand side along it returns `0` on that block: a preconditioned CG must stop at `rᵀz = 0` rather than divide by it.
+    /// As [`apply`](Self::apply), allocating nothing at `Count(1)`; a budget above one runs on rayon's pool, which builds itself on first use: `block` holds the right-hand sides on entry and `A⁺b` on floating blocks on return, `0` at vertices in no block. A block without columns is left as it is, whatever its rows; one with columns is [`ApplyError::Rows`] unless it has `n` rows, then [`ApplyError::Scratch`] unless `stack` holds what its layout takes at one thread, at most [`scratch`](Self::scratch) for its columns at one thread; either error leaves `block` as it was. The stack solves as many blocks or packs at once as it holds regions, up to `threads`. A floating block's null vector is projected out of `b`, so a right-hand side along it returns `0` on that block: a preconditioned CG must stop at `rᵀz = 0` rather than divide by it.
     pub fn apply_with<M: MatrixMut<T> + ?Sized>(
         &self,
         block: &mut M,

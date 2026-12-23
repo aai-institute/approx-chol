@@ -153,6 +153,12 @@ fn bench_solve_for_size(c: &mut Criterion, size: usize) {
     group.bench_function(BenchmarkId::new("solve", n), |b| {
         timed_solve(b, &factor, &rhs)
     });
+    // One component: only the packs of a wide block can share a budget.
+    for (budget, threads) in [("all", Threads::All), ("one", Threads::ONE)] {
+        group.bench_function(BenchmarkId::new(format!("apply_k32_{budget}"), n), |b| {
+            timed_apply::<32>(b, &factor, &rhs, threads)
+        });
+    }
 
     group.finish();
 }

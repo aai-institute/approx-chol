@@ -12,6 +12,7 @@ use crate::common::bits::{bits, canonical_bits};
 use crate::common::cases::cases;
 use crate::common::entry::{by_type, cast_all, Entry, Factored, Labels, Types};
 use crate::common::graph::{Edge, Graph};
+use crate::common::grid::grid;
 use crate::common::layouts::{assert_errors_leave_the_block, Layout, Layouts};
 use crate::common::modes::Mode;
 use crate::common::scratch::{nan_cells, nan_stack};
@@ -224,13 +225,15 @@ impl MatrixMut<f64> for Endless {
     }
 }
 
-/// No block takes more than a pack's scratch, however many columns it claims: one of more columns than memory holds errs on a stack short of that, before it reads a column.
+/// No block takes more than a pack's scratch on each thread, however many columns it claims: one of more columns than memory holds errs on a stack short of that, before it reads a column.
 #[test]
 fn a_block_of_more_columns_than_memory_errs_on_a_short_stack() {
     let interleaved = Laplacian::new(6, &[0u32, 2, 1, 3], &[2, 4, 3, 5]).unwrap();
     let factor: ApproxInverse = factorize(interleaved).unwrap();
-    let past = factor.scratch(usize::MAX, Threads::All);
-    assert_eq!(past, factor.scratch(8, Threads::All), "one pack's");
+    let pack = factor.scratch(8, threads::ONE);
+    assert_eq!(factor.scratch(usize::MAX, threads::ONE), pack, "one pack's");
+    let three = factor.scratch(usize::MAX, threads::BUDGETS[2]);
+    assert!(three.size_bytes() <= 3 * pack.size_bytes(), "a pack's each");
     let mut cells = nan_cells::<f64>(1);
     for len in [0, 1] {
         let short = MemStack::new_any(&mut cells[..len]);
@@ -511,6 +514,37 @@ fn scratch_grows_with_the_budget() {
         );
         assert!(more.size_bytes() > one.size_bytes(), "{columns} columns");
     }
+}
+
+/// One component, whose blocks leave a budget idle, past the threshold from nine columns on.
+fn one_component() -> ApproxInverse {
+    let graph = grid(64, 64);
+    let (ptrs, columns, values) = graph.csr(false);
+    factorize(CsrRef::new(graph.n, &ptrs, &columns, &values).unwrap()).unwrap()
+}
+
+/// Packs of one component solved at once, on a stack of one region or of more: a last pack of one column, one padded and full ones, each layout at each budget, solve to one thread's bits.
+#[test]
+fn packs_solved_at_once_change_no_bit() {
+    let factor = one_component();
+    assert_spread_at::<9>(&factor);
+    assert_spread_at::<31>(&factor);
+}
+
+/// Packs solved at once ask a region each, one per thread and at most one per pack; one pack, or a block too small to gain, asks what one thread does.
+#[test]
+fn scratch_grows_with_the_packs_solved_at_once() {
+    let (factor, three) = (one_component(), threads::BUDGETS[2]);
+    let one = factor.scratch(8, threads::ONE).size_bytes();
+    inflight::parallel::testing::in_pool(3, || {
+        for (columns, packs) in [(8, 1), (16, 2), (64, 3)] {
+            let bytes = factor.scratch(columns, three).size_bytes();
+            assert_eq!(bytes.div_ceil(one), packs, "{columns} columns");
+        }
+    });
+    let small: ApproxInverse =
+        factorize(Laplacian::new(4, &[0u32, 1, 2], &[1, 2, 3]).unwrap()).unwrap();
+    assert_eq!(small.scratch(16, three), small.scratch(16, threads::ONE));
 }
 
 /// Each malformed layout is refused where it is formed, naming what is wrong.
