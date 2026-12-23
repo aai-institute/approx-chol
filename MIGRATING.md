@@ -10,16 +10,16 @@ Each 0.10 item that changed and what takes its place; [CHANGELOG.md](CHANGELOG.m
 - A scaled singular block is usually grounded: pass a right-hand side in the matrix's range, or the matrix as a `FactorWidth2`.
 - Match on a `Clamp`'s `scaling`: only `Refuted` and `Unsettled` are past the tolerance.
 
-### inflight 0.8
+### inflight 0.9
 
-- `approx_chol::Threads`, `Control` and `Interruption` are inflight 0.8's, at the same paths and spelled as before. A crate that also depends on inflight takes inflight 0.8 to pass its own straight through.
+- `approx_chol::Threads`, `Control` and `Interruption` are inflight 0.9's, at the same paths and spelled as before. A crate that also depends on inflight takes inflight 0.9 to pass its own straight through.
 - A `Listen<Build>` of your own takes the level first, `fn event(&self, level: Level, event: &BuildEvent)`, and hears events only at the levels its `hears` returns `true` for. `BuildEvent` is no longer `Eq` or `Hash`.
 - A `Progress` has a `unit` too: destructure it with `..`.
 - A `Reduce` counts no vertices. For one count over a build use `factorize_progress(n)`.
 
 ### Blocks of right-hand sides
 
-- `MatrixMut`, `ColumnMajor`, `Columns` and `LayoutError` are inflight 0.8's `pack` types, at the same paths. A layout of your own keeps its `rows`, `columns`, `read_column` and `write_column`.
+- `MatrixMut`, `ColumnMajor`, `Columns` and `LayoutError` are inflight 0.9's `pack` types, at the same paths. A layout of your own keeps its `rows`, `columns`, `read_column` and `write_column`.
 - `Columns<'s, C>` is `Columns<'s, T, C>`, with the element type. `Columns::new(&mut columns)` still infers it; where it was given, it moves from the function to the type.
 
 ```rust
