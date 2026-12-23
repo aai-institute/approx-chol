@@ -8,6 +8,8 @@ struct Counting;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+/// The most bytes one allocation gets.
+static MOST: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 impl Counting {
     fn grew(by: usize) {
@@ -19,6 +21,9 @@ impl Counting {
 // SAFETY: forwards to the system allocator, only counting live bytes.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if layout.size() > MOST.load(Ordering::Relaxed) {
+            return std::ptr::null_mut();
+        }
         Self::grew(layout.size());
         unsafe { System.alloc(layout) }
     }
@@ -46,6 +51,15 @@ pub fn peak_while<R>(run: impl FnOnce() -> R) -> (R, usize) {
     PEAK.store(before, Ordering::SeqCst);
     let result = run();
     (result, PEAK.load(Ordering::SeqCst) - before)
+}
+
+/// What `run` returns where no fresh allocation past `most` bytes succeeds.
+#[allow(dead_code, reason = "only the scratch test runs short of memory")]
+pub fn at_most<R>(most: usize, run: impl FnOnce() -> R) -> R {
+    MOST.store(most, Ordering::SeqCst);
+    let result = run();
+    MOST.store(usize::MAX, Ordering::SeqCst);
+    result
 }
 
 /// Bytes live now.

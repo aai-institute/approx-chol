@@ -1,10 +1,9 @@
 //! How a block of right-hand sides reaches the solve: in inflight's packs, on scratch checked first.
 
-use std::convert::Infallible;
+use inflight::pack::{MatrixMut, Packing};
+use inflight::parallel::Regions;
 
-use inflight::pack::{by_packs, scratch_for, MatrixMut, Packing};
-
-use super::spread::Room;
+use super::spread;
 use super::ApproxInverse;
 use crate::{MemBuffer, MemStack, Real, Threads};
 
@@ -61,7 +60,7 @@ fn scratch_error() -> ApplyError {
 pub(super) enum Stack<'a> {
     /// The caller's, which holds what the block's path takes at one thread or the apply errs.
     Holds(&'a mut MemStack),
-    /// Allocated for what the block's path takes at the budget.
+    /// Allocated for what the block's path takes at the budget, or at one thread where memory is short.
     Allocate,
 }
 
@@ -80,35 +79,32 @@ impl<T: Real> ApproxInverse<T> {
         if block.rows() != self.n() {
             return Err(rows_error(block.rows(), self.n()));
         }
-        let mut need = |threads| {
-            let room = Room::of(self, threads);
-            scratch_for(block, PACKING, |width| room.pack(width))
-        };
+        let columns = block.columns();
+        let one = spread::packs(self, columns, Threads::ONE, 1).scratch_for(block);
         let mut allocated;
         let stack = match stack {
-            Stack::Holds(stack) => {
-                let need = need(Threads::ONE);
-                // An overflowing requirement's alignment is 0, on which can_hold panics.
-                if need.align_bytes() == 0 || !stack.can_hold(need) {
-                    return Err(scratch_error());
-                }
-                stack
-            }
+            Stack::Holds(stack) => stack,
             Stack::Allocate => {
-                allocated = MemBuffer::try_new(need(threads)).map_err(|_| scratch_error())?;
+                let all = spread::packs(self, columns, threads, usize::MAX).scratch_for(block);
+                // Where memory is short, one pack's scratch solves them in turn.
+                allocated = MemBuffer::try_new(all)
+                    .or_else(|_| MemBuffer::try_new(one))
+                    .map_err(|_| scratch_error())?;
                 MemStack::new(&mut allocated)
             }
         };
-        let solved = by_packs(block, PACKING, stack, |pack, stack| {
-            match pack.width() {
-                1 => self.solve_unchecked(pack.into_flat(), threads, stack),
-                width => inflight::with_width!(width, K in [2, 3, 4, 5, 6, 7, 8] => {
-                    self.solve_unchecked(pack.into_rows::<K>(), threads, stack)
-                }),
-            }
-            Ok::<(), Infallible>(())
+        // An overflowing requirement's alignment is 0, on which can_hold panics.
+        if one.align_bytes() == 0 || !stack.can_hold(one) {
+            return Err(scratch_error());
+        }
+        let held = Regions::fitting(stack, one, usize::MAX).count();
+        let packs = spread::packs(self, columns, threads, held);
+        packs.run(block, stack, |pack, threads, stack| match pack.width() {
+            1 => self.solve_unchecked(pack.into_flat(), threads, stack),
+            width => inflight::with_width!(width, K in [2, 3, 4, 5, 6, 7, 8] => {
+                self.solve_unchecked(pack.into_rows::<K>(), threads, stack)
+            }),
         });
-        let Ok(()) = solved;
         Ok(())
     }
 }
