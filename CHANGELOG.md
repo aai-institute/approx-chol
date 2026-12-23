@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-23
+
+Breaking: the default scaling suits a preconditioner, not a direct solve, and `Threads`, `Control` and the column blocks are inflight 0.9's. Upgrading: [MIGRATING.md](MIGRATING.md).
+
 ### Added
 
 - `ApproxInverse::pack_scratch(width, threads)`: what solving one pack of `width` columns in place takes, for a caller that holds its own packs.
@@ -20,8 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A build's progress moves inside a large block: its approximate elimination counts its share of the block's vertices every 256 pivots, so a build of one large component reports more than its two ends. Dense blocks and a complement's forming still count once a block is made. A Reduce reports no count: its time does not follow from its vertices. ([#606])
 - **BREAKING:** a block short of diagonal dominance, and not a Gram whose columns certify its null vector, is scaled only until every row holds to the policy's tolerance, and the energy its clamped rows add is taken out of the surplus again, first within the strongly joined rows around them. `ScalingPolicy::default()` is `3e-5` in at most `256` steps, from `1e-9` in `2048`. Building a scaled 1M grid is 5 times faster, at about as many PCG iterations. ([#623])
-  - Such a block floats only where its scaled rows balance exactly: otherwise a singular one is grounded. `solve` then no longer projects its null vector out of the right-hand side, so pass one in the matrix's range, or the matrix as a `FactorWidth2`, which still floats.
-  - Where few steps reach the tolerance, the scaling goes on toward `1e-11` for at most twice as many and 16 more, and a block then singular to rounding is grounded by `1e-8` of its diagonal, or the tolerance if less: stopped short, the factor of a singular block with hubs, a star or a wheel, could stall PCG. ([#645])
+  - Such a block floats only where its scaled rows balance exactly: otherwise a singular one is grounded. `solve` then no longer projects its null vector out of the right-hand side, so pass one in the matrix's range to rounding, or the matrix as a `FactorWidth2`, which still floats: a part along the null vector of `1e-12` of its norm can stall PCG, on large grids too. ([#645])
+  - Grounded where it floated, a singular `f64` block passed as CSR peaks 3-41% higher while it builds, where measured; some grounded ones peak 12-23% lower. The factor's own size changes by 3% at most. ([#669])
+  - Where few steps reach the tolerance, the scaling goes on toward `1e-11` for at most twice as many and 16 more, and a block then singular to rounding is grounded by `1e-8` of its diagonal, or the tolerance if less: stopped short, the factor of a singular block with hubs, a star or a wheel, could stall PCG. Builds of such blocks take 1.2-1.5 times as long as in 0.10.0. ([#645])
   - A small block factored exactly is no longer a direct solver at the default: the nearer it is to singular, the more of a right-hand side one solve can miss, up to all of it, which PCG recovers. For a direct solve pass a tight tolerance, such as `ScalingPolicy::new(1e-13, 100_000)`.
   - Most scaled blocks now report a `Clamp`, `Certified` with a violation within the tolerance. `Refuted` and `Unsettled` name those past it, and Python warns only of these. An `Unsettled` one need not precondition worse; where CG takes many iterations, try a larger `max_iterations`. ([#646])
   - `grounding_unproven` says a component's clamp is `Unsettled`: its scaling stopped before it proved the tolerance either way.
@@ -317,7 +322,8 @@ Upgrading from 0.7: [MIGRATING.md](MIGRATING.md).
 
 Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust, with Python bindings and optional serde.
 
-[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.0
 [0.10.0]: https://github.com/aai-institute/approx-chol/releases/tag/v0.10.0
 [0.9.0]: https://github.com/aai-institute/approx-chol/releases/tag/v0.9.0
 [0.8.3]: https://github.com/aai-institute/approx-chol/releases/tag/v0.8.3
@@ -441,3 +447,4 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#639]: https://github.com/aai-institute/approx-chol/issues/639
 [#638]: https://github.com/aai-institute/approx-chol/issues/638
 [#646]: https://github.com/aai-institute/approx-chol/issues/646
+[#669]: https://github.com/aai-institute/approx-chol/issues/669
