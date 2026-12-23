@@ -530,10 +530,16 @@ fn warn_on_scaling(py: Python<'_>, factor: &ApproxInverse<f64>) -> PyResult<()> 
         return Ok(());
     }
     let message = causes.join("; ");
+    // Level 1 is the package's own `factorize`, the frame under this extension; 2 is its caller.
+    let stacklevel = 2;
     let warnings = py.import("warnings")?;
     warnings.call_method1(
         "warn",
-        (message, py.get_type::<pyo3::exceptions::PyRuntimeWarning>()),
+        (
+            message,
+            py.get_type::<pyo3::exceptions::PyRuntimeWarning>(),
+            stacklevel,
+        ),
     )?;
     Ok(())
 }
