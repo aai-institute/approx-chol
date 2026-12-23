@@ -55,9 +55,9 @@ impl<T: Real, I: Index> BlockElimination<T, I> {
         self.cross.nnz() + self.inv_pivot.len()
     }
 
-    /// Whether a budget splits its passes.
-    pub(super) fn splits(&self) -> bool {
-        splits(&self.cross)
+    /// How many of its two passes a budget splits: the forward only past a single leaf.
+    pub(super) fn split_passes(&self) -> usize {
+        usize::from(splits(&self.cross)) + usize::from(self.leaves.len() > 2)
     }
 
     pub(super) fn n_eliminated(&self) -> usize {
