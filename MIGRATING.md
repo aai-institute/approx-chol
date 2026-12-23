@@ -7,7 +7,7 @@ Each 0.10 item that changed and what takes its place; [CHANGELOG.md](CHANGELOG.m
 ### Blocks short of diagonal dominance
 
 - `ScalingPolicy::default()` now suits a preconditioner. For a direct solve pass `ScalingPolicy::new(1e-13, 100_000)`, in Python `ScalingPolicy(tolerance=1e-13, max_iterations=100_000)`.
-- A scaled singular block is usually grounded: pass a right-hand side in the matrix's range, or the matrix as a `FactorWidth2`.
+- A scaled singular block is usually grounded: pass the matrix as a `FactorWidth2`, whose columns say that it is singular. As CSR, pass a right-hand side in the matrix's range; on some small blocks PCG can still stall ([#645](https://github.com/aai-institute/approx-chol/issues/645)).
 - Match on a `Clamp`'s `scaling`: only `Refuted` and `Unsettled` are past the tolerance.
 
 ### inflight 0.8
