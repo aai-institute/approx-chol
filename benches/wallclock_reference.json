@@ -18,6 +18,11 @@
       "workload": "banded/n=160000/half=6/runs=9/f64/Config{seed:0,sampling:CliqueTree{copies:1},frustrated:Cover(Auto),exact_max_dim:24,complement:Same}/ScalingPolicy{tolerance:3e-5,max_iterations:256}",
       "commit": "592a6177ff7fbbde3f2dfd29defda70e77196339"
     },
+    "Intel(R) Xeon(R) 6973P-C x4": {
+      "best_ns": 67216064,
+      "workload": "banded/n=160000/half=6/runs=9/f64/Config{seed:0,sampling:CliqueTree{copies:1},frustrated:Cover(Auto),exact_max_dim:24,complement:Same}/ScalingPolicy{tolerance:3e-5,max_iterations:256}",
+      "commit": "fe27e7a95dc62f9cfdc5b0e9fa9f232394612c09"
+    },
     "Intel(R) Xeon(R) 6975P-C x4": {
       "best_ns": 75132581,
       "workload": "banded/n=160000/half=6/runs=9/f64/Config{seed:0,sampling:CliqueTree{copies:1},frustrated:Cover(Auto),exact_max_dim:24,complement:Same}/ScalingPolicy{tolerance:3e-5,max_iterations:256}",
