@@ -7,7 +7,7 @@ use super::apply::PACKING;
 use super::block_elimination::BlockElimination;
 use super::{ApproxInverse, Block};
 use crate::order::Order;
-use crate::{pass_splits, Batch, Index, MemStack, Real, StackReq, Threads};
+use crate::{pass_splits, Batch, Held, Index, MemStack, Real, StackReq, Threads};
 
 /// Work a block takes whatever its size, about 17 ns: 20,000 single vertices take longer than a grid of 10,000.
 const BLOCK_WORK: usize = 14;
@@ -24,11 +24,17 @@ const SPREAD_SAVES_PART: usize = 16;
 /// Steps times columns from which packs solve at once: four threads over one ran 0.3–1.1x at 16,000 and fewer, 1.2–2.4x from 32,000 on (paths and grids, 16 to 64 columns, medians, M2 Max).
 const AT_ONCE_STEPS: usize = 1 << 15;
 
-/// Work of one claim, about 50 ns with four threads claiming blocks of 3 to 25 vertices one to 16 at a time (M2 Max).
-const CLAIM_WORK: usize = 40;
+/// Threads past which split passes end no sooner: single panels of 100,000 and 1M workers ran 1.2–1.5x on two threads, 1.4–1.9x on four, 1.2–2.1x on six and eight (one and eight columns, medians, M2 Max).
+const SPLIT_THREADS: usize = 4;
 
-/// Claims hold a power of two of blocks, below two to this.
-const CLAIM_SIZES: usize = 13;
+/// Claims per thread at least, unless blocks run out or claims reach [`CLAIM_LEAST`], so unequal ones even out.
+const CLAIMS_PER_THREAD: usize = 16;
+
+/// The least work a claim aims for, eight times what claiming takes with four threads at it, about 50 ns (M2 Max): many threads would otherwise mostly claim.
+const CLAIM_LEAST: usize = 320;
+
+/// Heaviest blocks whose own work an estimate looks at; the others count only in sums.
+const HEAVIEST: usize = 16;
 
 /// `count` cells of `V` on a stack; none asks no alignment either, so any stack serves a solve that takes none.
 fn cells<V>(count: usize) -> StackReq {
@@ -73,43 +79,69 @@ pub(super) fn packs<T: Real>(
     .with_max_packs(if pays { most } else { 1 })
 }
 
-/// The coupled blocks summed at build, so no solve walks them to plan.
-#[derive(Clone, Copy, Debug)]
+/// The coupled blocks summed at build, so no solve walks them all to plan.
+#[derive(Clone, Debug)]
 pub(super) struct Coupled {
     pub(super) steps: usize,
     all: Work,
     largest: Option<Largest>,
     /// All but the largest.
     rest: Work,
+    /// The work of the blocks before each, then of all, which cuts claims.
+    sums: Box<[usize]>,
+}
+
+impl Held for Coupled {
+    fn held(&self) -> usize {
+        self.sums.held() + self.all.held() + self.rest.held()
+    }
 }
 
 impl Coupled {
     pub(super) fn of<T: Real, I: Index>(blocks: &[Block<T, I>], order: &Order) -> Self {
-        let cost = |k: usize| Cost::of(&blocks[k], order, k);
+        let cost = |(k, block)| Cost::of(block, order, k);
+        let costs: Vec<Cost> = blocks.iter().enumerate().map(cost).collect();
         let largest = (0..blocks.len())
-            .max_by_key(|&k| (cost(k).total, std::cmp::Reverse(k)))
+            .max_by_key(|&k| (costs[k].total, std::cmp::Reverse(k)))
             .map(|k| Largest {
                 k,
-                cost: cost(k),
+                cost: costs[k],
                 projects: match blocks[k].cholesky.singular() {
                     true => order.slots(k).len(),
                     false => 0,
                 },
             });
         let is_largest = |k| largest.is_some_and(|largest| largest.k == k);
+        let others = (0..blocks.len()).filter(|&k| !is_largest(k));
+        let mut sums = Vec::with_capacity(blocks.len() + 1);
+        sums.push(0);
+        sums.extend(costs.iter().scan(0, |sum, cost| {
+            *sum += cost.total;
+            Some(*sum)
+        }));
         Self {
             steps: blocks.iter().map(Block::n_steps).sum(),
-            all: Work::of(blocks.len(), |k| Some(cost(k))),
+            all: Work::of(costs.iter().copied()),
             largest,
-            rest: Work::of(blocks.len(), |k| (!is_largest(k)).then(|| cost(k))),
+            rest: Work::of(others.map(|k| costs[k])),
+            sums: sums.into(),
         }
+    }
+
+    /// Blocks from `k` on of at most `work` together.
+    fn within(&self, k: usize, work: usize) -> usize {
+        let most = self.sums[k] + work;
+        self.sums[k + 1..].partition_point(|&sum| sum <= most)
     }
 }
 
-/// `total` work of which a budget splits `splits`, for one column in entries of `L`: split passes take twice their even share, measured at two to four threads (single components, M2 Max) and assumed past them.
+/// `total` work of which a budget splits `splits`, for one column in entries of `L`: split passes take twice their even share on up to [`SPLIT_THREADS`].
 fn on_budget(total: usize, splits: usize, threads: usize) -> usize {
     let splits = splits.min(total);
-    total - splits + (2 * splits).div_ceil(threads).min(splits)
+    total - splits
+        + (2 * splits)
+            .div_ceil(threads.min(SPLIT_THREADS))
+            .min(splits)
 }
 
 /// One block's work for one column, in entries of `L`.
@@ -136,58 +168,78 @@ impl Cost {
 }
 
 /// Some blocks' work for one column, in entries of `L`.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Work {
     blocks: usize,
-    /// Those and the ones left out, which claims pass over.
-    slots: usize,
     total: usize,
     /// The part whose passes a budget splits within a block.
     splits: usize,
     /// The most cells one block takes.
     cells: usize,
-    /// The most work of one claim, by the binary logarithm of its blocks: large neighbours share one.
-    claims: [usize; CLAIM_SIZES],
+    /// Each block of more work than every one after it, by the work before it and its own: only they, or the last claim, can end last. Their works fall, so there are at most about `√(2·total)`.
+    outlasting: Vec<(usize, usize)>,
+    /// The [`HEAVIEST`] blocks from the most work down, by the work before each and its own.
+    heaviest: Vec<(usize, usize)>,
+}
+
+impl Held for Work {
+    fn held(&self) -> usize {
+        self.outlasting.held() + self.heaviest.held()
+    }
 }
 
 impl Work {
-    /// The blocks of `0..n` that `cost` gives, claimed with those it leaves out.
-    fn of(n: usize, cost: impl Fn(usize) -> Option<Cost>) -> Self {
-        let mut sum = Self {
-            slots: n,
-            ..Self::default()
-        };
-        let mut claims = [0; CLAIM_SIZES];
-        for k in 0..n {
-            let cost = cost(k);
-            for (size, (claim, most)) in claims.iter_mut().zip(&mut sum.claims).enumerate() {
-                if k.is_multiple_of(1 << size) {
-                    *claim = 0;
-                }
-                *claim += cost.map_or(0, |cost| cost.total);
-                *most = (*most).max(*claim);
+    fn of(costs: impl Iterator<Item = Cost>) -> Self {
+        let mut sum = Self::default();
+        for cost in costs {
+            let outlasting = &mut sum.outlasting;
+            outlasting.truncate(outlasting.partition_point(|&(_, work)| work > cost.total));
+            outlasting.push((sum.total, cost.total));
+            let heaviest = &mut sum.heaviest;
+            let place = heaviest.partition_point(|&(_, work)| work >= cost.total);
+            if place < HEAVIEST {
+                heaviest.truncate(HEAVIEST - 1);
+                heaviest.insert(place, (sum.total, cost.total));
             }
-            if let Some(cost) = cost {
-                sum.blocks += 1;
-                sum.total += cost.total;
-                sum.splits += cost.splits;
-                sum.cells = sum.cells.max(cost.cells);
-            }
+            sum.blocks += 1;
+            sum.total += cost.total;
+            sum.splits += cost.splits;
+            sum.cells = sum.cells.max(cost.cells);
         }
+        sum.outlasting.shrink_to_fit();
+        sum.heaviest.shrink_to_fit();
         sum
     }
 
-    /// The busiest thread's work with the blocks at once on `tasks`, and the blocks of a claim that make it least: the heaviest claim, started after an even share of the others, as claims go in the blocks' order (Graham's bound).
-    fn at_once(&self, tasks: usize) -> (usize, usize) {
-        let sizes = (self.claims.iter().enumerate()).map(|(size, &most)| {
-            let claims = self.slots.div_ceil(1 << size).min(self.blocks);
-            let before = match claims <= tasks {
-                true => 0,
-                false => (self.total - most) / tasks,
-            };
-            (most + before + claims * CLAIM_WORK, 1 << size)
-        });
-        sizes.min().unwrap_or((self.total, 1))
+    /// The most work a claim holds on `tasks`, unless it is one block's.
+    fn claim(&self, tasks: usize) -> usize {
+        (self.total / (tasks * CLAIMS_PER_THREAD)).max(CLAIM_LEAST)
+    }
+
+    /// The most work a thread does until the last ends, with the blocks at once on `tasks`: claims go in the blocks' order, each of one block or at most [`claim`](Self::claim).
+    fn at_once(&self, tasks: usize) -> usize {
+        let claim = self.claim(tasks);
+        let end = |&(before, work): &(usize, usize)| self.starts(before, tasks) + work.max(claim);
+        // Of the blocks within a claim only the last can end last.
+        let heavier = (self.outlasting).partition_point(|&(_, work)| work > claim);
+        let ends = self.outlasting[..heavier]
+            .iter()
+            .chain(self.outlasting.last());
+        ends.map(end).max().unwrap_or(0)
+    }
+
+    /// The latest a block with `before` work ahead of it starts on `tasks`. No thread idles until then, so at most at an even share of `before`; and where the heaviest `j` ahead keep a thread each, at most at an even share of what is left on the other `tasks - j`.
+    fn starts(&self, before: usize, tasks: usize) -> usize {
+        if self.blocks <= tasks {
+            return 0;
+        }
+        let ahead = (self.heaviest.iter()).filter(|&&(start, _)| start < before);
+        let (mut latest, mut left) = (before / tasks, before);
+        for (others, &(_, work)) in (1..tasks).rev().zip(ahead) {
+            left -= work;
+            latest = latest.min(left / others);
+        }
+        latest
     }
 
     /// The blocks at once where that pays, else in turn, where the stack holds `fits` regions of so many cells.
@@ -196,23 +248,25 @@ impl Work {
             first: None,
             cells: self.cells,
             workers: 1,
-            claim: 1,
+            claim: 0,
             longest: on_budget(self.total, self.splits, threads),
         };
-        let tasks = threads.min(self.blocks);
-        if tasks < 2 {
+        let tasks = threads.min(self.blocks).min(fits(self.cells));
+        // Eight columns take 2.2 to 3.9 times one's time (single components on one thread, M2 Max): the least, so no width spreads for too little.
+        let pays = |longest| {
+            let saves = in_turn.longest.saturating_sub(longest);
+            saves.saturating_mul(width + 5) / 6 >= SPREAD_SAVES
+                && saves >= self.total / SPREAD_SAVES_PART
+        };
+        // An even share first, the least any claims end at: small solves skip the walk.
+        if tasks < 2 || !pays(self.total / tasks) {
             return in_turn;
         }
-        let tasks = tasks.min(fits(self.cells));
-        let (longest, claim) = self.at_once(tasks.max(1));
-        let saves = in_turn.longest.saturating_sub(longest);
-        // Eight columns take 2.2 to 3.9 times one's time (single components on one thread, M2 Max): the least, so no width spreads for too little.
-        let pays = saves.saturating_mul(width + 5) / 6 >= SPREAD_SAVES
-            && saves >= self.total / SPREAD_SAVES_PART;
-        match pays && tasks > 1 {
+        let longest = self.at_once(tasks);
+        match pays(longest) {
             true => Plan {
                 workers: tasks,
-                claim,
+                claim: self.claim(tasks),
                 longest,
                 ..in_turn
             },
@@ -250,7 +304,7 @@ struct Plan {
     cells: usize,
     /// Threads solving the others at once; one solves each on the whole budget.
     workers: usize,
-    /// Blocks each of them claims at a time.
+    /// The most work each of them claims at a time, unless one block's.
     claim: usize,
     /// Work of the busiest thread, for one column.
     longest: usize,
@@ -264,17 +318,11 @@ impl Plan {
         threads: Threads,
         fits: impl Fn(usize) -> usize,
     ) -> Self {
-        let (threads, all) = (threads.tasks(), coupled.all);
-        let Some(largest) = coupled.largest.filter(|_| threads > 1) else {
-            return Self {
-                first: None,
-                cells: all.cells,
-                workers: 1,
-                claim: 1,
-                longest: all.total,
-            };
-        };
+        let (threads, all) = (threads.tasks(), &coupled.all);
         let together = all.spread(width, threads, &fits);
+        let Some(largest) = coupled.largest.filter(|_| threads > 1) else {
+            return together;
+        };
         let rest = coupled.rest.spread(width, threads, &fits);
         let largest_first = Self {
             first: Some(largest),
@@ -297,18 +345,19 @@ pub(super) fn solve_blocks<T: Real, V: Batch<T>>(
 ) {
     let fits = |count| Regions::fitting(stack, cells::<V>(count), threads.tasks()).count();
     let plan = Plan::of(&inverse.coupled, V::WIDTH, threads, fits);
-    on!(&inverse.blocks, blocks => plan.solve(blocks, &inverse.order, x, threads, stack));
+    on!(&inverse.blocks, blocks => plan.solve(blocks, inverse, x, threads, stack));
 }
 
 impl Plan {
     fn solve<T: Real, I: Index, V: Batch<T>>(
         &self,
         blocks: &[Block<T, I>],
-        order: &Order,
+        inverse: &ApproxInverse<T>,
         x: &mut [V],
         threads: Threads,
         stack: &mut MemStack,
     ) {
+        let (order, coupled) = (&inverse.order, &inverse.coupled);
         if let Some(Largest { k, .. }) = self.first {
             blocks[k].solve_global(order, k, x, threads, stack);
         }
@@ -321,7 +370,7 @@ impl Plan {
             }
             return;
         }
-        on!(&order.sets, sets => self.at_once(blocks, sets, x, regions, stack));
+        on!(&order.sets, sets => self.at_once(blocks, coupled, sets, x, regions, stack));
     }
 
     fn solves_first(&self, k: usize) -> bool {
@@ -332,6 +381,7 @@ impl Plan {
     fn at_once<T: Real, I: Index, V: Batch<T>, P: inflight::parallel::ListedIndex + Sync>(
         &self,
         blocks: &[Block<T, I>],
+        coupled: &Coupled,
         sets: &Partition<P>,
         x: &mut [V],
         regions: Regions,
@@ -339,7 +389,7 @@ impl Plan {
     ) {
         let x = Disjoint::new(x, sets);
         let work = |stack: &mut MemStack| {
-            for (k, rows) in x.claims(self.claim) {
+            for (k, rows) in x.claims_by(|k| coupled.within(k, self.claim)) {
                 // Past the blocks, the isolated vertices' set, which no block solves.
                 match blocks.get(k) {
                     Some(block) if !self.solves_first(k) => {
@@ -491,25 +541,67 @@ mod tests {
 
     /// A claim of several of them would leave one thread all three.
     #[test]
-    fn large_neighbours_are_claimed_apart() {
-        let factor = grids([(300, 300); 3].into_iter().chain((0..200).map(|_| (1, 25))));
+    fn large_neighbours_are_claimed_apart_and_small_ones_together() {
+        let factor = grids(
+            [(300, 300); 3]
+                .into_iter()
+                .chain((0..2000).map(|_| (1, 25))),
+        );
         let plan = plan_at(&factor, 1, 4);
-        assert_eq!((plan.workers, plan.claim), (4, 1));
+        let claim = |k| factor.coupled.within(k, plan.claim);
+        assert_eq!((plan.workers, [0, 1, 2].map(claim)), (4, [0; 3]));
+        assert!(claim(3) > 50, "{}", claim(3));
         let largest = plan_at(&grids([(300, 300)]), 1, 1).longest;
         assert!(plan.longest < 2 * largest);
     }
 
-    /// Claims of two of the eight others are five, not four: one thread takes two.
-    #[test]
-    fn claims_pass_over_the_block_solved_first() {
-        let cost = |total| Cost {
+    fn serial(total: usize) -> Cost {
+        Cost {
             total,
             splits: 0,
             cells: 0,
-        };
-        let rest = Work::of(9, |k| (k != 0).then(|| cost(100_000)));
-        assert_eq!((rest.blocks, rest.slots), (8, 9));
-        assert!(rest.at_once(4).0 > 250_000);
+        }
+    }
+
+    /// When the last of `tasks` threads ends, the first free one claiming the next blocks of at most `claim` work.
+    fn last_end(coupled: &Coupled, claim: usize, tasks: usize, first: Option<usize>) -> usize {
+        let work = |k: usize| coupled.sums[k + 1] - coupled.sums[k];
+        let (mut ends, mut k) = (vec![0; tasks], 0);
+        while k + 1 < coupled.sums.len() {
+            let held = k..k + coupled.within(k, claim).max(1);
+            k = held.end;
+            let others = held.filter(|&k| Some(k) != first);
+            *ends.iter_mut().min().unwrap() += others.map(work).sum::<usize>();
+        }
+        ends.into_iter().max().unwrap()
+    }
+
+    /// No order of heavy and light blocks ends after the estimate, and heavy blocks with a thread each count once.
+    #[test]
+    fn at_once_bounds_the_claims_in_order() {
+        for heavy in [[0, 1, 2], [997, 998, 999], [5, 338, 671], [400, 401, 402]] {
+            let work = |k: usize| match heavy.contains(&k) {
+                true => 100_000 + k,
+                false => 50 + k % 13,
+            };
+            let coupled = Coupled {
+                steps: 0,
+                all: Work::of((0..1000).map(|k| serial(work(k)))),
+                largest: None,
+                rest: Work::default(),
+                sums: (0..=1000).map(|k| (0..k).map(work).sum()).collect(),
+            };
+            let all = &coupled.all;
+            let light = all.total - heavy.map(work).iter().sum::<usize>();
+            // The most of them claim the least.
+            for tasks in [2, 3, 4, 12, 128] {
+                let last = last_end(&coupled, all.claim(tasks), tasks, None);
+                let estimate = all.at_once(tasks);
+                assert!(last <= estimate, "{last} past {estimate}");
+                // Past three threads each heavy block has its own.
+                assert!(tasks <= 3 || estimate <= 101_000 + light);
+            }
+        }
     }
 
     /// Both passes of each split into twice an even share: no gain in turn on two threads, all of it at once.
@@ -518,6 +610,33 @@ mod tests {
         let two = panels(2, (3000, 50), 0);
         assert_eq!(plan_at(&two, 1, 2).workers, 2);
         assert_eq!(plan_at(&two, 1, 4).workers, 1);
+    }
+
+    /// Three at once take a third of the work, in turn half of it on any budget past three threads.
+    #[test]
+    fn split_passes_gain_nothing_past_four_threads() {
+        let three = panels(3, (3000, 50), 0).coupled.all;
+        let workers = |threads| three.spread(1, threads, |_| usize::MAX).workers;
+        assert_eq!([4, 8, 12].map(workers), [3; 3]);
+    }
+
+    /// More than an estimate knows apart, each on a thread of its own.
+    #[test]
+    fn blocks_with_a_thread_each_start_at_once() {
+        let work = Work::of(std::iter::repeat_n(serial(100_000), 2 * HEAVIEST));
+        assert_eq!(work.at_once(2 * HEAVIEST), 100_000);
+    }
+
+    /// Claims are cut from all blocks' sums, the one solved first among them, and end by the others' estimate.
+    #[test]
+    fn claims_pass_over_the_block_solved_first() {
+        let paths = || (0..1000).map(|_| (1, 25));
+        let factor = grids(paths().chain([(300, 300)]).chain(paths()));
+        let (coupled, plan) = (&factor.coupled, plan_at(&factor, 8, 4));
+        let first = plan.first.unwrap().k;
+        let last = last_end(coupled, plan.claim, 4, Some(first));
+        assert_eq!((first, plan.workers), (1000, 4));
+        assert!(last <= coupled.rest.at_once(4));
     }
 
     /// Sixteen entries a firm or fewer keep the forward serial, so only the backward splits.

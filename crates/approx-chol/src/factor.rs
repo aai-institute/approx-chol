@@ -143,11 +143,11 @@ impl<T: Real> ApproxInverse<T> {
             order,
             blocks,
             inverse_pivots,
-            coupled: _,
+            coupled,
         } = self;
         let blocks =
             on!(blocks, each => size_of_val(&**each) + each.iter().map(Held::held).sum::<usize>());
-        size_of::<Self>() + order.held() + blocks + inverse_pivots.held()
+        size_of::<Self>() + order.held() + blocks + inverse_pivots.held() + coupled.held()
     }
 
     /// One per irreducible block of `A` the factored matrix meets, coupled blocks by their component's lowest vertex in the input's numbering, then isolated vertices; dead vertices are in none.
