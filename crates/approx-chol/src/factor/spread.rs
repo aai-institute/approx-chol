@@ -1,5 +1,7 @@
 //! A solve's budget spread over the coupled blocks by their work: all at once, one thread each, or the largest first on the whole budget where its own passes split and that ends sooner; one after another where neither pays for waking the pool.
 
+use std::num::NonZeroUsize;
+
 use inflight::pack::ParallelPacks;
 use inflight::parallel::{Disjoint, Partition, Regions};
 
@@ -56,27 +58,48 @@ pub(super) fn room<T: Real>(
     first.or(region.array(plan.workers))
 }
 
-/// How a block of `columns` spends `threads`: its packs at once, at most `most`, where that leaves the longest thread less work than one after another, each over the whole budget.
+/// How a block of `columns` spends `threads`: its packs at once, at most `most`, each on its share of the budget, where the longest thread then does enough less than with one after another on all of it.
 pub(super) fn packs<T: Real>(
     inverse: &ApproxInverse<T>,
     columns: usize,
     threads: Threads,
     most: usize,
 ) -> ParallelPacks<impl Fn(usize, Threads) -> StackReq + '_> {
-    let packs = PACKING.packs(columns).len();
-    let coupled = &inverse.coupled;
-    let at_once = || (coupled.all.total).saturating_mul(packs.div_ceil(threads.tasks().min(most)));
-    let in_turn = || {
-        let pack = Plan::of(coupled, PACKING.max_width(), threads, |_| usize::MAX);
-        packs.saturating_mul(pack.longest)
-    };
-    let pays = packs > 1
-        && coupled.steps.saturating_mul(columns) >= AT_ONCE_STEPS
-        && at_once() < in_turn();
+    let pays = PACKING.packs(columns).len().min(most) > 1
+        && inverse.coupled.steps.saturating_mul(columns) >= AT_ONCE_STEPS
+        && at_once_pays(inverse, columns, threads, most);
     ParallelPacks::new(PACKING, threads, |width, threads| {
         room(inverse, width, threads)
     })
     .with_max_packs(if pays { most } else { 1 })
+}
+
+/// Whether two packs or more, at most `most` at once, end sooner than in turn by the part that pays for a region each.
+fn at_once_pays<T: Real>(
+    inverse: &ApproxInverse<T>,
+    columns: usize,
+    threads: Threads,
+    most: usize,
+) -> bool {
+    // A pack is solved on its budget but copied by one thread, a cell in and out for about an entry's work.
+    let pack = |(width, filled): (usize, usize), threads| {
+        let plan = Plan::of(&inverse.coupled, width, threads, |_| usize::MAX);
+        of_width(plan.longest, width).saturating_add(inverse.n().saturating_mul(filled))
+    };
+    let mut packs = PACKING.packs(columns);
+    let (count, tasks) = (packs.len(), threads.tasks());
+    let tasks_at_once = tasks.min(most).min(count);
+    let (Some(first), Some(last)) = (packs.next(), packs.next_back()) else {
+        return false;
+    };
+    // As `ParallelPacks` shares it.
+    let each = NonZeroUsize::new(tasks / tasks_at_once).map_or(Threads::ONE, Threads::Count);
+    let at_once = (count.div_ceil(tasks_at_once)).saturating_mul(pack(first, each));
+    // Only the last is narrower than the others.
+    let in_turn = (count - 1)
+        .saturating_mul(pack(first, threads))
+        .saturating_add(pack(last, threads));
+    in_turn.saturating_sub(at_once) > in_turn / SPREAD_SAVES_PART
 }
 
 /// The coupled blocks summed at build, so no solve walks them all to plan.
@@ -133,6 +156,11 @@ impl Coupled {
         let most = self.sums[k] + work;
         self.sums[k + 1..].partition_point(|&sum| sum <= most)
     }
+}
+
+/// `width` columns' work where one's is `work`: eight take 2.2 to 3.9 times one's time (single components on one thread, M2 Max), here the least.
+fn of_width(work: usize, width: usize) -> usize {
+    work.saturating_mul(width + 5) / 6
 }
 
 /// `total` work of which a budget splits `splits`, for one column in entries of `L`: split passes take twice their even share on up to [`SPLIT_THREADS`].
@@ -252,11 +280,9 @@ impl Work {
             longest: on_budget(self.total, self.splits, threads),
         };
         let tasks = threads.min(self.blocks).min(fits(self.cells));
-        // Eight columns take 2.2 to 3.9 times one's time (single components on one thread, M2 Max): the least, so no width spreads for too little.
         let pays = |longest| {
             let saves = in_turn.longest.saturating_sub(longest);
-            saves.saturating_mul(width + 5) / 6 >= SPREAD_SAVES
-                && saves >= self.total / SPREAD_SAVES_PART
+            of_width(saves, width) >= SPREAD_SAVES && saves >= self.total / SPREAD_SAVES_PART
         };
         // An even share first, the least any claims end at: small solves skip the walk.
         if tasks < 2 || !pays(self.total / tasks) {
@@ -411,25 +437,39 @@ mod tests {
     use crate::input::{BipartiteFactorWidth2, FactorWidth1, Laplacian};
     use crate::MemBuffer;
 
-    /// Paths of 4096 vertices each: three keep three of four threads busy in turn, so packs run at once only where the stack holds enough of them; one keeps a single thread busy, so two already pay.
+    /// Whether a pool of `threads` solves the packs of `columns` at once, on a stack that holds `most`.
+    fn packs_at_once(factor: &ApproxInverse, columns: usize, threads: usize, most: usize) -> bool {
+        let bytes = |most| {
+            let packs = packs(factor, columns, Threads::All, most);
+            packs.scratch_bound::<f64>(factor.n(), columns).size_bytes()
+        };
+        in_pool(threads, || bytes(most) > bytes(1))
+    }
+
+    /// Split passes end no sooner past four threads, so eight serve two packs at once, four each.
+    #[test]
+    fn packs_at_once_count_their_share_of_the_budget() {
+        let one = panels(1, (3000, 50), 0);
+        assert!(packs_at_once(&one, 16, 8, 2));
+    }
+
+    /// Blocks that keep every thread busy still leave copying a pack to one, which two full packs share; one column more than a pack copies too little.
+    #[test]
+    fn packs_at_once_share_the_copying() {
+        let paths = grids([(1, 25); 2000]);
+        assert!(packs_at_once(&paths, 16, 4, 2));
+        assert!(!packs_at_once(&paths, 9, 4, 2));
+    }
+
+    /// Paths of 4096 vertices each: three keep three threads busy in turn, so three packs run at once only where the stack holds them all; one keeps a single thread busy, so two already pay.
     #[test]
     fn packs_run_at_once_only_where_as_many_as_the_stack_holds_pay() {
-        let at_once = |paths: u32, most| {
-            let n = paths * 4096;
-            let (from, to): (Vec<u32>, Vec<u32>) = (paths..n).map(|i| (i - paths, i)).unzip();
-            let laplacian = Laplacian::new(n as usize, &from, &to).unwrap();
-            let factor: ApproxInverse = crate::factorize(laplacian).unwrap();
-            let bytes = |most| {
-                let packs = packs(&factor, 32, Threads::All, most);
-                packs.scratch_bound::<f64>(factor.n(), 32).size_bytes()
-            };
-            bytes(most) > bytes(1)
+        let at_once = |paths| {
+            let factor = grids(vec![(1, 4096); paths]);
+            [2, 3].map(|most| packs_at_once(&factor, 24, 3, most))
         };
-        in_pool(4, || {
-            assert!(!at_once(3, 2), "two of four packs, three paths");
-            assert!(at_once(3, 4), "four packs, three paths");
-            assert!(at_once(1, 2), "two of four packs, one path");
-        });
+        assert_eq!(at_once(3), [false, true]);
+        assert_eq!(at_once(1), [true, true]);
     }
 
     /// The disjoint union of grids of `rows` by `columns` each.
