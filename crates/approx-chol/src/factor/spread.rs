@@ -442,11 +442,11 @@ mod tests {
         in_pool(threads, || bytes(most) > bytes(1))
     }
 
-    /// Split passes end no sooner past four threads, so eight serve two packs at once, four each.
+    /// Two dense blocks keep two of four threads busy in turn, so two packs at once, on two threads each, take half as long.
     #[test]
     fn packs_at_once_count_their_share_of_the_budget() {
-        let one = panels(1, (3000, 50), 0);
-        assert!(packs_at_once(&one, 16, 8, 2));
+        let two = panels(2, (3000, 100), 0);
+        assert!(packs_at_once(&two, 16, 4, 2));
     }
 
     /// Blocks that keep every thread busy still leave copying a pack to one, which two full packs share; one column more than a pack copies too little.
