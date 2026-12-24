@@ -63,13 +63,37 @@ pub(super) fn packs<T: Real>(
     threads: Threads,
     most: usize,
 ) -> ParallelPacks<impl Fn(usize, Threads) -> StackReq + '_> {
-    let pays = most > 1
-        && inverse.coupled.steps.saturating_mul(columns) >= AT_ONCE_STEPS
-        && at_once_pays(inverse, columns, threads, most);
-    ParallelPacks::new(PACKING, threads, |width, threads| {
-        room(inverse, width, threads)
-    })
-    .with_max_packs(if pays { most } else { 1 })
+    let pays = at_once_pays(inverse, columns, threads, most);
+    up_to(inverse, threads, if pays { most } else { 1 })
+}
+
+/// The packs of a block, at most `most` at once.
+fn up_to<T: Real>(
+    inverse: &ApproxInverse<T>,
+    threads: Threads,
+    most: usize,
+) -> ParallelPacks<impl Fn(usize, Threads) -> StackReq + '_> {
+    let room = |width, threads| room(inverse, width, threads);
+    ParallelPacks::new(PACKING, threads, room).with_max_packs(most)
+}
+
+/// What any block of at most `columns` takes at `threads`, whichever its layout: where the widest solves its packs in turn, also what the widest block that solves them at once takes.
+pub(super) fn scratch<T: Real>(
+    inverse: &ApproxInverse<T>,
+    columns: usize,
+    threads: Threads,
+) -> StackReq {
+    let bound =
+        |columns, most| up_to(inverse, threads, most).scratch_bound::<T>(inverse.n(), columns);
+    let in_turn = bound(columns, 1);
+    if columns <= PACKING.max_width() {
+        return in_turn;
+    }
+    // Packs gain most where each thread takes as many full ones, so a round of them holds the widest that gain, if any do.
+    let round = threads.tasks().saturating_mul(PACKING.max_width());
+    let gains = |&columns: &usize| at_once_pays(inverse, columns, threads, usize::MAX);
+    let widest = (columns.saturating_sub(round)..=columns).rev().find(gains);
+    widest.map_or(in_turn, |columns| in_turn.or(bound(columns, usize::MAX)))
 }
 
 /// Whether `columns` make two packs or more that, at most `most` at once, end sooner than in turn by the part that pays for a region each.
@@ -79,6 +103,9 @@ fn at_once_pays<T: Real>(
     threads: Threads,
     most: usize,
 ) -> bool {
+    if most < 2 || inverse.coupled.steps.saturating_mul(columns) < AT_ONCE_STEPS {
+        return false;
+    }
     // A pack is solved on its budget but copied by one thread, a cell in and out for about an entry's work.
     let pack = |(width, filled): (usize, usize), threads| {
         let plan = Plan::of(&inverse.coupled, width, threads, |_| usize::MAX);
@@ -455,6 +482,25 @@ mod tests {
         let paths = grids([(1, 25); 2000]);
         assert!(packs_at_once(&paths, 16, 4, 2));
         assert!(!packs_at_once(&paths, 9, 4, 2));
+    }
+
+    /// Some widths solve their packs at once and wider ones in turn, yet a stack for the wider serves both.
+    #[test]
+    fn scratch_never_shrinks_with_more_columns() {
+        let uneven = panels(3, (3000, 100), 200);
+        let mut turns = 0;
+        for factor in [uneven, grids([(1, 25); 2000]), grids([(100, 100); 4])] {
+            for threads in [2, 3, 4] {
+                in_pool(threads, || {
+                    let bytes = |columns| scratch(&factor, columns, Threads::All).size_bytes();
+                    let sizes: Vec<usize> = (0..=70).map(bytes).collect();
+                    assert!(sizes.is_sorted(), "{threads} threads: {sizes:?}");
+                });
+                let at_once = |columns| packs_at_once(&factor, columns, threads, usize::MAX);
+                turns += (9..70).filter(|&k| at_once(k) && !at_once(k + 1)).count();
+            }
+        }
+        assert!(turns > 0, "no width solves in turn past one that does not");
     }
 
     /// Paths of 4096 vertices each: three keep three threads busy in turn, so three packs run at once only where the stack holds them all; one keeps a single thread busy, so two already pay.

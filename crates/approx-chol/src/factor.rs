@@ -156,9 +156,9 @@ impl<T: Real> ApproxInverse<T> {
         (0..components).map(|k| Component { factor: self, k })
     }
 
-    /// What [`apply_with`](Self::apply_with) takes from its stack for any block of `columns` columns at `threads`, whichever its layout; a copied block takes a pack's scratch for each pack solved at once, at most one per thread, whatever its columns. It serves every block of fewer columns; one thread's serves every budget, solving fewer blocks and packs at once to the same bits.
+    /// What [`apply_with`](Self::apply_with) takes from its stack for any block of `columns` columns at `threads`, whichever its layout; a copied block takes a pack's scratch for each pack solved at once, at most one per thread, whatever its columns. It serves every block of fewer columns, with as many packs at once as their own; one thread's serves every budget, solving fewer blocks and packs at once to the same bits.
     pub fn scratch(&self, columns: usize, threads: Threads) -> StackReq {
-        spread::packs(self, columns, threads, usize::MAX).scratch_bound::<T>(self.n(), columns)
+        spread::scratch(self, columns, threads)
     }
 
     /// What solving one pack of `width` columns takes from its stack at `threads`: the part of
