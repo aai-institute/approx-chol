@@ -161,9 +161,8 @@ impl<T: Real> ApproxInverse<T> {
         spread::packs(self, columns, threads, usize::MAX).scratch_bound::<T>(self.n(), columns)
     }
 
-    /// What solving one pack of `width` columns takes from its stack at `threads`: up to 8 columns,
-    /// solved in place, the part of [`scratch`](Self::scratch) a caller holding its own packs
-    /// needs; wider, copied in packs of 8 straight from its rows.
+    /// What solving one pack of `width` columns takes from its stack at `threads`: the part of
+    /// [`scratch`](Self::scratch) a caller holding its own packs needs.
     pub fn pack_scratch(&self, width: usize, threads: Threads) -> StackReq {
         let room = |width| spread::room(self, width, threads);
         inflight::pack::pack_scratch::<T>(self.n(), width, PACKING, room)
