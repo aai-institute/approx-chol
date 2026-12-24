@@ -1,7 +1,5 @@
 //! A solve's budget spread over the coupled blocks by their work: all at once, one thread each, or the largest first on the whole budget where its own passes split and that ends sooner; one after another where neither pays for waking the pool.
 
-use std::num::NonZeroUsize;
-
 use inflight::pack::ParallelPacks;
 use inflight::parallel::{Disjoint, Partition, Regions};
 
@@ -52,7 +50,7 @@ pub(super) fn room<T: Real>(
     width: usize,
     threads: Threads,
 ) -> StackReq {
-    let plan = Plan::of(&inverse.coupled, width, threads, |_| usize::MAX);
+    let plan = Plan::of(&inverse.coupled, width, threads.tasks(), |_| usize::MAX);
     let first = cells::<T>(plan.first.map_or(0, |first| first.cost.cells)).array(width);
     let region = cells::<T>(plan.cells).array(width);
     first.or(region.array(plan.workers))
@@ -65,7 +63,7 @@ pub(super) fn packs<T: Real>(
     threads: Threads,
     most: usize,
 ) -> ParallelPacks<impl Fn(usize, Threads) -> StackReq + '_> {
-    let pays = PACKING.packs(columns).len().min(most) > 1
+    let pays = most > 1
         && inverse.coupled.steps.saturating_mul(columns) >= AT_ONCE_STEPS
         && at_once_pays(inverse, columns, threads, most);
     ParallelPacks::new(PACKING, threads, |width, threads| {
@@ -74,7 +72,7 @@ pub(super) fn packs<T: Real>(
     .with_max_packs(if pays { most } else { 1 })
 }
 
-/// Whether two packs or more, at most `most` at once, end sooner than in turn by the part that pays for a region each.
+/// Whether `columns` make two packs or more that, at most `most` at once, end sooner than in turn by the part that pays for a region each.
 fn at_once_pays<T: Real>(
     inverse: &ApproxInverse<T>,
     columns: usize,
@@ -87,18 +85,20 @@ fn at_once_pays<T: Real>(
         of_width(plan.longest, width).saturating_add(inverse.n().saturating_mul(filled))
     };
     let mut packs = PACKING.packs(columns);
-    let (count, tasks) = (packs.len(), threads.tasks());
-    let tasks_at_once = tasks.min(most).min(count);
+    let count = packs.len();
+    // The pool is asked only where two packs could share it.
     let (Some(first), Some(last)) = (packs.next(), packs.next_back()) else {
         return false;
     };
+    let tasks = threads.tasks();
     // As `ParallelPacks` shares it.
-    let each = NonZeroUsize::new(tasks / tasks_at_once).map_or(Threads::ONE, Threads::Count);
+    let tasks_at_once = tasks.min(most).min(count);
+    let each = tasks / tasks_at_once;
     let at_once = (count.div_ceil(tasks_at_once)).saturating_mul(pack(first, each));
-    // Only the last is narrower than the others.
+    // Every pack but the last is full.
     let in_turn = (count - 1)
-        .saturating_mul(pack(first, threads))
-        .saturating_add(pack(last, threads));
+        .saturating_mul(pack(first, tasks))
+        .saturating_add(pack(last, tasks));
     in_turn.saturating_sub(at_once) > in_turn / SPREAD_SAVES_PART
 }
 
@@ -338,13 +338,8 @@ struct Plan {
 
 impl Plan {
     /// The shorter of the blocks together and the largest before the others, on a stack that holds `fits` regions of so many cells.
-    fn of(
-        coupled: &Coupled,
-        width: usize,
-        threads: Threads,
-        fits: impl Fn(usize) -> usize,
-    ) -> Self {
-        let (threads, all) = (threads.tasks(), &coupled.all);
+    fn of(coupled: &Coupled, width: usize, threads: usize, fits: impl Fn(usize) -> usize) -> Self {
+        let all = &coupled.all;
         let together = all.spread(width, threads, &fits);
         let Some(largest) = coupled.largest.filter(|_| threads > 1) else {
             return together;
@@ -369,8 +364,9 @@ pub(super) fn solve_blocks<T: Real, V: Batch<T>>(
     threads: Threads,
     stack: &mut MemStack,
 ) {
-    let fits = |count| Regions::fitting(stack, cells::<V>(count), threads.tasks()).count();
-    let plan = Plan::of(&inverse.coupled, V::WIDTH, threads, fits);
+    let tasks = threads.tasks();
+    let fits = |count| Regions::fitting(stack, cells::<V>(count), tasks).count();
+    let plan = Plan::of(&inverse.coupled, V::WIDTH, tasks, fits);
     on!(&inverse.blocks, blocks => plan.solve(blocks, inverse, x, threads, stack));
 }
 
@@ -534,10 +530,9 @@ mod tests {
         crate::factorize(Laplacian::new(180_000, &from, &to).unwrap()).unwrap()
     }
 
-    /// The plan of a pool of `threads`, on a stack of any size.
+    /// The plan on `threads`, on a stack of any size.
     fn plan_at(factor: &ApproxInverse, width: usize, threads: usize) -> Plan {
-        let plan = || Plan::of(&factor.coupled, width, Threads::All, |_| usize::MAX);
-        in_pool(threads, plan)
+        Plan::of(&factor.coupled, width, threads, |_| usize::MAX)
     }
 
     /// The block solved first and the threads solving the others at once, on four threads.
@@ -708,7 +703,7 @@ mod tests {
         let factor = scattered_grid_and_paths();
         let one = room(&factor, 1, Threads::ONE).size_bytes();
         let fits = |cells| one / (size_of::<f64>() * cells);
-        let plan = in_pool(4, || Plan::of(&factor.coupled, 1, Threads::All, fits));
+        let plan = Plan::of(&factor.coupled, 1, 4, fits);
         assert_eq!(
             (plan.first.map(|first| first.k), plan.workers),
             (Some(0), 4)
