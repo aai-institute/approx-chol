@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-24
+
 ### Changed
 
 - Applies at several threads solve components of unequal size at once, and tiny ones beside large ones: on four and eight threads 1.2 to 3 times as fast where that pays. `scratch` grows where more of them run at once, and a factor by 8 bytes a component. ([#629])
+- Needs inflight 0.9.1.
 
 ## [0.11.0] - 2026-12-23
 
@@ -317,7 +320,8 @@ Upgrading from 0.7: [MIGRATING.md](MIGRATING.md).
 
 Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust, with Python bindings and optional serde.
 
-[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.1
 [0.11.0]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.0
 [0.10.0]: https://github.com/aai-institute/approx-chol/releases/tag/v0.10.0
 [0.9.0]: https://github.com/aai-institute/approx-chol/releases/tag/v0.9.0
