@@ -100,19 +100,25 @@ impl Work {
     /// A call past it releases the GIL: a solve of about 50 µs, a build of 1 to 10 ms (M2 Max). Higher, more solves on several threads would take turns; lower, more calls would wait out the 5 ms switch interval beside a busy Python thread (#460).
     const DETACHED_ABOVE: usize = 1 << 15;
 
-    /// Entries a copy holds the GIL for, about 3 ms: under the switch interval, so other threads wait no longer than for Python code.
-    const COPIED_HELD: usize = 1 << 22;
-
-    /// A build's: its input's entries, times how far past its default the setting goes that lengthens it most. A dense block takes its dimension cubed, and a scaling about as many steps as it has vertices.
+    /// A build's: its input's entries, or its rows if more, times how far past its default the setting goes that lengthens it most. A dense block takes its dimension cubed and samples nothing. A scaling may take its whole budget on any matrix: on 500 vertices, tens of thousands of steps.
     fn build(entries: usize, n: usize, config: &Config, scaling: &ScalingPolicy) -> Self {
         let split = match config.sampling {
-            Sampling::CliqueTree { copies } => copies.get() as usize,
+            Sampling::CliqueTree { copies } if n > config.exact_max_dim => copies.get(),
             _ => 1,
         };
-        let dense = config.exact_max_dim.min(n) / Config::default().exact_max_dim;
-        let steps = scaling.max_iterations().min(n) / ScalingPolicy::default().max_iterations();
-        let times = split.max(steps).max(dense.saturating_mul(dense));
-        Self(entries.saturating_mul(times))
+        let past = |setting: usize, default: usize| setting as f64 / default as f64;
+        let dense = past(config.exact_max_dim.min(n), Config::default().exact_max_dim);
+        let steps = past(
+            scaling.max_iterations(),
+            ScalingPolicy::default().max_iterations(),
+        );
+        let times = f64::from(split).max(steps).max(dense * dense);
+        Self((entries.max(n) as f64 * times) as usize)
+    }
+
+    /// One column's solve, and the saved form's: the factor's entries, or its rows if more.
+    fn of(factor: &ApproxInverse<f64>) -> Self {
+        Self(factor.nnz().max(factor.n()))
     }
 
     fn detaches(self) -> bool {
@@ -233,8 +239,8 @@ fn block<'py, D: Dimension>(
         )));
     }
     match b.cast::<PyArray<f64, D>>() {
-        // Rust's copy keeps the GIL, numpy's releases it; ndarray rejects an empty view's free strides.
-        Ok(f64s) if viewable(b) && (1..=Work::COPIED_HELD).contains(&b.len()) => {
+        // Rust's copy keeps the GIL, so no thread writes `b` meanwhile, numpy's releases it; ndarray rejects an empty view's free strides.
+        Ok(f64s) if viewable(b) && !b.is_empty() => {
             let f64s = f64s.try_readonly().map_err(|e| borrow_error("b", e))?;
             Ok(PyArray::from_owned_array(
                 b.py(),
@@ -501,18 +507,16 @@ impl PyApproxInverse {
             let mut solution = x.try_readwrite().map_err(|e| borrow_error("b", e))?;
             let mut solution = solution.as_array_mut();
             let inner = &self.factor.inner;
-            let work = Work(inner.nnz().saturating_mul(MatrixMut::columns(&*solution)));
+            let columns = MatrixMut::columns(&*solution);
+            let work = Work(Work::of(inner).0.saturating_mul(columns));
             let solved = work.detach(b.py(), || inner.apply(&mut *solution, self.threads));
             solved.expect("b has n rows");
         }
         match written {
             None => Ok(x.into_any()),
             Some(mut written) => {
-                // As `block` copies.
-                if (1..=Work::COPIED_HELD).contains(&x.len()) {
+                if !x.is_empty() {
                     written.as_array_mut().assign(&x.readonly().as_array());
-                } else {
-                    x.copy_to(&written)?;
                 }
                 Ok(written.as_any().clone())
             }
@@ -563,7 +567,7 @@ impl PyApproxInverse {
     /// The factor's saved form, postcard-encoded, and nothing else.
     fn _saved_form<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let inner = &self.factor.inner;
-        let form = Work(inner.nnz())
+        let form = Work::of(inner)
             .detach(py, || postcard::to_allocvec(inner))
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
         Ok(PyBytes::new(py, &form))

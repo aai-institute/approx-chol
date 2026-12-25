@@ -238,8 +238,9 @@ class ApproxInverse(LinearOperator):
         array. ``out`` is a writable, aligned ``float64`` array of that shape
         in any order whose entries neither overlap nor interleave, each stride
         a whole number of entries, ``b`` itself or one overlapping it allowed:
-        the solve runs on a copy. Releases the GIL where the factor's stored
-        entries times ``k`` are more than 32768.
+        the solve runs on a copy. Releases the GIL while it solves where
+        the factor's stored entries, or its rows if more, times ``k`` are more
+        than 32768.
 
         Raises:
             TypeError: If ``b`` has a dtype other than integer or floating-point,
@@ -276,10 +277,11 @@ def factorize(
 
     Copies the arrays, then checks and factors the copy, both at ``threads``,
     which the operator then holds; every budget builds to the same bits. A long
-    build releases the GIL for that, and Ctrl-C interrupts it: one of more than
-    32768 stored entries, each counted as often as the largest of ``split``,
-    ``max_iterations // 256`` and ``(exact_max_dim // 24) ** 2``, the last two
-    settings at most the matrix's dimension.
+    build releases the GIL for that, and Ctrl-C interrupts it: one whose
+    stored entries, or rows if more, are more than 32768 when multiplied by the
+    largest of ``split``, ``max_iterations / 256`` and
+    ``(exact_max_dim / 24) ** 2``. ``exact_max_dim`` counts up to the matrix's
+    dimension, and from there on ``split`` as 1.
 
     The build logs to the ``approx_chol`` logger at its level: at ``INFO``
     each stage as it opens and closes and what it read and made, a reduction's
