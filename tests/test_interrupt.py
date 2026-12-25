@@ -68,7 +68,7 @@ def test_a_timeout_must_be_finite_and_nonnegative(timeout):
         approx_chol.factorize(grid_laplacian(4, 4), timeout=timeout)
 
 
-def _interrupted(matrix, after: float) -> float:
+def _interrupted(matrix, after: float, **settings) -> float:
     """Seconds until a build stops that Ctrl-C interrupts ``after`` seconds in."""
     raised = []
 
@@ -82,7 +82,7 @@ def _interrupted(matrix, after: float) -> float:
         timer.start()
         start = time.perf_counter()
         with pytest.raises(KeyboardInterrupt):
-            approx_chol.factorize(matrix, threads=1)
+            approx_chol.factorize(matrix, threads=1, **settings)
         took = time.perf_counter() - start
     finally:
         timer.cancel()
@@ -91,17 +91,23 @@ def _interrupted(matrix, after: float) -> float:
     return took
 
 
-def test_ctrl_c_stops_a_large_build_soon_after_the_signal():
+@pytest.mark.parametrize(
+    ("size", "exact_max_dim"),
+    [(1000, None), (45, 45 * 45)],
+    ids=["large", "small and exact"],
+)
+def test_ctrl_c_stops_a_long_build_soon_after_the_signal(size, exact_max_dim):
     if threading.current_thread() is not threading.main_thread():
         pytest.skip("Python delivers signals on the main thread only")
-    lap = _grid(1000)
+    lap = _grid(size)
+    config = approx_chol.Config(exact_max_dim=exact_max_dim)
     start = time.perf_counter()
-    approx_chol.factorize(lap, threads=1)
+    approx_chol.factorize(lap, threads=1, config=config)
     alone = time.perf_counter() - start
     # A busy machine sends the signal late and wakes the main thread late, up to half a build together, but only ever adds time: one prompt stop shows the build hears it, and a deaf one is late each time.
     took = []
     while not took or (took[-1] >= alone / 2 and len(took) < 3):
-        took.append(_interrupted(lap, alone / 10))
+        took.append(_interrupted(lap, alone / 10, config=config))
     assert took[-1] < alone / 2, (took, alone)
 
 
