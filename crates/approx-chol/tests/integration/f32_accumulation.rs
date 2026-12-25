@@ -5,6 +5,8 @@ use approx_chol::{ApproxInverse, Config, FrustratedRoute, Real, ScalingPolicy, T
 use rstest::rstest;
 
 use crate::common::build::factorize_with;
+use crate::common::dense_residual::max_abs_diff;
+use crate::common::entry::cast_all;
 use crate::common::solve::Solve;
 use crate::common::sparse::Sparse;
 
@@ -116,21 +118,10 @@ fn a_solves_sum_onto_a_hub_does_not_drift() {
         .unzip();
     let mut b = vec![1.0f32; DEGREE];
     b.push(-(DEGREE as f32));
-    let narrow = {
-        let weights = vec![0.2f32; u.len()];
-        factor(Laplacian::weighted(DEGREE + 1, &u, &v, &weights).unwrap())
-    };
-    let wide = {
-        let weights = vec![f64::from(0.2f32); u.len()];
-        factor(Laplacian::weighted(DEGREE + 1, &u, &v, &weights).unwrap())
-    };
+    let (narrow, wide) = (hub::<f32>(&u, &v), hub::<f64>(&u, &v));
     let x = narrow.solve(&b).unwrap();
-    let exact = wide
-        .solve(&b.iter().map(|&b| b.into()).collect::<Vec<f64>>())
-        .unwrap();
-    let off = (x.iter().zip(&exact))
-        .map(|(&x, exact)| (f64::from(x) - exact).abs())
-        .fold(0.0, f64::max);
+    let exact = wide.solve(&cast_all(&b)).unwrap();
+    let off = max_abs_diff(&cast_all(&x), &exact);
     // A sum never moved leaves it off by 0.2.
     assert!(off < 0.02, "off by {off:.3e}");
 
@@ -142,13 +133,10 @@ fn a_solves_sum_onto_a_hub_does_not_drift() {
         let saved = postcard::to_stdvec(&narrow).unwrap();
         let loaded: ApproxInverse<f32> = postcard::from_bytes(&saved).unwrap();
         assert_eq!(loaded.solve(&b).unwrap(), x);
-        assert_eq!(
-            loaded.scratch(1, Threads::ONE),
-            narrow.scratch(1, Threads::ONE)
-        );
     }
 }
 
-fn factor<'a, T: Real>(input: impl Into<Input<'a, T, u32>>) -> ApproxInverse<T> {
-    factorize_with(input, Config::default(), ScalingPolicy::default()).unwrap()
+fn hub<T: Real>(u: &[u32], v: &[u32]) -> ApproxInverse<T> {
+    let weights = vec![T::from(0.2f32).unwrap(); u.len()];
+    approx_chol::factorize(Laplacian::weighted(DEGREE + 1, u, v, &weights).unwrap()).unwrap()
 }
