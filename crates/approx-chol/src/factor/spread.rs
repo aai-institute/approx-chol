@@ -91,14 +91,13 @@ fn at_once_pays<T: Real>(
         return false;
     };
     let tasks = threads.tasks();
-    // As `ParallelPacks` shares it.
-    let tasks_at_once = tasks.min(most).min(count);
-    let each = tasks / tasks_at_once;
-    let at_once = (count.div_ceil(tasks_at_once)).saturating_mul(pack(first, each));
-    // Every pack but the last is full.
-    let in_turn = (count - 1)
-        .saturating_mul(pack(first, tasks))
-        .saturating_add(pack(last, tasks));
+    // The end of the last pack, `at_once` at a time, as `ParallelPacks` shares them: a thread takes the next whenever it is done with one. All but the last are full, so it or the one before it ends last.
+    let longest = |at_once: usize| {
+        let [full, last] = [first, last].map(|columns| pack(columns, tasks / at_once));
+        let end = |before: usize, own| (before / at_once).saturating_mul(full).saturating_add(own);
+        end(count - 1, last).max(end(count - 2, full))
+    };
+    let (in_turn, at_once) = (longest(1), longest(tasks.min(most).min(count)));
     in_turn.saturating_sub(at_once) > in_turn / SPREAD_SAVES_PART
 }
 
@@ -455,6 +454,13 @@ mod tests {
         let paths = grids([(1, 25); 2000]);
         assert!(packs_at_once(&paths, 16, 4, 2));
         assert!(!packs_at_once(&paths, 9, 4, 2));
+    }
+
+    /// A fifth pack of one column costs four threads only its own time, not that of a full one.
+    #[test]
+    fn a_short_last_pack_costs_its_own_time() {
+        let four = grids([(100, 100); 4]);
+        assert!(packs_at_once(&four, 33, 4, usize::MAX));
     }
 
     /// Paths of 4096 vertices each: three keep three threads busy in turn, so three packs run at once only where the stack holds them all; one keeps a single thread busy, so two already pay.
