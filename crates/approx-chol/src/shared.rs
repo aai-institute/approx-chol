@@ -1,4 +1,4 @@
-//! Every stage at both scalars, compiled once into a debug build of the library. Generic code is compiled where it is first used, so without this each test binary, example and binding compiles the whole solver again; rustc links them to this copy below `opt-level = 2`.
+//! Every stage at `f64`, compiled once into a debug build of the library. Generic code is compiled where it is first used, so without this each test binary, example and binding compiles the whole solver again; rustc links them to this copy below `opt-level = 2`. `f32` is left out: the Python extension never uses it, and the tests build no slower without it.
 
 use crate::input::{BipartiteFactorWidth2, Input, Side};
 use crate::{
@@ -14,8 +14,6 @@ type Stages<T> = fn(
 
 #[used]
 static F64: Stages<f64> = stages;
-#[used]
-static F32: Stages<f32> = stages;
 
 /// Never called: it only names each stage.
 fn stages<T: Real>(
