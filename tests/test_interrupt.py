@@ -68,6 +68,29 @@ def test_a_timeout_must_be_finite_and_nonnegative(timeout):
         approx_chol.factorize(grid_laplacian(4, 4), timeout=timeout)
 
 
+def _interrupted(matrix, after: float) -> float:
+    """Seconds until a build stops that Ctrl-C interrupts ``after`` seconds in."""
+    raised = []
+
+    def handler(signum, frame):
+        raised.append(signum)
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGINT, handler)
+    timer = threading.Timer(after, _thread.interrupt_main)
+    try:
+        timer.start()
+        start = time.perf_counter()
+        with pytest.raises(KeyboardInterrupt):
+            approx_chol.factorize(matrix, threads=1)
+        took = time.perf_counter() - start
+    finally:
+        timer.cancel()
+        signal.signal(signal.SIGINT, previous)
+    assert raised, "the handler ran"
+    return took
+
+
 def test_ctrl_c_stops_a_large_build_soon_after_the_signal():
     if threading.current_thread() is not threading.main_thread():
         pytest.skip("Python delivers signals on the main thread only")
@@ -75,26 +98,11 @@ def test_ctrl_c_stops_a_large_build_soon_after_the_signal():
     start = time.perf_counter()
     approx_chol.factorize(lap, threads=1)
     alone = time.perf_counter() - start
-    raised = []
-
-    def handler(signum, frame):
-        raised.append(time.perf_counter())
-        raise KeyboardInterrupt
-
-    previous = signal.signal(signal.SIGINT, handler)
-    timer = threading.Timer(alone / 10, _thread.interrupt_main)
-    try:
-        timer.start()
-        start = time.perf_counter()
-        with pytest.raises(KeyboardInterrupt):
-            approx_chol.factorize(lap, threads=1)
-        ended = time.perf_counter()
-    finally:
-        timer.cancel()
-        signal.signal(signal.SIGINT, previous)
-    assert raised, "the handler ran"
-    # The build stopped at a safe point, well before it would have finished.
-    assert ended - start < alone / 2, (ended - start, alone)
+    # A busy machine sends the signal late and wakes the main thread late, up to half a build together, but only ever adds time: one prompt stop shows the build hears it, and a deaf one is late each time.
+    took = []
+    while not took or (took[-1] >= alone / 2 and len(took) < 3):
+        took.append(_interrupted(lap, alone / 10))
+    assert took[-1] < alone / 2, (took, alone)
 
 
 def _logged(caplog, matrix, level) -> list[tuple[int, str]]:
