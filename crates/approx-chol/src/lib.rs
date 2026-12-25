@@ -99,6 +99,8 @@ mod factor;
 pub mod input;
 mod order;
 mod sgdd;
+#[cfg(all(debug_assertions, not(test)))]
+mod shared;
 mod stage;
 mod storage;
 

@@ -21,6 +21,14 @@ unsafe_code = "forbid"
 [profile.dev]
 opt-level = 1
 
+# faer's kernels at scalars nothing here multiplies in: optimised, over a third of the dependencies' build.
+[profile.dev.package.nano-gemm-f32]
+opt-level = 0
+[profile.dev.package.nano-gemm-c32]
+opt-level = 0
+[profile.dev.package.nano-gemm-c64]
+opt-level = 0
+
 [profile.release]
 opt-level = 3
 lto = "fat"

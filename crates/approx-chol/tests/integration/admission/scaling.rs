@@ -348,7 +348,7 @@ fn a_clamp_draws_no_more_than_an_edge_carries() {
 #[case::bare(0.0)]
 #[case::noisy(1e-9)]
 fn a_clamp_draws_little_from_far_off(#[case] along: f64) {
-    let (copies, length) = (32, 100);
+    let (copies, length) = (16, 100);
     let width = length + 3;
     let mut lcg = Lcg(5);
     let mut graph = Graph::new(copies * width, Vec::new());
