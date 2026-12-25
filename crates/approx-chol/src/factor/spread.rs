@@ -70,7 +70,7 @@ pub(super) fn packs<T: Real>(
     .with_first_packs(first_at_once(inverse, columns, threads, most))
 }
 
-/// How many of the first packs of `columns` to solve at once, at most `most` at a time, so the block ends soonest: fewer, or none, only where that differs by the part that pays for a region each.
+/// How many of the first packs of `columns` to solve at once, at most `most` at a time, so the block ends soonest: none unless they save the part that pays for a region each, and fewer only where they save that much more.
 fn first_at_once<T: Real>(
     inverse: &ApproxInverse<T>,
     columns: usize,
@@ -109,13 +109,14 @@ fn first_at_once<T: Real>(
         let at_a_time = packs.min(round);
         (packs.div_ceil(at_a_time)).saturating_mul(price(full, tasks / at_a_time))
     };
-    // All packs, all whole rounds, or one round of the most packs that get a share: from the most packs down, so near-ties keep more at once.
-    let one_round = (2..=round).filter(|&k| k == round || tasks / k > tasks / (k + 1));
-    let more = [count / round * round, count]
+    // From the most packs down, so near-ties keep more at once: all, all whole rounds, then the most packs that get each share of the budget.
+    let more = [count, count / round * round]
         .into_iter()
         .filter(|&packs| packs > round);
-    let candidates = one_round.chain(more).rev();
-    let (_, first) = candidates.fold((0, 0), |(saved, first), packs| {
+    let one_round = (2..=round)
+        .rev()
+        .filter(|&k| k == round || tasks / k > tasks / (k + 1));
+    let (_, first) = more.chain(one_round).fold((0, 0), |(saved, first), packs| {
         let alone = in_turn(packs);
         let saves = alone.saturating_sub(at_once(packs));
         match saves.saturating_sub(saved) > alone / SPREAD_SAVES_PART {
@@ -457,49 +458,44 @@ mod tests {
     use crate::input::{BipartiteFactorWidth2, FactorWidth1, Laplacian};
     use crate::MemBuffer;
 
-    /// Whether a pool of `threads` solves the packs of `columns` at once, on a stack that holds `most`.
-    fn packs_at_once(factor: &ApproxInverse, columns: usize, threads: usize, most: usize) -> bool {
-        let bytes = |most| {
-            let packs = packs(factor, columns, Threads::All, most);
-            packs.scratch_bound::<f64>(factor.n(), columns).size_bytes()
-        };
-        in_pool(threads, || bytes(most) > bytes(1))
+    /// How many first packs of `columns` a pool of `threads` solves at once, on a stack that holds `most`.
+    fn first(factor: &ApproxInverse, columns: usize, threads: usize, most: usize) -> usize {
+        in_pool(threads, || {
+            first_at_once(factor, columns, Threads::All, most)
+        })
     }
 
     /// Two dense blocks keep two of four threads busy in turn, so two packs at once, on two threads each, take half as long.
     #[test]
     fn packs_at_once_count_their_share_of_the_budget() {
         let two = panels(2, (3000, 100), 0);
-        assert!(packs_at_once(&two, 16, 4, 2));
+        assert_eq!(first(&two, 16, 4, 2), 2);
     }
 
     /// Blocks that keep every thread busy still leave copying a pack to one, which two full packs share; one column more than a pack copies too little.
     #[test]
     fn packs_at_once_share_the_copying() {
         let paths = grids([(1, 25); 2000]);
-        assert!(packs_at_once(&paths, 16, 4, 2));
-        assert!(!packs_at_once(&paths, 9, 4, 2));
+        assert_eq!([9, 16].map(|columns| first(&paths, columns, 4, 2)), [0, 2]);
     }
 
-    /// Three grids keep three threads busy in turn, so three packs run at once only where the stack holds them all; one keeps a single thread busy, so two already pay.
+    /// Three grids keep three threads busy in turn, so three packs run at once only where the stack holds them all; one keeps a single thread busy, so two at a time already pay.
     #[test]
     fn packs_run_at_once_only_where_as_many_as_the_stack_holds_pay() {
         let at_once = |blocks| {
             let factor = grids(vec![(64, 64); blocks]);
-            [2, 3].map(|most| packs_at_once(&factor, 24, 3, most))
+            [2, 3].map(|most| first(&factor, 24, 3, most))
         };
-        assert_eq!(at_once(3), [false, true]);
-        assert_eq!(at_once(1), [true, true]);
+        assert_eq!(at_once(3), [0, 3]);
+        assert_eq!(at_once(1), [3, 3]);
     }
 
     /// A pack more than a round of them is solved after the others, not instead of them at once.
     #[test]
     fn a_pack_too_many_leaves_the_others_at_once() {
         let four = grids([(100, 100); 4]);
-        in_pool(4, || {
-            let first = |columns| first_at_once(&four, columns, Threads::All, usize::MAX);
-            assert_eq!([16, 17, 32, 33].map(first), [2, 2, 4, 4]);
-        });
+        let first = |columns| first(&four, columns, 4, usize::MAX);
+        assert_eq!([16, 17, 32, 33].map(first), [2, 2, 4, 4]);
     }
 
     /// Wider blocks solve as many packs at once as narrower ones, but for rare close calls, so a stack for the wider serves both.
