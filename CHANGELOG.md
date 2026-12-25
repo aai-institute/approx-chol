@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-25
+
 ### Changed
 
-- Many blocks of nine columns or more solve faster on several threads: on four, 16 columns up to 1.4 times and 33 columns up to 1.9 times as fast. `scratch` grows for some of them, up to 3.6 times on four threads and about 7 times on eight.
+- Many blocks of nine columns or more solve faster on several threads, up to 2.7 times as fast on four or eight. `scratch` grows for some of them, up to 3.6 times on four threads and 7.1 times on eight. ([#676], [#678])
 - Needs inflight 0.9.3.
 
 ## [0.11.1] - 2026-12-24
@@ -325,7 +327,8 @@ Upgrading from 0.7: [MIGRATING.md](MIGRATING.md).
 
 Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust, with Python bindings and optional serde.
 
-[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.2...HEAD
+[0.11.2]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.2
 [0.11.1]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.1
 [0.11.0]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.0
 [0.10.0]: https://github.com/aai-institute/approx-chol/releases/tag/v0.10.0
@@ -453,4 +456,6 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#638]: https://github.com/aai-institute/approx-chol/issues/638
 [#646]: https://github.com/aai-institute/approx-chol/issues/646
 [#669]: https://github.com/aai-institute/approx-chol/issues/669
+[#676]: https://github.com/aai-institute/approx-chol/pull/676
+[#678]: https://github.com/aai-institute/approx-chol/pull/678
 [#656]: https://github.com/aai-institute/approx-chol/pull/656
