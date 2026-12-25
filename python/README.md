@@ -51,6 +51,22 @@ serial = factor.with_threads(1)  # shares the factor, same bits
 X = serial.apply(B, out=X)  # an n × k block, into a preallocated array
 ```
 
+### Normalized and other scaled Laplacians
+
+Factor the plain Laplacian and scale around it. Given a normalized Laplacian itself, `factorize` cannot tell that it is singular, so CG can stall, and the build takes longer.
+
+```python
+from scipy.sparse.csgraph import laplacian
+from scipy.sparse.linalg import LinearOperator, cg
+
+matrix, z = laplacian(graph, normed=True, return_diag=True)
+factor = factorize(laplacian(graph))
+M = LinearOperator(matrix.shape, matvec=lambda b: z * factor.apply(z * b.ravel()))
+x, info = cg(matrix, b, M=M)
+```
+
+The same holds for any `A = D @ L @ D` with `L` a Laplacian and `z = 1 / D.diagonal()`. Without `L`, `Z @ A @ Z` with `Z = scipy.sparse.diags(z)` gives it back.
+
 ### Configuration
 
 ```python
