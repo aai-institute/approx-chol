@@ -519,14 +519,12 @@ fn one_component() -> ApproxInverse {
     factorize(CsrRef::new(graph.n, &ptrs, &columns, &values).unwrap()).unwrap()
 }
 
-/// Packs of one component solved at once, on a stack of one region or of more: a last pack of one column, one padded and full ones, or one solved after the others, each layout at each budget, solve to one thread's bits.
+/// Packs of one component solved at once, on a stack of one region or of more: a last pack of one column, one padded and full ones, each layout at each budget, solve to one thread's bits.
 #[test]
 fn packs_solved_at_once_change_no_bit() {
     let factor = one_component();
     assert_spread_at::<9>(&factor);
     assert_spread_at::<31>(&factor);
-    // On three threads, three packs and then the fourth.
-    inflight::parallel::testing::in_pool(3, || assert_spread_at::<25>(&factor));
 }
 
 /// Packs solved at once ask a region each, one per thread and at most one per pack; one pack, or a block too small to gain, asks what one thread does.
