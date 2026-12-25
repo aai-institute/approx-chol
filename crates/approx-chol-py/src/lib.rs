@@ -92,24 +92,45 @@ impl Interrupting for Refused {
     }
 }
 
-/// A matrix's stored entries, which size every call on it and its factor.
+/// A call's estimated work, in entries read: a long one releases the GIL.
 #[derive(Clone, Copy)]
-struct StoredEntries(usize);
+struct Work(usize);
 
-impl StoredEntries {
-    /// Stored entries past which a call releases the GIL. Measured: up to 2^15 entries, a handoff to a busy thread costs more than parallel calls gain; the interruptible build's own thread adds 13–30 µs at 2^15, 1–2% of its build.
+impl Work {
+    /// A call past it releases the GIL: a solve of about 50 µs, a build of 1 to 10 ms (M2 Max). Higher, more solves on several threads would take turns; lower, more calls would wait out the 5 ms switch interval beside a busy Python thread (#460).
     const DETACHED_ABOVE: usize = 1 << 15;
+
+    /// A build's: its input's entries, or its rows if more, times how far past its default the setting goes that lengthens it most. A dense block takes its dimension cubed and samples nothing. A scaling may take its whole budget on any matrix: on 500 vertices, tens of thousands of steps.
+    fn build(entries: usize, n: usize, config: &Config, scaling: &ScalingPolicy) -> Self {
+        let split = match config.sampling {
+            Sampling::CliqueTree { copies } if n > config.exact_max_dim => copies.get(),
+            _ => 1,
+        };
+        let past = |setting: usize, default: usize| setting as f64 / default as f64;
+        let dense = past(config.exact_max_dim.min(n), Config::default().exact_max_dim);
+        let steps = past(
+            scaling.max_iterations(),
+            ScalingPolicy::default().max_iterations(),
+        );
+        let times = f64::from(split).max(steps).max(dense * dense);
+        Self((entries.max(n) as f64 * times) as usize)
+    }
+
+    /// One column's solve, and the saved form's: the factor's entries, or its rows if more.
+    fn of(factor: &ApproxInverse<f64>) -> Self {
+        Self(factor.nnz().max(factor.n()))
+    }
 
     fn detaches(self) -> bool {
         self.0 > Self::DETACHED_ABOVE
     }
 
-    /// `work`, the GIL released past [`DETACHED_ABOVE`](Self::DETACHED_ABOVE) entries.
-    fn detach<T: Ungil>(self, py: Python<'_>, work: impl Ungil + FnOnce() -> T) -> T {
+    /// `call`, the GIL released past [`DETACHED_ABOVE`](Self::DETACHED_ABOVE).
+    fn detach<T: Ungil>(self, py: Python<'_>, call: impl Ungil + FnOnce() -> T) -> T {
         if self.detaches() {
-            py.detach(work)
+            py.detach(call)
         } else {
-            work()
+            call()
         }
     }
 
@@ -218,7 +239,7 @@ fn block<'py, D: Dimension>(
         )));
     }
     match b.cast::<PyArray<f64, D>>() {
-        // Rust's copy keeps the GIL under #460's bound, numpy's releases it; ndarray rejects an empty view's free strides.
+        // Rust's copy keeps the GIL, so no thread writes `b` meanwhile, numpy's releases it; ndarray rejects an empty view's free strides.
         Ok(f64s) if viewable(b) && !b.is_empty() => {
             let f64s = f64s.try_readonly().map_err(|e| borrow_error("b", e))?;
             Ok(PyArray::from_owned_array(
@@ -455,7 +476,6 @@ struct PyComponent {
 /// What every budget's operator over one build shares.
 struct Factor {
     inner: ApproxInverse<f64>,
-    entries: StoredEntries,
     components: PyOnceLock<Py<PyTuple>>,
 }
 
@@ -466,13 +486,9 @@ struct PyApproxInverse {
 }
 
 impl PyApproxInverse {
-    fn new(inner: ApproxInverse<f64>, entries: StoredEntries, threads: Threads) -> Self {
+    fn new(inner: ApproxInverse<f64>, threads: Threads) -> Self {
         let components = PyOnceLock::new();
-        let factor = Arc::new(Factor {
-            inner,
-            entries,
-            components,
-        });
+        let factor = Arc::new(Factor { inner, components });
         Self { factor, threads }
     }
 
@@ -490,8 +506,10 @@ impl PyApproxInverse {
         {
             let mut solution = x.try_readwrite().map_err(|e| borrow_error("b", e))?;
             let mut solution = solution.as_array_mut();
-            let Factor { inner, entries, .. } = &*self.factor;
-            let solved = entries.detach(b.py(), || inner.apply(&mut *solution, self.threads));
+            let inner = &self.factor.inner;
+            let columns = MatrixMut::columns(&*solution);
+            let work = Work(Work::of(inner).0.saturating_mul(columns));
+            let solved = work.detach(b.py(), || inner.apply(&mut *solution, self.threads));
             solved.expect("b has n rows");
         }
         match written {
@@ -548,24 +566,25 @@ fn warn_on_scaling(py: Python<'_>, factor: &ApproxInverse<f64>) -> PyResult<()> 
 impl PyApproxInverse {
     /// The factor's saved form, postcard-encoded, and nothing else.
     fn _saved_form<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let form = postcard::to_allocvec(&self.factor.inner)
+        let inner = &self.factor.inner;
+        let form = Work::of(inner)
+            .detach(py, || postcard::to_allocvec(inner))
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
         Ok(PyBytes::new(py, &form))
     }
 
     /// A failed decode reads the header apart, as postcard drops the message naming a mismatch.
     #[classmethod]
-    fn _load(_cls: &Bound<'_, PyType>, form: &[u8]) -> PyResult<Self> {
+    fn _load(cls: &Bound<'_, PyType>, form: &[u8]) -> PyResult<Self> {
         let invalid = |reason: &dyn std::fmt::Display| {
             value_error(format!("the saved ApproxInverse is invalid: {reason}"))
         };
-        match postcard::take_from_bytes::<ApproxInverse<f64>>(form) {
-            // Interim: the form's length stands in for the input's entries until #460 settles the bound's owner.
-            Ok((inner, [])) => Ok(Self::new(
-                inner,
-                StoredEntries(form.len() / size_of::<f64>()),
-                Threads::All,
-            )),
+        // A form takes about 11 bytes for an entry: its value and a packed index.
+        let read = Work(form.len() / 11).detach(cls.py(), || {
+            postcard::take_from_bytes::<ApproxInverse<f64>>(form)
+        });
+        match read {
+            Ok((inner, [])) => Ok(Self::new(inner, Threads::All)),
             Ok((_, rest)) => Err(invalid(&format_args!("{} trailing bytes", rest.len()))),
             Err(error) => {
                 let mismatch = postcard::take_from_bytes::<Header>(form)
@@ -773,8 +792,8 @@ impl CsrArrays<'_> {
         drop(self);
         let config = config.map_or_else(Config::default, |config| config.0);
         let scaling = scaling.map_or_else(ScalingPolicy::default, |scaling| scaling.0);
-        let entries = StoredEntries(data.len());
-        let inner = entries.logged(py, limits, |control| {
+        let work = Work::build(data.len(), n, &config, &scaling);
+        let inner = work.logged(py, limits, |control| {
             // One call of both stages, as `factorize_with` makes it, so a listener hears them as one build.
             let built = try_run(control, Build::Factorize, |call| {
                 let csr =
@@ -791,7 +810,7 @@ impl CsrArrays<'_> {
             })
         })?;
         warn_on_scaling(py, &inner)?;
-        Ok(PyApproxInverse::new(inner, entries, threads))
+        Ok(PyApproxInverse::new(inner, threads))
     }
 }
 

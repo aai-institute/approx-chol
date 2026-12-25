@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Python: long calls on small matrices release the GIL, so other threads run and Ctrl-C stops a build: exact builds, a large `split` or scaling budget, solves of many columns, and pickling. ([#460])
+
 ## [0.11.2] - 2026-12-25
 
 ### Changed
@@ -426,6 +430,7 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#513]: https://github.com/aai-institute/approx-chol/issues/513
 [#514]: https://github.com/aai-institute/approx-chol/issues/514
 [#515]: https://github.com/aai-institute/approx-chol/issues/515
+[#460]: https://github.com/aai-institute/approx-chol/issues/460
 [#517]: https://github.com/aai-institute/approx-chol/issues/517
 [#520]: https://github.com/aai-institute/approx-chol/issues/520
 [#523]: https://github.com/aai-institute/approx-chol/issues/523

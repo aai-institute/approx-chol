@@ -238,7 +238,9 @@ class ApproxInverse(LinearOperator):
         array. ``out`` is a writable, aligned ``float64`` array of that shape
         in any order whose entries neither overlap nor interleave, each stride
         a whole number of entries, ``b`` itself or one overlapping it allowed:
-        the solve runs on a copy. Releases the GIL as :func:`factorize` does.
+        the solve runs on a copy. Releases the GIL while it solves where
+        the factor's stored entries, or its rows if more, times ``k`` are more
+        than 32768.
 
         Raises:
             TypeError: If ``b`` has a dtype other than integer or floating-point,
@@ -273,18 +275,20 @@ def factorize(
     makes symmetric a matrix refused only for rounding, as an entry summed with
     cancellation can be, in a weighted Gram ``Z.T @ W @ Z``.
 
-    Copies the arrays, then releases the GIL to check and factor the copy
-    above 32768 stored entries, where Ctrl-C interrupts it too. Both stages run
-    at ``threads``, which the operator then holds; every budget builds to the
-    same bits.
+    Copies the arrays, then checks and factors the copy, both at ``threads``,
+    which the operator then holds; every budget builds to the same bits. A long
+    build releases the GIL for that, and Ctrl-C interrupts it: one whose
+    stored entries, or rows if more, are more than 32768 when multiplied by the
+    largest of ``split``, ``max_iterations / 256`` and
+    ``(exact_max_dim / 24) ** 2``. ``exact_max_dim`` counts up to the matrix's
+    dimension, and from there on ``split`` as 1.
 
     The build logs to the ``approx_chol`` logger at its level: at ``INFO``
     each stage as it opens and closes and what it read and made, a reduction's
-    passes at ``DEBUG``. Above 32768 stored entries the log goes out as the
-    build runs, and at ``INFO`` on a console, with tqdm installed, a stage open
-    for half a second gets a row; below, it goes out once the build ends. An
-    exception from a handler propagates to the caller, and stops a build still
-    running.
+    passes at ``DEBUG``. A long build's log goes out as it runs, and at
+    ``INFO`` on a console, with tqdm installed, a stage open for half a second
+    gets a row; a short one's goes out once it ends. An exception from a handler
+    propagates to the caller, and stops a build still running.
 
     Args:
         matrix: A 2-D scipy sparse array or matrix, or a CSR's ``indptr``,
@@ -307,8 +311,8 @@ def factorize(
         BuildError: If a value computed from the matrix leaves the
             representable range.
         TimeoutError: If the build ran past ``timeout``.
-        KeyboardInterrupt: If a signal, such as Ctrl-C, interrupted a build
-            above 32768 stored entries.
+        KeyboardInterrupt: If a signal, such as Ctrl-C, interrupted a long
+            build.
         ValueError: If the matrix is not 2-D, an array has a dtype it cannot
             carry or is not 1-D, ``threads`` is outside ``[1, 2**64 - 1]``, or
             ``timeout`` is negative, not finite, or too large to hold as a
