@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Many blocks of nine columns or more solve faster on several threads, up to 2.7 times as fast on four or eight. `scratch` grows for some of them, up to 3.6 times on four threads and 7.1 times on eight. ([#676], [#678])
+- Blocks of nine columns or more solve up to 2.7 times as fast on several threads; `scratch` may grow, up to 7.1 times on eight. ([#676], [#678])
 - Needs inflight 0.9.3.
 
 ## [0.11.1] - 2026-12-24
