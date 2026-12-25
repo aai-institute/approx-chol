@@ -4,8 +4,8 @@ use std::num::NonZeroU32;
 
 use approx_chol::input::{CsrRef, Input};
 use approx_chol::{
-    ApproxInverse, Config, Control, FrustratedRoute, Sampling, ScalingPolicy, SchurMode, Sgdd,
-    Threads,
+    ApproxInverse, Config, Control, FrustratedRoute, Real, Sampling, ScalingPolicy, SchurMode,
+    Sgdd, Threads,
 };
 
 #[path = "integration/common/bipartite.rs"]
@@ -17,11 +17,14 @@ mod peak;
 
 use bipartite::Bipartite;
 
-/// The factor `build` returns, and the bytes live after it past those before.
-fn held_by(build: impl FnOnce() -> ApproxInverse) -> (ApproxInverse, usize) {
+/// The factor `build` returns as shown by `Debug`, once the bytes it leaves live are checked against `bytes()`.
+fn checked<T: Real>(name: &str, build: impl FnOnce() -> ApproxInverse<T>) -> String {
     let before = peak::live();
     let factor = build();
-    (factor, peak::live() - before)
+    let held = peak::live() - before;
+    let stored = factor.bytes() - size_of::<ApproxInverse<T>>();
+    assert_eq!(held, stored, "{name}: live bytes against bytes()");
+    format!("{factor:?}")
 }
 
 /// A symmetric matrix as CSR: `diagonal[v]` on each diagonal, each edge's value both ways.
@@ -58,6 +61,13 @@ impl Matrix {
         let n = self.ptrs.len() - 1;
         CsrRef::new(n, &self.ptrs, &self.columns, &self.values).expect("valid CSR")
     }
+}
+
+/// The path of 400 vertices, two hubs joined to its every vertex: the one not eliminated last sums them all.
+fn hubs() -> Matrix {
+    let mut edges: Vec<_> = (1..400).map(|v| (v - 1, v, -1.0)).collect();
+    edges.extend((0..400).flat_map(|v| [(v, 400, -1.0), (v, 401, -1.0)]));
+    Matrix::new(&dominant(402, &edges, 1.0), &edges)
 }
 
 /// A `side × side` grid from vertex `first`, each edge's value `sign(e)`, the `e`th edge in order.
@@ -107,7 +117,7 @@ fn frustrated(e: usize) -> f64 {
 }
 
 /// `input` reduced and factored on the calling thread alone, so no pool allocates beside it.
-fn factorize<'a>(input: impl Into<Input<'a, f64, u32>>, config: Config) -> ApproxInverse {
+fn factorize<'a, T: Real>(input: impl Into<Input<'a, T, u32>>, config: Config) -> ApproxInverse<T> {
     let (policy, one) = (ScalingPolicy::default(), Threads::ONE);
     let reduced = Sgdd::reduce(input, policy, one, Control::default()).expect("reduces");
     reduced
@@ -115,7 +125,7 @@ fn factorize<'a>(input: impl Into<Input<'a, f64, u32>>, config: Config) -> Appro
         .expect("factors")
 }
 
-/// Dense, folded, cover and signed Choleskys, sign and scaled congruences, block eliminations, clamps and lone vertices: what a build leaves live is `bytes()` less the factor itself, which lives on the stack, with no warm-up.
+/// Dense, folded, cover and signed Choleskys, sign and scaled congruences, block eliminations, clamps, lone vertices and an `f32` hub: what a build leaves live is `bytes()` less the factor itself, which lives on the stack, with no warm-up.
 #[test]
 fn bytes_counts_every_byte_a_factor_holds() {
     let approximate = Config {
@@ -174,17 +184,16 @@ fn bytes_counts_every_byte_a_factor_holds() {
         ),
     ];
     let mut shown = String::new();
-    let built = (matrices.iter())
-        .map(|(name, matrix, config)| (*name, held_by(|| factorize(matrix.view(), *config))))
-        .chain(
-            (grams.iter())
-                .map(|(name, config)| (*name, held_by(|| factorize(gram.view(), *config)))),
-        );
-    for (name, (factor, held)) in built {
-        let stored = factor.bytes() - size_of::<ApproxInverse>();
-        assert_eq!(held, stored, "{name}: live bytes against bytes()");
-        shown.push_str(&format!("{factor:?}"));
+    for (name, matrix, config) in &matrices {
+        shown += &checked(name, || factorize(matrix.view(), *config));
     }
+    for (name, config) in &grams {
+        shown += &checked(name, || factorize(gram.view(), *config));
+    }
+    let hubs = hubs();
+    let narrow: Vec<f32> = hubs.values.iter().map(|&value| value as f32).collect();
+    let view = CsrRef::new(402, &hubs.ptrs, &hubs.columns, &narrow).expect("valid CSR");
+    shown += &checked("hubs in f32", || factorize(view, approximate));
     for kind in [
         "Dense(",
         "Folded(",
@@ -195,6 +204,7 @@ fn bytes_counts_every_byte_a_factor_holds() {
         "elimination: Some",
         "clamp: Some",
         "inverse_pivots: [0.5",
+        "run_ends: [RunEnd",
     ] {
         assert!(shown.contains(kind), "no factor holds {kind}");
     }

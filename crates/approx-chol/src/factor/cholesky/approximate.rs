@@ -477,9 +477,9 @@ pub(super) struct ApproximateCholesky<T, I> {
     headers: Vec<StepHeader<T, I>>,
     neighbors: Vec<I>,
     coefficients: Vec<T>,
-    /// One per vertex whose sum moves.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    cells: usize,
+    /// The vertices whose sums move, each to the cell of its place here.
+    #[cfg_attr(feature = "serde", serde(skip, default = "Box::default"))]
+    summed: Box<[I]>,
     /// Where the forward pass moves a vertex's running sum to its cell, in step order, so none adds more than [`RUN_DRIFT`] allows and an `f32` solve does not drift with a vertex's degree (#654); fixed by the steps, so rebuilt rather than read.
     #[cfg_attr(feature = "serde", serde(skip, default = "Box::default"))]
     run_ends: Box<[RunEnd<I>]>,
@@ -490,6 +490,7 @@ impl<T: Copy, I: Copy> Held for ApproximateCholesky<T, I> {
         self.headers.held()
             + self.neighbors.held()
             + self.coefficients.held()
+            + self.summed.held()
             + self.run_ends.held()
     }
 }
@@ -512,7 +513,7 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
             headers: Vec::with_capacity(n),
             neighbors: Vec::with_capacity(entries),
             coefficients: Vec::with_capacity(entries),
-            cells: 0,
+            summed: Box::default(),
             run_ends: Box::default(),
         }
     }
@@ -529,7 +530,7 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
         if let Some(pinned) = pinned {
             runs[pinned].0 = most + 1;
         }
-        let (mut ends, mut cells, mut entries) = (Vec::new(), 0, self.neighbors.iter());
+        let (mut ends, mut summed, mut entries) = (vec![], vec![], self.neighbors.iter());
         for (step, header) in self.headers.iter().enumerate() {
             let step = I::from_index(step);
             if let (_, Some(cell)) = runs[header.vertex.index()] {
@@ -543,8 +544,8 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
                 let (added, cell) = &mut runs[vertex.index()];
                 if *added == most {
                     let cell = *cell.get_or_insert_with(|| {
-                        cells += 1;
-                        I::from_index(cells - 1)
+                        summed.push(vertex);
+                        I::from_index(summed.len() - 1)
                     });
                     ends.push(RunEnd { step, vertex, cell });
                     *added = 0;
@@ -552,12 +553,12 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
                 *added += 1;
             }
         }
-        (self.cells, self.run_ends) = (cells, ends.into());
+        (self.summed, self.run_ends) = (summed.into(), ends.into());
     }
 
     /// Cells [`substitute`](Self::substitute) takes: a sum and its error per vertex whose sum moves.
     pub(super) fn scratch_cells(&self) -> usize {
-        2 * self.cells
+        2 * self.summed.len()
     }
 
     /// Where the steps end: their headers, and their entries.
@@ -629,15 +630,18 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
             headers,
             neighbors,
             coefficients,
-            cells,
+            summed,
             run_ends,
         } = self;
         let mut held;
-        let cells: &mut [[V; 2]] = match *cells {
+        let cells: &mut [[V; 2]] = match summed.len() {
             // An empty array would still ask the stack for its alignment.
             0 => &mut [],
             cells => {
-                held = stack.make_with(cells, |_| [V::zero(); 2]).0;
+                // Each vertex's own `y` first: a hub's may be as large as all it adds, and would round every addition of its first run.
+                let mut own =
+                    |cell: usize| std::mem::replace(&mut y[summed[cell].index()], V::zero());
+                held = stack.make_with(cells, |cell| [own(cell), V::zero()]).0;
                 &mut held
             }
         };
