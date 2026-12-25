@@ -524,8 +524,9 @@ fn one_component() -> ApproxInverse {
 fn packs_solved_at_once_change_no_bit() {
     let factor = one_component();
     assert_spread_at::<9>(&factor);
-    assert_spread_at::<25>(&factor);
     assert_spread_at::<31>(&factor);
+    // On three threads, three packs and then the fourth.
+    inflight::parallel::testing::in_pool(3, || assert_spread_at::<25>(&factor));
 }
 
 /// Packs solved at once ask a region each, one per thread and at most one per pack; one pack, or a block too small to gain, asks what one thread does.

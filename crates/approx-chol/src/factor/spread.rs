@@ -70,7 +70,7 @@ pub(super) fn packs<T: Real>(
     .with_first_packs(first_at_once(inverse, columns, threads, most))
 }
 
-/// How many of the first packs of `columns` to solve at once, at most `most` at a time, so the block ends soonest: none unless they save the part that pays for a region each, and fewer only where they save that much more.
+/// How many of the first packs of `columns` to solve at once, at most `most` at a time, so the block ends soonest: none unless they save the part that pays for a region each, and fewer only where they save that much more, or an eighth of the time left.
 fn first_at_once<T: Real>(
     inverse: &ApproxInverse<T>,
     columns: usize,
@@ -116,10 +116,13 @@ fn first_at_once<T: Real>(
     let one_round = (2..=round)
         .rev()
         .filter(|&k| k == round || tasks / k > tasks / (k + 1));
+    // Of many packs, a part of their work in turn outweighs a whole round, so an eighth of the time left is enough too. Less is not: 38 splits the price put 6 to 15% ahead took 0.99 of the time in the median (four threads, M2 Max).
+    let total = in_turn(count);
     let (_, first) = more.chain(one_round).fold((0, 0), |(saved, first), packs| {
         let alone = in_turn(packs);
         let saves = alone.saturating_sub(at_once(packs));
-        match saves.saturating_sub(saved) > alone / SPREAD_SAVES_PART {
+        let part = alone.min((total - saved).saturating_mul(2)) / SPREAD_SAVES_PART;
+        match saves.saturating_sub(saved) > part {
             true => (saves, packs),
             false => (saved, first),
         }
@@ -496,6 +499,13 @@ mod tests {
         let four = grids([(100, 100); 4]);
         let first = |columns| first(&four, columns, 4, usize::MAX);
         assert_eq!([16, 17, 32, 33].map(first), [2, 2, 4, 4]);
+    }
+
+    /// Nine packs on four threads are two rounds and a pack of three columns after them, not a third round for it.
+    #[test]
+    fn a_pack_too_many_after_several_rounds_leaves_them_too() {
+        assert_eq!(first(&grids([(300, 300)]), 67, 4, usize::MAX), 8);
+        assert_eq!(first(&grids([(64, 64)]), 25, 3, usize::MAX), 3);
     }
 
     /// Wider blocks solve as many packs at once as narrower ones, but for rare close calls, so a stack for the wider serves both.
