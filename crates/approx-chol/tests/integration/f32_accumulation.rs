@@ -1,7 +1,7 @@
 //! Kept vertices joined or grounded through many eliminated ones: nothing is sampled, so an `f32` factor owes the solution to `f32`'s rounding, whatever the degree (#631).
 
 use approx_chol::input::{BipartiteFactorWidth2, FactorWidth1, Input, Laplacian};
-use approx_chol::{ApproxInverse, Config, FrustratedRoute, ScalingPolicy};
+use approx_chol::{ApproxInverse, Config, FrustratedRoute, Real, ScalingPolicy, Threads};
 use rstest::rstest;
 
 use crate::common::build::factorize_with;
@@ -105,4 +105,50 @@ fn a_frustrated_blocks_cancelled_shares_do_not_drift(
     kept[hub] = 1.0;
     let truth = 2.0 / (DEGREE as f64 * f64::from(S).powi(2));
     assert_near(energy(gram, config, &kept), truth);
+}
+
+/// A chorded cycle, a hub on its every vertex, solved for a unit entering at each and leaving at the hub: the hub's running sum cancels `−DEGREE`, so what it drifts by spreads over the graph. The `f64` factor samples alike.
+#[test]
+fn a_solves_sum_onto_a_hub_does_not_drift() {
+    let n = DEGREE as u32;
+    let (u, v): (Vec<u32>, Vec<u32>) = (0..n)
+        .flat_map(|v| [(v, (v + 1) % n), (v, (v + 137) % n), (v, n)])
+        .unzip();
+    let mut b = vec![1.0f32; DEGREE];
+    b.push(-(DEGREE as f32));
+    let narrow = {
+        let weights = vec![0.2f32; u.len()];
+        factor(Laplacian::weighted(DEGREE + 1, &u, &v, &weights).unwrap())
+    };
+    let wide = {
+        let weights = vec![f64::from(0.2f32); u.len()];
+        factor(Laplacian::weighted(DEGREE + 1, &u, &v, &weights).unwrap())
+    };
+    let x = narrow.solve(&b).unwrap();
+    let exact = wide
+        .solve(&b.iter().map(|&b| b.into()).collect::<Vec<f64>>())
+        .unwrap();
+    let off = (x.iter().zip(&exact))
+        .map(|(&x, exact)| (f64::from(x) - exact).abs())
+        .fold(0.0, f64::max);
+    // A sum never moved leaves it off by 0.2.
+    assert!(off < 0.02, "off by {off:.3e}");
+
+    let mut rows: Vec<[f32; 3]> = b.iter().map(|&b| [b; 3]).collect();
+    narrow.apply(&mut rows[..], Threads::ONE).unwrap();
+    assert!(rows.iter().zip(&x).all(|(row, x)| row == &[*x; 3]));
+    #[cfg(feature = "serde")]
+    {
+        let saved = postcard::to_stdvec(&narrow).unwrap();
+        let loaded: ApproxInverse<f32> = postcard::from_bytes(&saved).unwrap();
+        assert_eq!(loaded.solve(&b).unwrap(), x);
+        assert_eq!(
+            loaded.scratch(1, Threads::ONE),
+            narrow.scratch(1, Threads::ONE)
+        );
+    }
+}
+
+fn factor<'a, T: Real>(input: impl Into<Input<'a, T, u32>>) -> ApproxInverse<T> {
+    factorize_with(input, Config::default(), ScalingPolicy::default()).unwrap()
 }

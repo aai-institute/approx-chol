@@ -14,7 +14,7 @@ use crate::factor::sign::Sign;
 use crate::factor::within_one;
 use crate::sgdd::FactorTail;
 use crate::Stage;
-use crate::{narrow, widen, Batch, Held, Index, Real};
+use crate::{narrow, two_sum_into, widen, Batch, Held, Index, MemStack, Real};
 use graph::{EliminationGraph, Landings};
 use inflight::Interruption;
 use ordering::MinDegreeOrder;
@@ -141,6 +141,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         steps.neighbors.shrink_to_fit();
         steps.coefficients.shrink_to_fit();
         let pinned = ground.is_none().then_some(left);
+        steps.end_runs(slots);
         Ok((steps, pinned))
     }
 
@@ -475,13 +476,48 @@ pub(super) struct ApproximateCholesky<T, I> {
     headers: Vec<StepHeader<T, I>>,
     neighbors: Vec<I>,
     coefficients: Vec<T>,
+    /// Fixed by the steps, so rebuilt rather than read.
+    #[cfg_attr(feature = "serde", serde(skip, default = "Runs::default"))]
+    runs: Runs<I>,
 }
 
 impl<T: Copy, I: Copy> Held for ApproximateCholesky<T, I> {
     fn held(&self) -> usize {
-        self.headers.held() + self.neighbors.held() + self.coefficients.held()
+        self.headers.held()
+            + self.neighbors.held()
+            + self.coefficients.held()
+            + self.runs.ends.held()
     }
 }
+
+/// Where the forward pass moves a vertex's running sum to a compensated cell, so none adds more than [`RUN_DRIFT`] allows and an `f32` solve does not drift with a vertex's degree (#654).
+#[derive(Clone, Debug)]
+struct Runs<I> {
+    /// In step order.
+    ends: Box<[RunEnd<I>]>,
+    /// One per vertex whose sum moves.
+    cells: usize,
+}
+
+impl<I> Default for Runs<I> {
+    fn default() -> Self {
+        Self {
+            ends: Box::default(),
+            cells: 0,
+        }
+    }
+}
+
+/// `vertex`'s running sum moves to `cell` before `step`; where that step pivots it, all of it comes back.
+#[derive(Clone, Copy, Debug)]
+struct RunEnd<I> {
+    step: I,
+    vertex: I,
+    cell: I,
+}
+
+/// Additions a running sum takes times the scalar's `ε`: 128 in `f32`, more than any factor has in `f64`. Up to 2048, PCG took `f64`'s iterations beside a hub of 500,000 neighbors.
+const RUN_DRIFT: f64 = 1.0 / (1u32 << 16) as f64;
 
 impl<T: Real, I: Index> ApproximateCholesky<T, I> {
     /// Growing to `entries` by doubling measured +1.5-2.5% on grids.
@@ -490,7 +526,50 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
             headers: Vec::with_capacity(n),
             neighbors: Vec::with_capacity(entries),
             coefficients: Vec::with_capacity(entries),
+            runs: Runs::default(),
         }
+    }
+
+    /// Fixes where the forward pass over the finished steps ends its running sums.
+    pub(super) fn end_runs(&mut self, slots: usize) {
+        let most = (RUN_DRIFT / widen(T::epsilon())) as usize;
+        if self.neighbors.len() <= most {
+            return;
+        }
+        // Each slot's additions since its run began, and its cell once one ended.
+        let mut runs = vec![(0, None); slots];
+        let (mut ends, mut cells, mut entries) = (Vec::new(), 0, self.neighbors.iter());
+        for (step, header) in self.headers.iter().enumerate() {
+            let step = I::from_index(step);
+            if let (_, Some(cell)) = runs[header.vertex.index()] {
+                ends.push(RunEnd {
+                    step,
+                    vertex: header.vertex,
+                    cell,
+                });
+            }
+            for &vertex in entries.by_ref().take(header.len.index()) {
+                let (added, cell) = &mut runs[vertex.index()];
+                if *added == most {
+                    let cell = *cell.get_or_insert_with(|| {
+                        cells += 1;
+                        I::from_index(cells - 1)
+                    });
+                    ends.push(RunEnd { step, vertex, cell });
+                    *added = 0;
+                }
+                *added += 1;
+            }
+        }
+        self.runs = Runs {
+            ends: ends.into(),
+            cells,
+        };
+    }
+
+    /// Cells [`substitute`](Self::substitute) takes: a sum and its error per vertex whose sum moves.
+    pub(super) fn scratch_cells(&self) -> usize {
+        2 * self.runs.cells
     }
 
     /// Where the steps end: their headers, and their entries.
@@ -542,31 +621,58 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
         });
     }
 
-    /// Forward, zero a floating factor's `pinned` slot, backward; the gather dispatches `[]`, `[_]`, lanes by row length.
-    pub(super) fn substitute<V: Batch<T>>(&self, y: &mut [V], pinned: Option<usize>) {
+    /// Forward, zero a floating factor's `pinned` slot, backward, through a stack of [`scratch_cells`](Self::scratch_cells); the gather dispatches `[]`, `[_]`, lanes by row length.
+    pub(super) fn substitute<V: Batch<T>>(
+        &self,
+        y: &mut [V],
+        pinned: Option<usize>,
+        stack: &mut MemStack,
+    ) {
         let Self {
             headers,
             neighbors,
             coefficients,
+            runs,
         } = self;
-        let mut end = 0;
-        for header in headers {
-            let span = end..end + header.len.index();
-            end = span.end;
-            let pivot = y[header.vertex.index()];
-            match coefficients[span.clone()] {
-                // A lone neighbor takes the whole pivot unless the ground shared it; a multiply on this serial chain cost paths +24%.
-                [c] if c == T::one() => {
-                    let j = neighbors[span.start].index();
-                    y[j] = y[j].add(pivot);
-                }
-                _ => {
-                    for (&j, &c) in neighbors[span.clone()].iter().zip(&coefficients[span]) {
-                        y[j.index()] = y[j.index()].add(pivot.mul(c));
+        let mut held;
+        let cells: &mut [[V; 2]] = match runs.cells {
+            // An empty array would still ask the stack for its alignment.
+            0 => &mut [],
+            cells => {
+                held = stack.make_with(cells, |_| [V::zero(); 2]).0;
+                &mut held
+            }
+        };
+        let (mut end, mut from) = (0, 0);
+        let ends = runs.ends.iter().map(|end| (end.step.index(), Some(end)));
+        for (to, run) in ends.chain([(headers.len(), None)]) {
+            for header in &headers[from..to] {
+                let span = end..end + header.len.index();
+                end = span.end;
+                let pivot = y[header.vertex.index()];
+                match coefficients[span.clone()] {
+                    // A lone neighbor takes the whole pivot unless the ground shared it; a multiply on this serial chain cost paths +24%.
+                    [c] if c == T::one() => {
+                        let j = neighbors[span.start].index();
+                        y[j] = y[j].add(pivot);
+                    }
+                    _ => {
+                        for (&j, &c) in neighbors[span.clone()].iter().zip(&coefficients[span]) {
+                            y[j.index()] = y[j.index()].add(pivot.mul(c));
+                        }
                     }
                 }
+                y[header.vertex.index()] = pivot.mul(header.inverse_degree);
             }
-            y[header.vertex.index()] = pivot.mul(header.inverse_degree);
+            from = to;
+            if let Some(&RunEnd { vertex, cell, .. }) = run {
+                let ([sum, error], y) = (&mut cells[cell.index()], &mut y[vertex.index()]);
+                two_sum_into(sum, error, *y);
+                *y = match headers[to].vertex == vertex {
+                    true => sum.add(*error),
+                    false => V::zero(),
+                };
+            }
         }
         if let Some(pinned) = pinned {
             y[pinned] = V::zero();
@@ -611,6 +717,7 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
             headers,
             neighbors,
             coefficients,
+            runs: _,
         } = self;
         if headers.len() + usize::from(pin.is_some()) != slots
             || neighbors.len() != coefficients.len()
@@ -929,7 +1036,7 @@ mod tests {
                     None,
                 );
                 assert_eq!(pinned.is_none(), grounded, "{label}");
-                steps.substitute(&mut y, pinned);
+                steps.substitute(&mut y, pinned, MemStack::new(&mut []));
                 let shift = pinned.map_or(0.0, |p| x[p]);
                 let off = (0..n)
                     .map(|v| (y[v] - (x[v] - shift)).abs())
@@ -1193,7 +1300,7 @@ mod tests {
         let plain = y[..9].iter().fold(u, |sum, &y| sum + (y + u * 0.1) * 0.1);
         let mut steps = ApproximateCholesky::<f64, u32>::with_capacity(10, 9);
         steps.push(9, (1.0, (0..9).map(|j| (j, 0.1))), 10);
-        steps.substitute(&mut y, None);
+        steps.substitute(&mut y, None, MemStack::new(&mut []));
         assert_ne!(plain.to_bits(), y[9].to_bits(), "the order matters");
         assert_eq!(y[9].to_bits(), 0x3ca7_3333_3333_3333);
     }
