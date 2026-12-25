@@ -51,6 +51,16 @@ def frustrated_grid(rows: int, cols: int) -> sp.csr_matrix:
     return matrix.tocsr()
 
 
+def dld_path(n: int) -> sp.csr_matrix:
+    """``D L D`` of a path, ``D`` within 1/2 of ``I``: short of dominance until scaled."""
+    d = 1.0 + ((7919 * np.arange(n)) % 1000) / 1000.0 - 0.5
+    lap = sp.diags(
+        [-np.ones(n - 1), np.r_[1.0, 2.0 * np.ones(n - 2), 1.0], -np.ones(n - 1)],
+        [-1, 0, 1],
+    )
+    return sp.csr_matrix(sp.diags(d) @ lap @ sp.diags(d))
+
+
 def light_row_grid(k: int, light: float) -> sp.csr_matrix:
     """A frustrated ``k x k`` grid, every seventh edge positive, row 0's edges ``light`` and their ends grounded by ``0.01 * light`` each, as the Rust tests' ``light_row``: its surplus is ``~1e-3 * light`` of the trace."""
     right = [(v, v + 1) for v in range(k * k) if v % k + 1 < k]

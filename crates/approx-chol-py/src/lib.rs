@@ -92,12 +92,12 @@ impl Interrupting for Refused {
     }
 }
 
-/// How long a call runs, in entries read: which one releases the GIL.
+/// A call's estimated work, in entries read: a long one releases the GIL.
 #[derive(Clone, Copy)]
 struct Work(usize);
 
 impl Work {
-    /// Past it a call releases the GIL: a solve of about 50 µs, a build of 1 to 10 ms (M2 Max). Any bound trades two costs (#460). Beside a busy Python thread each release waits out the 5 ms switch interval, whatever the call's length; held, solves on several threads take turns, 4 times slower on four at this one.
+    /// A call past it releases the GIL: a solve of about 50 µs, a build of 1 to 10 ms (M2 Max). Higher, more solves on several threads would take turns; lower, more calls would wait out the 5 ms switch interval beside a busy Python thread (#460).
     const DETACHED_ABOVE: usize = 1 << 15;
 
     /// Entries a copy holds the GIL for, about 3 ms: under the switch interval, so other threads wait no longer than for Python code.
@@ -119,12 +119,12 @@ impl Work {
         self.0 > Self::DETACHED_ABOVE
     }
 
-    /// `work`, the GIL released past [`DETACHED_ABOVE`](Self::DETACHED_ABOVE).
-    fn detach<T: Ungil>(self, py: Python<'_>, work: impl Ungil + FnOnce() -> T) -> T {
+    /// `call`, the GIL released past [`DETACHED_ABOVE`](Self::DETACHED_ABOVE).
+    fn detach<T: Ungil>(self, py: Python<'_>, call: impl Ungil + FnOnce() -> T) -> T {
         if self.detaches() {
-            py.detach(work)
+            py.detach(call)
         } else {
-            work()
+            call()
         }
     }
 
@@ -470,8 +470,6 @@ struct PyComponent {
 /// What every budget's operator over one build shares.
 struct Factor {
     inner: ApproxInverse<f64>,
-    /// Its stored entries, one column's [`Work`]: counting them walks every block.
-    entries: usize,
     components: PyOnceLock<Py<PyTuple>>,
 }
 
@@ -483,12 +481,8 @@ struct PyApproxInverse {
 
 impl PyApproxInverse {
     fn new(inner: ApproxInverse<f64>, threads: Threads) -> Self {
-        let (entries, components) = (inner.nnz(), PyOnceLock::new());
-        let factor = Arc::new(Factor {
-            inner,
-            entries,
-            components,
-        });
+        let components = PyOnceLock::new();
+        let factor = Arc::new(Factor { inner, components });
         Self { factor, threads }
     }
 
@@ -506,22 +500,19 @@ impl PyApproxInverse {
         {
             let mut solution = x.try_readwrite().map_err(|e| borrow_error("b", e))?;
             let mut solution = solution.as_array_mut();
-            let Factor { inner, entries, .. } = &*self.factor;
-            let columns = b.shape().get(1).copied().unwrap_or(1);
-            let work = Work(entries.saturating_mul(columns));
+            let inner = &self.factor.inner;
+            let work = Work(inner.nnz().saturating_mul(MatrixMut::columns(&*solution)));
             let solved = work.detach(b.py(), || inner.apply(&mut *solution, self.threads));
             solved.expect("b has n rows");
         }
         match written {
             None => Ok(x.into_any()),
             Some(mut written) => {
-                match x.len() {
-                    0 => {}
-                    1..=Work::COPIED_HELD => {
-                        written.as_array_mut().assign(&x.readonly().as_array());
-                    }
-                    // numpy's copy releases the GIL.
-                    _ => x.copy_to(&written)?,
+                // As `block` copies.
+                if (1..=Work::COPIED_HELD).contains(&x.len()) {
+                    written.as_array_mut().assign(&x.readonly().as_array());
+                } else {
+                    x.copy_to(&written)?;
                 }
                 Ok(written.as_any().clone())
             }
@@ -571,8 +562,8 @@ fn warn_on_scaling(py: Python<'_>, factor: &ApproxInverse<f64>) -> PyResult<()> 
 impl PyApproxInverse {
     /// The factor's saved form, postcard-encoded, and nothing else.
     fn _saved_form<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let Factor { inner, entries, .. } = &*self.factor;
-        let form = Work(*entries)
+        let inner = &self.factor.inner;
+        let form = Work(inner.nnz())
             .detach(py, || postcard::to_allocvec(inner))
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
         Ok(PyBytes::new(py, &form))
@@ -797,29 +788,23 @@ impl CsrArrays<'_> {
         drop(self);
         let config = config.map_or_else(Config::default, |config| config.0);
         let scaling = scaling.map_or_else(ScalingPolicy::default, |scaling| scaling.0);
-        let inner =
-            Work::build(data.len(), n, &config, &scaling).logged(py, limits, |control| {
-                // One call of both stages, as `factorize_with` makes it, so a listener hears them as one build.
-                let built = try_run(control, Build::Factorize, |call| {
-                    let csr = CsrRef::in_place(
-                        n,
-                        &mut indptr,
-                        &mut indices,
-                        &mut data,
-                        SCIPY,
-                        rounded_to,
-                    )
-                    .map_err(Refused::Input)?;
-                    let sgdd = call.nest(|control| Sgdd::reduce(csr, scaling, threads, control))?;
-                    // Freed before factoring: the copy never coexists with the factor's fill.
-                    drop((indptr, indices, data));
-                    Ok(call.nest(|control| sgdd.factor(config, threads, control))?)
-                });
-                built.map_err(|refused| match refused {
-                    Refused::Input(error) => input_error(error),
-                    Refused::Build(error) => build_error(error),
-                })
-            })?;
+        let work = Work::build(data.len(), n, &config, &scaling);
+        let inner = work.logged(py, limits, |control| {
+            // One call of both stages, as `factorize_with` makes it, so a listener hears them as one build.
+            let built = try_run(control, Build::Factorize, |call| {
+                let csr =
+                    CsrRef::in_place(n, &mut indptr, &mut indices, &mut data, SCIPY, rounded_to)
+                        .map_err(Refused::Input)?;
+                let sgdd = call.nest(|control| Sgdd::reduce(csr, scaling, threads, control))?;
+                // Freed before factoring: the copy never coexists with the factor's fill.
+                drop((indptr, indices, data));
+                Ok(call.nest(|control| sgdd.factor(config, threads, control))?)
+            });
+            built.map_err(|refused| match refused {
+                Refused::Input(error) => input_error(error),
+                Refused::Build(error) => build_error(error),
+            })
+        })?;
         warn_on_scaling(py, &inner)?;
         Ok(PyApproxInverse::new(inner, threads))
     }

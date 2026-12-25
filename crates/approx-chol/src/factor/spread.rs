@@ -105,6 +105,7 @@ fn at_once_pays<T: Real>(
 #[derive(Clone, Debug)]
 pub(super) struct Coupled {
     pub(super) steps: usize,
+    pub(super) nnz: usize,
     all: Work,
     largest: Option<Largest>,
     /// All but the largest.
@@ -143,6 +144,7 @@ impl Coupled {
         }));
         Self {
             steps: blocks.iter().map(Block::n_steps).sum(),
+            nnz: blocks.iter().map(Block::nnz).sum(),
             all: Work::of(costs.iter().copied()),
             largest,
             rest: Work::of(others.map(|k| costs[k])),
@@ -627,6 +629,7 @@ mod tests {
             };
             let coupled = Coupled {
                 steps: 0,
+                nnz: 0,
                 all: Work::of((0..1000).map(|k| serial(work(k)))),
                 largest: None,
                 rest: Work::default(),

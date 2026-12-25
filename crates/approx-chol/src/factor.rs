@@ -133,8 +133,7 @@ impl<T: Real> ApproxInverse<T> {
 
     /// Entries of `L` stored over every component, its diagonal included, counted as scipy's `nnz` counts stored values: a dense factor's whole packed triangle, explicit zeros too, an approximate one's steps and their neighbors, eliminated rows with their pivots, and an isolated vertex's pivot.
     pub fn nnz(&self) -> usize {
-        let coupled = on!(&self.blocks, blocks => blocks.iter().map(Block::nnz).sum::<usize>());
-        coupled + self.inverse_pivots.len()
+        self.coupled.nnz + self.inverse_pivots.len()
     }
 
     /// Bytes the factor holds, itself and every allocation it owns, each by the size it was asked for.

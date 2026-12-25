@@ -7,7 +7,7 @@ import pytest
 import scipy.sparse as sp
 
 import approx_chol
-from tests._laplacians import MatrixLike, grid_laplacian
+from tests._laplacians import MatrixLike, dld_path, grid_laplacian
 
 
 def _grid_residual(config: approx_chol.Config) -> float:
@@ -67,18 +67,8 @@ def test_scaling_policy_defaults_getters_and_range():
         approx_chol.ScalingPolicy(tolerance=1.0)
 
 
-def _dld_path(n: int) -> sp.csr_matrix:
-    # D L D of a path, D within 1/2 of I: short of dominance until scaled.
-    d = 1.0 + ((7919 * np.arange(n)) % 1000) / 1000.0 - 0.5
-    lap = sp.diags(
-        [-np.ones(n - 1), np.r_[1.0, 2.0 * np.ones(n - 2), 1.0], -np.ones(n - 1)],
-        [-1, 0, 1],
-    )
-    return sp.csr_matrix(sp.diags(d) @ lap @ sp.diags(d))
-
-
 def test_factorize_scales_under_the_given_policy():
-    path = _dld_path(10)
+    path = dld_path(10)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         approx_chol.factorize(path)
@@ -157,7 +147,7 @@ approx_chol.factorize(pair)
 
 def test_each_cause_counts_its_own_blocks():
     # No positive scaling repairs |a_01| = 2; the path's scaling may not iterate.
-    matrix = sp.block_diag([_pair(-2.0), _dld_path(10)], format="csr")
+    matrix = sp.block_diag([_pair(-2.0), dld_path(10)], format="csr")
     message = _warning(matrix, scaling=approx_chol.ScalingPolicy(max_iterations=0))
     assert message.startswith(
         "1 block(s) fell short of diagonal dominance by up to 1.000e0"

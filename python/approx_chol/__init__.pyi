@@ -274,20 +274,19 @@ def factorize(
     makes symmetric a matrix refused only for rounding, as an entry summed with
     cancellation can be, in a weighted Gram ``Z.T @ W @ Z``.
 
-    Copies the arrays, then checks and factors the copy. A long build releases
-    the GIL for that, and Ctrl-C interrupts it: one of more than 32768 stored
-    entries, or of fewer where ``config`` or ``scaling`` asks for much more
-    work than the defaults, as a large ``exact_max_dim`` does. Both stages run
-    at ``threads``, which the operator then holds; every budget builds to the
-    same bits.
+    Copies the arrays, then checks and factors the copy, both at ``threads``,
+    which the operator then holds; every budget builds to the same bits. A long
+    build releases the GIL for that, and Ctrl-C interrupts it: one of more than
+    32768 stored entries, each counted as often as the largest of ``split``,
+    ``max_iterations // 256`` and ``(exact_max_dim // 24) ** 2``, the last two
+    settings at most the matrix's dimension.
 
     The build logs to the ``approx_chol`` logger at its level: at ``INFO``
     each stage as it opens and closes and what it read and made, a reduction's
-    passes at ``DEBUG``. A long build's log goes out as it
-    runs, and at ``INFO`` on a console, with tqdm installed, a stage open
-    for half a second gets a row; a short one's goes out once it ends. An
-    exception from a handler propagates to the caller, and stops a build still
-    running.
+    passes at ``DEBUG``. A long build's log goes out as it runs, and at
+    ``INFO`` on a console, with tqdm installed, a stage open for half a second
+    gets a row; a short one's goes out once it ends. An exception from a handler
+    propagates to the caller, and stops a build still running.
 
     Args:
         matrix: A 2-D scipy sparse array or matrix, or a CSR's ``indptr``,

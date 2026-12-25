@@ -9,7 +9,7 @@ import pytest
 import scipy.sparse as sp
 
 import approx_chol
-from tests._laplacians import grid_laplacian
+from tests._laplacians import dld_path, grid_laplacian
 
 pytestmark = pytest.mark.skipif(
     not getattr(sys, "_is_gil_enabled", lambda: True)(), reason="no GIL to release"
@@ -82,8 +82,7 @@ def test_a_matrix_and_factor_of_at_most_32768_entries_keep_the_gil():
 def test_a_long_call_on_a_small_matrix_lets_other_threads_progress():
     """A few thousand entries, and a setting or a block of columns that makes the call long (#460)."""
     lap = grid_laplacian(25, 25)
-    d = sp.diags(1.0 + np.arange(625) % 7)
-    scaled = sp.csr_matrix(d @ lap @ d)
+    path = dld_path(2000)
     config, policy = approx_chol.Config, approx_chol.ScalingPolicy
     wide = np.zeros((625, 64))
     factor = approx_chol.factorize(lap)
@@ -93,10 +92,7 @@ def test_a_long_call_on_a_small_matrix_lets_other_threads_progress():
         {
             "exact": lambda: approx_chol.factorize(lap, config=exact),
             "split": lambda: approx_chol.factorize(lap, config=config(split=100)),
-            "scaling": lambda: approx_chol.factorize(
-                sp.block_diag([scaled] * 9, format="csr"),
-                scaling=policy(1e-13, 100_000),
-            ),
+            "scaling": lambda: approx_chol.factorize(path, scaling=policy(1e-13, 2000)),
             "wide apply": lambda: factor.apply(wide),
             "exact apply": lambda: dense.apply(wide[:, 0]),
         }
