@@ -62,15 +62,7 @@ matrix, z = laplacian(graph, normed=True, return_diag=True)
 factor = factorize(matrix, null_vector=z)
 ```
 
-For a Laplacian `L` scaled as `D @ L @ D`, it is `1 / D.diagonal()`. If you know only that a connected matrix is singular, one solve usually finds it:
-
-```python
-x = np.random.default_rng(0).uniform(0.5, 1.5, matrix.shape[0])
-y, info = cg(matrix, matrix @ x, rtol=1e-10, M=factorize(matrix))
-factor = factorize(matrix, null_vector=x - y)
-```
-
-`factorize` raises a `BuildError` for a vector that is not accurate enough, as this can be where one vertex joins most others.
+For a Laplacian `L` you scaled as `D @ L @ D`, it is `1 / D.diagonal()`. `factorize` raises a `BuildError` for a vector that is not one.
 
 ### Configuration
 

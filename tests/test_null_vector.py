@@ -56,16 +56,6 @@ def test_float32_values_are_held_to_their_own_rounding():
         approx_chol.factorize((widened + widened.T) / 2, null_vector=z)
 
 
-def test_one_solve_finds_it_where_it_is_not_known():
-    # The README's recipe.
-    matrix, exact = _normalized()
-    x = np.random.default_rng(0).uniform(0.5, 1.5, matrix.shape[0])
-    y, info = cg(matrix, matrix @ x, rtol=1e-10, M=approx_chol.factorize(matrix))
-    assert info == 0
-    factor = approx_chol.factorize(matrix, null_vector=x - y)
-    assert _steps(matrix, exact, factor) <= 35
-
-
 def test_any_real_dtype_and_layout_states_the_same():
     matrix, z = _normalized()
     b = np.arange(len(z)) % 5 - 2.0
