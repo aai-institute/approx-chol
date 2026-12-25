@@ -692,9 +692,9 @@ mod tests {
 mod storage {
     use super::testing::{built, factored, reduced};
     use super::*;
-    use crate::input::{BipartiteFactorWidth2, CsrRef, FactorWidth1, Input};
+    use crate::input::{BipartiteFactorWidth2, CsrRef, FactorWidth1, Input, Laplacian};
     use crate::sgdd::Reduced;
-    use crate::{Sampling, ScalingPolicy, SchurMode};
+    use crate::{narrow, widen, Sampling, ScalingPolicy, SchurMode};
 
     fn bits(factor: &ApproxInverse, b: &[f64]) -> Vec<u64> {
         let mut x = b.to_vec();
@@ -737,8 +737,8 @@ mod storage {
     }
 
     /// Each block on a stack of exactly its own cells solves alike NaN-filled or zeroed: its cells suffice, and none is read before it is written.
-    fn assert_solves_on_its_own_cells(input: Input<'_, f64, u32>) {
-        let b = rhs(input.n());
+    fn assert_solves_on_its_own_cells<T: Real>(input: Input<'_, T, u32>) {
+        let b: Vec<T> = rhs(input.n()).into_iter().map(narrow).collect();
         for config in configs() {
             let factor = factored(input, ScalingPolicy::default(), &config, Threads::All);
             let Blocks::U32(blocks) = &factor.blocks else {
@@ -747,14 +747,16 @@ mod storage {
             for (k, block) in blocks.iter().enumerate() {
                 let slots = factor.order.slots(k);
                 let len = block.global_scratch_cells(slots);
-                let solve = |fill: f64| {
+                let solve = |fill: T| {
                     let mut x = b.clone();
                     let mut cells = vec![std::mem::MaybeUninit::new(fill); len];
                     let stack = MemStack::new_any(&mut cells);
                     block.solve_global(&factor.order, k, &mut x[..], Threads::All, stack);
-                    x.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+                    x.into_iter()
+                        .map(|x| widen(x).to_bits())
+                        .collect::<Vec<_>>()
                 };
-                assert_eq!(solve(0.0), solve(f64::NAN), "{config:?}");
+                assert_eq!(solve(T::zero()), solve(T::nan()), "{config:?}");
             }
         }
     }
@@ -827,6 +829,41 @@ mod storage {
     #[test]
     fn each_block_solves_on_a_stack_of_its_own_cells() {
         each_input(assert_solves_on_its_own_cells);
+    }
+
+    /// Paths `0, 2, …` and `1, 3, …`, each under two hubs of its own, as edges and as the firms of an elimination: an `f32` block gathers, and its Cholesky takes cells for a hub's sum.
+    #[test]
+    fn each_block_that_moves_sums_solves_on_a_stack_of_its_own_cells() {
+        const PATH: u32 = 400;
+        let edge = |path: u32, v: u32, u: u32| (2 * v + path, 2 * u + path);
+        let (u, v): (Vec<u32>, Vec<u32>) = (0..2)
+            .flat_map(|path| (0..PATH).map(move |v| (path, v)))
+            .flat_map(|(path, v)| [(v + 1) % PATH, PATH, PATH + 1].map(|u| edge(path, v, u)))
+            .unzip();
+        let n = 2 * (PATH as usize + 2);
+        let graph = Laplacian::<f32>::new(n, &u, &v).expect("valid edges");
+        // A worker an edge, at both its ends.
+        let (worker, firm): (Vec<u32>, Vec<u32>) = (0..)
+            .zip(u.iter().zip(&v))
+            .flat_map(|(worker, (&u, &v))| [(worker, u), (worker, v)])
+            .unzip();
+        let workers = FactorWidth1::new(u.len(), &worker).expect("valid workers");
+        let firms = FactorWidth1::new(n, &firm).expect("valid firms");
+        let gram = BipartiteFactorWidth2::<f32>::new(workers, firms).expect("valid gram");
+        for (input, eliminates) in [(graph.into(), false), (gram.into(), true)] {
+            assert_solves_on_its_own_cells::<f32>(input);
+            let exact = configs()[2];
+            let factor = factored(input, ScalingPolicy::default(), &exact, Threads::All);
+            let Blocks::U32(blocks) = &factor.blocks else {
+                unreachable!("built in u32")
+            };
+            assert_eq!(blocks.len(), 2);
+            for (k, block) in blocks.iter().enumerate() {
+                assert_eq!(block.elimination.is_some(), eliminates);
+                assert!(factor.order.slots(k).gather_cells() > 0);
+                assert!(block.cholesky.scratch_cells() > 0);
+            }
+        }
     }
 }
 

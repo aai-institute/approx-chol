@@ -87,13 +87,13 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         stage: Stage<'_>,
     ) -> Result<(ApproximateCholesky<T, I>, Option<usize>), Interruption> {
         let room = EliminationGraph::<I, C>::room(&m);
-        let (n, slots) = (room.len(), m.n());
+        let n = room.len();
         let eliminated = self.pivots(m, room, sign, draws, tail, stage);
         if n > REUSED_UP_TO {
             *self = Self::new(self.copies);
         }
         let (mut steps, pinned) = eliminated?;
-        steps.end_runs(slots, pinned);
+        steps.end_runs(pinned);
         Ok((steps, pinned))
     }
 
@@ -495,16 +495,15 @@ impl<T: Copy, I: Copy> Held for ApproximateCholesky<T, I> {
     }
 }
 
-/// `vertex`'s running sum moves to `cell`, compensated, before `step`; where that step pivots it, all of it comes back.
+/// The running sum of `cell`'s vertex moves there, compensated, before `step`; where that step pivots it, all of it comes back.
 #[derive(Clone, Copy, Debug)]
 struct RunEnd<I> {
     step: I,
-    vertex: I,
     cell: I,
 }
 
-/// The most additions in one running sum times the scalar's `ε`: 128 additions in `f32`, more than any factor has in `f64`. Runs of up to 2048 still gave PCG `f64`'s iterations beside a hub of 500,000 neighbors.
-const RUN_DRIFT: f64 = 1.0 / (1u32 << 16) as f64;
+/// The most additions in one running sum times the scalar's `ε`: more additions than any factor has in `f64`. Runs of up to 2048 still gave PCG `f64`'s iterations beside a hub of 500,000 neighbors.
+const RUN_DRIFT: f64 = 128.0 * f32::EPSILON as f64;
 
 impl<T: Real, I: Index> ApproximateCholesky<T, I> {
     /// Growing to `entries` by doubling measured +1.5-2.5% on grids.
@@ -519,38 +518,40 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
     }
 
     /// Fixes where the forward pass over the finished steps ends its running sums, but the `pinned` slot's, which the solve zeroes.
-    fn end_runs(&mut self, slots: usize, pinned: Option<usize>) {
+    fn end_runs(&mut self, pinned: Option<usize>) {
         let most = (RUN_DRIFT / widen(T::epsilon())) as usize;
         // A step adds to a vertex once.
         if self.headers.len() <= most {
             return;
         }
-        // Each slot's additions since its run began, and its cell once one ended.
-        let mut runs = vec![(0, None); slots];
-        if let Some(pinned) = pinned {
-            runs[pinned].0 = most + 1;
-        }
+        // Every slot pivots but the pinned one.
+        let slots = self.headers.len() + usize::from(pinned.is_some());
+        // Apart, so the walk over every entry touches the counts alone.
+        let (mut added, mut cells) = (vec![I::zero(); slots], vec![I::zero(); slots]);
         let (mut ends, mut summed, mut entries) = (vec![], vec![], self.neighbors.iter());
         for (step, header) in self.headers.iter().enumerate() {
             let step = I::from_index(step);
-            if let (_, Some(cell)) = runs[header.vertex.index()] {
+            let v = header.vertex.index();
+            if added[v].index() > most {
                 ends.push(RunEnd {
                     step,
-                    vertex: header.vertex,
-                    cell,
+                    cell: cells[v],
                 });
             }
             for &vertex in entries.by_ref().take(header.len.index()) {
-                let (added, cell) = &mut runs[vertex.index()];
-                if *added == most {
-                    let cell = *cell.get_or_insert_with(|| {
+                let v = vertex.index();
+                let so_far = added[v].index();
+                if so_far >= most && so_far % most == 0 && Some(v) != pinned {
+                    if so_far == most {
+                        cells[v] = I::from_index(summed.len());
                         summed.push(vertex);
-                        I::from_index(summed.len() - 1)
+                    }
+                    ends.push(RunEnd {
+                        step,
+                        cell: cells[v],
                     });
-                    ends.push(RunEnd { step, vertex, cell });
-                    *added = 0;
                 }
-                *added += 1;
+                added[v] = I::from_index(so_far + 1);
             }
         }
         (self.summed, self.run_ends) = (summed.into(), ends.into());
@@ -667,8 +668,10 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
                 y[header.vertex.index()] = pivot.mul(header.inverse_degree);
             }
             from = to;
-            if let Some(&RunEnd { vertex, cell, .. }) = run {
-                let ([sum, error], y) = (&mut cells[cell.index()], &mut y[vertex.index()]);
+            if let Some(run) = run {
+                let cell = run.cell.index();
+                let vertex = summed[cell];
+                let ([sum, error], y) = (&mut cells[cell], &mut y[vertex.index()]);
                 two_sum_into(sum, error, *y);
                 *y = match headers[to].vertex == vertex {
                     true => sum.add(*error),
@@ -758,7 +761,7 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
         }
         let fits = end == neighbors.len();
         if fits {
-            self.end_runs(slots, pin);
+            self.end_runs(pin);
         }
         fits
     }

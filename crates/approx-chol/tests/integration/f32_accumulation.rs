@@ -1,12 +1,12 @@
 //! Kept vertices joined or grounded through many eliminated ones: nothing is sampled, so an `f32` factor owes the solution to `f32`'s rounding, whatever the degree (#631).
 
-use approx_chol::input::{BipartiteFactorWidth2, CsrRef, FactorWidth1, Input, Laplacian};
-use approx_chol::{ApproxInverse, Config, FrustratedRoute, Real, ScalingPolicy, Threads};
+use approx_chol::input::{BipartiteFactorWidth2, FactorWidth1, Input, Laplacian};
+use approx_chol::{ApproxInverse, Config, FrustratedRoute, ScalingPolicy, Threads};
 use rstest::rstest;
 
 use crate::common::build::factorize_with;
 use crate::common::dense_residual::max_abs_diff;
-use crate::common::entry::cast_all;
+use crate::common::entry::{cast_all, csr_factor};
 use crate::common::graph::{Edge, Graph};
 use crate::common::solve::Solve;
 use crate::common::sparse::Sparse;
@@ -112,25 +112,26 @@ fn a_frustrated_blocks_cancelled_shares_do_not_drift(
 
 /// A chorded cycle, a hub on its every vertex, solved for a unit entering at each and leaving at the hub: the hub's sum cancels `−degree`, so what it drifts by spreads over the graph. The weights and their sums are exact in `f32`, so the `f64` factor samples alike, and `f32` owes its solution to the rounding of `b`'s largest entry, whatever the degree (#654).
 #[rstest]
-#[case::folded(-1.0, Config::default())]
-#[case::cover(1.0, Config::default())]
-#[case::signed(1.0, Config { frustrated: FrustratedRoute::Signed, ..Config::default() })]
+#[case::folded(false, Config::default())]
+#[case::cover(true, Config::default())]
+#[case::signed(true, Config { frustrated: FrustratedRoute::Signed, ..Config::default() })]
 fn a_solves_sum_onto_a_hub_does_not_drift(
-    #[case] sign: f64,
+    #[case] frustrated: bool,
     #[case] config: Config,
     #[values(DEGREE, 10 * DEGREE)] degree: usize,
 ) {
     let edges = (0..degree).flat_map(|v| {
-        // Every thousandth chord takes `sign`.
-        let chord = if v % 1000 == 0 { sign } else { -1.0 };
-        [
-            (v, (v + 1) % degree, -0.25),
-            (v, (v + 137) % degree, 0.25 * chord),
-            (v, degree, -0.25),
-        ]
+        // Every thousandth chord is positive.
+        let chord = Edge {
+            positive: frustrated && v % 1000 == 0,
+            ..Edge::negative(v, (v + 137) % degree, 0.25)
+        };
+        let ring = Edge::negative(v, (v + 1) % degree, 0.25);
+        [ring, chord, Edge::negative(v, degree, 0.25)]
     });
-    let graph = Graph::new(degree + 1, edges.map(edge).collect());
-    let (narrow, wide) = (hub::<f32>(&graph, config), hub::<f64>(&graph, config));
+    let graph = Graph::new(degree + 1, edges.collect());
+    let narrow: ApproxInverse<f32> = csr_factor(&graph, config);
+    let wide: ApproxInverse = csr_factor(&graph, config);
     let mut b = vec![1.0f32; degree];
     b.push(-(degree as f32));
     let x = narrow.solve(&b).unwrap();
@@ -138,29 +139,26 @@ fn a_solves_sum_onto_a_hub_does_not_drift(
     let rounding = f64::from(f32::EPSILON) * degree as f64;
     assert!(off < rounding, "off by {off:.3e}");
 
-    let mut rows: Vec<[f32; 3]> = b.iter().map(|&b| [b; 3]).collect();
+    // Each column bit for bit as alone: `b`, `b` scaled and turned, and one entry.
+    let columns: [Vec<f32>; 3] = [
+        b.clone(),
+        b.iter().map(|b| -0.7 * b).collect(),
+        (0..=degree)
+            .map(|v| if v == 5 { 3.0 } else { 0.0 })
+            .collect(),
+    ];
+    let mut rows: Vec<[f32; 3]> = (0..=degree)
+        .map(|v| std::array::from_fn(|k| columns[k][v]))
+        .collect();
     narrow.apply(&mut rows[..], Threads::ONE).unwrap();
-    assert!(rows.iter().zip(&x).all(|(row, x)| row == &[*x; 3]));
+    for (k, column) in columns.iter().enumerate() {
+        let alone = narrow.solve(column).unwrap();
+        assert!(rows.iter().zip(&alone).all(|(row, x)| row[k] == *x));
+    }
     #[cfg(feature = "serde")]
     {
         let saved = postcard::to_stdvec(&narrow).unwrap();
         let loaded: ApproxInverse<f32> = postcard::from_bytes(&saved).unwrap();
         assert_eq!(loaded.solve(&b).unwrap(), x);
     }
-}
-
-fn edge((a, b, value): (usize, usize, f64)) -> Edge {
-    if value > 0.0 {
-        Edge::positive(a, b, value)
-    } else {
-        Edge::negative(a, b, -value)
-    }
-}
-
-fn hub<T: Real>(graph: &Graph, config: Config) -> ApproxInverse<T> {
-    let (ptrs, columns, values) = graph.csr(false);
-    let (ptrs, columns): (Vec<u32>, Vec<u32>) = (cast_all(&ptrs), cast_all(&columns));
-    let values: Vec<T> = cast_all(&values);
-    let csr = CsrRef::new(graph.n, &ptrs, &columns, &values).unwrap();
-    factorize_with(csr, config, ScalingPolicy::default()).unwrap()
 }

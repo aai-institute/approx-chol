@@ -173,10 +173,10 @@ impl<T: Real, I: Index> Cholesky<T, I> {
         if self.n == 0 {
             return None;
         }
-        let (n, steps, pinned) = (self.n, self.n_steps(), self.triangular.pinned());
+        let (n, n_steps, pinned) = (self.n, self.n_steps(), self.triangular.pinned());
         let fits = pinned.is_none_or(|pin| pin < n)
             && match &mut self.triangular {
-                Triangular::Dense(dense, _) => dense::fits(dense, steps),
+                Triangular::Dense(dense, _) => dense::fits(dense, n_steps),
                 Triangular::Folded(steps, _) | Triangular::Cover(steps, _) => {
                     steps.restore::<Unsigned>(n, pinned)
                 }
