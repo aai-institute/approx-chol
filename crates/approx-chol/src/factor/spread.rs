@@ -91,20 +91,13 @@ fn at_once_pays<T: Real>(
         return false;
     };
     let tasks = threads.tasks();
-    // As `ParallelPacks` shares it: a thread takes the next pack whenever it is done with one.
-    let tasks_at_once = tasks.min(most).min(count);
-    let each = tasks / tasks_at_once;
-    // Every pack but the last is full, so the last to end is that one or the one before it.
-    let full = pack(first, each);
-    let ends = |before: usize, own| {
-        (before / tasks_at_once)
-            .saturating_mul(full)
-            .saturating_add(own)
+    // The end of the last pack, `at_once` at a time, as `ParallelPacks` shares them: a thread takes the next whenever it is done with one. All but the last are full, so it or the one before it ends last.
+    let longest = |at_once: usize| {
+        let [full, last] = [first, last].map(|columns| pack(columns, tasks / at_once));
+        let end = |before: usize, own| (before / at_once).saturating_mul(full).saturating_add(own);
+        end(count - 1, last).max(end(count - 2, full))
     };
-    let at_once = ends(count - 1, pack(last, each)).max(ends(count - 2, full));
-    let in_turn = (count - 1)
-        .saturating_mul(pack(first, tasks))
-        .saturating_add(pack(last, tasks));
+    let (in_turn, at_once) = (longest(1), longest(tasks.min(most).min(count)));
     in_turn.saturating_sub(at_once) > in_turn / SPREAD_SAVES_PART
 }
 
