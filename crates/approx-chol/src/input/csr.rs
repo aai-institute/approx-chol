@@ -6,7 +6,7 @@ use num_traits::PrimInt;
 
 use super::error::{length, value_in_range, InputError};
 use super::index;
-use crate::{diagonal_in_range, in_range, narrow, Real, Scalar};
+use crate::{diagonal_in_range, in_range, narrow, widen, Real, Scalar};
 
 /// The caller's names of a CSR's three arrays, by which every [`InputError`] of [`CsrRef::named`] names one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,19 +78,46 @@ impl<'a, T: Real, I: PrimInt> CsrRef<'a, T, I> {
             Order::Canonical => values.len(),
             Order::Unsorted => coalesce(names.values, row_ptrs, col_indices, values)?,
         };
+        let epsilon = narrow::<T>(rounded_to.epsilon()).max(T::epsilon());
         let arrays = CsrArrays {
             row_ptrs,
             col_indices: &col_indices[..kept],
             values: &values[..kept],
             order: Order::Canonical,
+            epsilon,
+            null_vector: None,
         };
-        let epsilon = narrow::<T>(rounded_to.epsilon()).max(T::epsilon());
         arrays
             .canonical(names.values)?
             .check_mirrors(names.values, epsilon)?;
         Ok(Self(arrays))
     }
 }
+
+macro_rules! takes_null_vector {
+    ($view:ident) => {
+        impl<'a, T: Real, I: PrimInt> $view<'a, T, I> {
+            /// States that `A z = 0`: each component where `z` is not `0` is singular, and its factor floats and projects `z` out of what it solves, as a [`FactorWidth2`](super::FactorWidth2)'s does. The entries alone cannot say so past rounding, and a block they leave open is grounded, on which PCG can stall. `z` is the block's scaling too, so none is searched for. A component where `z` is `0` is reduced as without it.
+            ///
+            /// For `A = D L D`, `L` a Laplacian, `z` is `1/D`: `√degree` for a normalized Laplacian. Its magnitudes alone are read, up to a factor for each component. The build checks them, and is [`NotNull`](crate::BuildError::NotNull) where a row of `|A|` misses balance by more than `√ε` of its diagonal, `ε` that of the type that rounded the values; a real ground below that passes, and its part of a right-hand side is then lost.
+            ///
+            /// # Errors
+            /// [`LengthMismatch`](InputError::LengthMismatch) unless `z` has an entry for each vertex, [`OutOfRange`](InputError::OutOfRange) at one that is not finite.
+            pub fn null_vector(mut self, z: &'a [T]) -> Result<Self, InputError> {
+                let parameter = "null_vector";
+                length(parameter, self.0.n(), z.len())?;
+                if let Some(entry) = z.iter().position(|z| !z.is_finite()) {
+                    return Err(InputError::OutOfRange { parameter, entry });
+                }
+                self.0.null_vector = Some(z);
+                Ok(self)
+            }
+        }
+    };
+}
+
+takes_null_vector!(CsrRef);
+takes_null_vector!(TriangleCsrRef);
 
 /// Borrowed CSR of the upper triangle of a symmetric `A`, diagonal included, checked whole by [`TriangleCsrRef::upper`].
 #[derive(Clone, Copy, Debug)]
@@ -118,6 +145,10 @@ pub(crate) struct CsrArrays<'a, T, I> {
     col_indices: &'a [I],
     values: &'a [T],
     order: Order,
+    /// The `ε` of the type that rounded the values.
+    epsilon: T,
+    /// The caller's `z` with `A z = 0`, `0` on a component it states nothing of.
+    null_vector: Option<&'a [T]>,
 }
 
 /// Canonical rows have strictly ascending columns; others are sorted and coalesced each time they are read.
@@ -165,6 +196,8 @@ impl<'a, T: Real, I: PrimInt> CsrArrays<'a, T, I> {
             col_indices,
             values,
             order,
+            epsilon: T::epsilon(),
+            null_vector: None,
         })
     }
 
@@ -175,6 +208,11 @@ impl<'a, T: Real, I: PrimInt> CsrArrays<'a, T, I> {
     /// Stored entries.
     pub(crate) fn nnz(&self) -> usize {
         self.col_indices.len()
+    }
+
+    /// The caller's null vector, and how far off a row it may be: `√ε`, as a Gram's cycles may close.
+    pub(crate) fn null_vector(&self) -> Option<(&'a [T], f64)> {
+        self.null_vector.map(|z| (z, widen(self.epsilon).sqrt()))
     }
 
     /// Unsorted rows are rewritten here, at construction to check them and again to factor: keeping the copy would cost `Input` its `Copy`. [`CsrRef::in_place`] leaves none.

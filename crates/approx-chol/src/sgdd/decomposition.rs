@@ -443,6 +443,12 @@ impl<I: Index, T, B: CoupledBlock> Summands<B, I, T> {
         self.with_coupled(coupled)
     }
 
+    /// The vertices no entry couples but a diagonal grounds.
+    pub(super) fn lone(&self) -> &[I] {
+        let coupled = ranges(&self.coupled).last().map_or(0, |range| range.end);
+        &self.vertices[coupled..][..self.pivots.len()]
+    }
+
     /// Drops the lone and dead vertices `keep` rejects, a lone one with its pivot.
     pub(crate) fn retain_isolated(&mut self, keep: impl Fn(I) -> bool) {
         let coupled = ranges(&self.coupled).last().map_or(0, |range| range.end);

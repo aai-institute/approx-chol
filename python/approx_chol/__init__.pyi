@@ -18,7 +18,7 @@ __all__ = [
     "factorize",
 ]
 
-_BuildErrorKind: TypeAlias = Literal["out_of_range", "too_large"]
+_BuildErrorKind: TypeAlias = Literal["not_null", "out_of_range", "too_large"]
 
 _Frustrated: TypeAlias = Literal[
     "cover", "cover_ground_vertex", "cover_surplus_edges", "signed"
@@ -32,7 +32,7 @@ class InputError(_RustError):
     """Why an input was rejected: Rust's ``InputError``, its variant in snake case as ``kind``.
 
     ``parameter`` is the array the variant names: ``indptr``, ``indices`` or
-    ``data`` of the CSR :func:`factorize` reads. ``position`` is the
+    ``data`` of the CSR :func:`factorize` reads, or its ``null_vector``. ``position`` is the
     entry, row, edge or column the variant names. Each is ``None`` where the
     variant names none. The message is Rust's ``Display``, which carries every
     field of the variant and names an array as ``parameter`` does; ``kind``,
@@ -52,7 +52,9 @@ class BuildError(_RustError):
 
     ``"out_of_range"``: a value computed at ``vertex``, the offending row, left
     the representable range. ``"too_large"``: the block whose lowest vertex is
-    ``vertex`` passes ``1/ε`` vertices. ``vertex`` is in the matrix's numbering.
+    ``vertex`` passes ``1/ε`` vertices. ``"not_null"``: the ``null_vector``
+    given is not one on the component of ``vertex``, its row furthest off.
+    ``vertex`` is in the matrix's numbering.
     The message is Rust's ``Display``.
     """
 
@@ -121,8 +123,9 @@ class ScalingPolicy:
     direct solver needs a tight ``tolerance``, such as ``1e-13``, as one solve
     with a near singular block can otherwise miss much of its right-hand side.
     A scaled singular block is grounded, unless its scaled rows balance
-    exactly, and then does not project a right-hand side outside its range. An argument left out or
-    ``None`` keeps the default, which the getters report.
+    exactly, and then does not project a right-hand side outside its range:
+    :func:`factorize` with its ``null_vector`` does, and scales by that. An
+    argument left out or ``None`` keeps the default, which the getters report.
 
     Raises:
         ValueError: If ``tolerance`` is outside ``[0, 1)``.
@@ -252,6 +255,7 @@ class ApproxInverse(LinearOperator):
 def factorize(
     matrix: Any,
     *,
+    null_vector: npt.ArrayLike | None = None,
     config: Config | None = None,
     scaling: ScalingPolicy | None = None,
     threads: int | None = None,
@@ -290,6 +294,19 @@ def factorize(
         matrix: A 2-D scipy sparse array or matrix, or a CSR's ``indptr``,
             ``indices`` and ``data``, any integer index dtype, and its
             2-D ``shape``.
+        null_vector: For a singular matrix that is not a plain Laplacian, a
+            ``z`` with ``matrix @ z = 0``, one entry a vertex. The factor then
+            projects ``z`` out of what it solves; without it CG can stall on a
+            right-hand side with as little as ``1e-12`` of its norm along
+            ``z``, and the build takes longer. For ``D @ L @ D``, ``L`` a
+            Laplacian and ``D`` diagonal, ``z`` is ``1 / D``: ``matrix, z =
+            scipy.sparse.csgraph.laplacian(graph, normed=True,
+            return_diag=True)`` returns it. ``0`` on a connected component
+            states nothing of it. Its entries' signs are not read; the
+            build checks their magnitudes, to about ``1.5e-8`` of each row's
+            diagonal, ``3.5e-4`` for a ``float32`` ``data``. A real ground
+            smaller than that passes the check, and its part of a right-hand
+            side is then lost.
         config: Optional factorization configuration.
         scaling: Optional scaling policy for blocks short of diagonal dominance.
         threads: The thread budget, ``None`` every core. A fork does not copy
@@ -305,7 +322,7 @@ def factorize(
             has a nonpositive diagonal on a nonzero row, an all-zero row
             solving to 0.
         BuildError: If a value computed from the matrix leaves the
-            representable range.
+            representable range, or ``null_vector`` is not one.
         TimeoutError: If the build ran past ``timeout``.
         KeyboardInterrupt: If a signal, such as Ctrl-C, interrupted a build
             above 32768 stored entries.

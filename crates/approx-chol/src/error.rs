@@ -14,6 +14,11 @@ pub enum BuildError {
         /// The offending row.
         vertex: usize,
     },
+    /// The [`null_vector`](crate::input::CsrRef::null_vector) given is not one: the component of `vertex` is not singular, or not on it.
+    NotNull {
+        /// The component's row furthest from balance on it.
+        vertex: usize,
+    },
     /// The build's control interrupted it at a safe point; it left nothing behind. A reduce on several threads returns the first error in block order, so a block's own error can win over an interruption another block met at the same time.
     Interrupted(Interruption),
 }
@@ -29,6 +34,9 @@ impl core::fmt::Display for BuildError {
                     f,
                     "a value at vertex {vertex} is outside the representable range"
                 )
+            }
+            Self::NotNull { vertex } => {
+                write!(f, "the null vector given is not one at vertex {vertex}")
             }
             Self::Interrupted(reason) => match reason {
                 Interruption::Signal => f.write_str("the build was interrupted by a signal"),

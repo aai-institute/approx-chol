@@ -36,7 +36,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
                 .within(crate::Build::Assemble, |_| {
                     Ok::<_, BuildError>(of_csr(Canonical::of(rows)))
                 })?
-                .reduce(&policy, stage),
+                .reduce(&policy, rows.null_vector(), stage),
             Lowered::FactorWidth2(v) => Self::from_factor_width_2(v, &policy, stage),
         }
     }
@@ -88,10 +88,21 @@ impl<T: Real, I: Index> ReducedComplement<T, I> {
 }
 
 impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
-    /// Scales and signs each block's `A_c`, closing its surplus from the same rows.
-    fn reduce(self, policy: &ScalingPolicy, stage: Stage<'_>) -> Result<Reduced<T, I>, BuildError> {
-        self.reduced(stage, |vertices, entries, stage| {
+    /// Scales and signs each block's `A_c`, closing its surplus from the same rows, or floats it on the null vector given, off by at most the slack beside it.
+    fn reduce(
+        self,
+        policy: &ScalingPolicy,
+        null_vector: Option<(&[T], f64)>,
+        stage: Stage<'_>,
+    ) -> Result<Reduced<T, I>, BuildError> {
+        let reduced = self.reduced(stage, |vertices, entries, stage| {
             let a = SymmetricBlock { vertices, entries };
+            if let Some((z, slack)) = null_vector {
+                let z = vertices.iter().map(|v| widen(z[v.index()]).abs());
+                if z.clone().any(|z| z > 0.0) {
+                    return a.on_null_vector(&z.collect::<Vec<_>>(), slack);
+                }
+            }
             let relax = |a: &SymmetricBlock<'_, T, I>| scaling::relax(a, policy, stage);
             let block = match a.reduce(policy, relax)? {
                 Settling::Pending(folded) => {
@@ -101,11 +112,44 @@ impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
                 Settling::Settled(block) => block,
             };
             Ok(block)
-        })
+        })?;
+        // A lone vertex is its pivot, so not singular.
+        let stated = |v: &&I| null_vector.is_some_and(|(z, _)| z[v.index()] != T::zero());
+        match reduced.lone().iter().find(stated) {
+            Some(v) => Err(BuildError::NotNull { vertex: v.index() }),
+            None => Ok(reduced),
+        }
     }
 }
 
 impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
+    /// Floated on `z`, the magnitudes of the null vector the caller gives it, once each row balances on them to `slack`.
+    fn on_null_vector(self, z: &[f64], slack: f64) -> Result<IrreducibleBlock<T, I>, BuildError> {
+        let not_null = |i: usize| BuildError::NotNull {
+            vertex: self.vertices[i].index(),
+        };
+        let RowSums { diagonal, .. } = &self.entries.rows;
+        let mut off = vec![0.0; z.len()];
+        self.entries.off_diagonal.abs_times(z, &mut off);
+        for ((off, &d), &z) in off.iter_mut().zip(diagonal).zip(z) {
+            // `NaN` or `∞` where `z` is `0`, which no block's null vector is anywhere.
+            *off = (*off / (widen(d) * z) - 1.0).abs();
+        }
+        let worst = argmax(&off, |off| off);
+        if !matches!(off[worst], off if off <= slack) {
+            return Err(not_null(worst));
+        }
+        drop(off);
+        // Frustrated, a block dominant on `z` is definite.
+        let signs = folding_signs(&self.entries.off_diagonal).ok_or_else(|| not_null(worst))?;
+        let relaxation = scaling::null_scaling(z.iter().copied(), diagonal)
+            .ok_or_else(|| out_of_range(self.vertices, 0))?;
+        let Folded {
+            m, vector, clamped, ..
+        } = self.fold(signs, Some(relaxation))?;
+        Ok(m.block(Balance::Balanced, Grounding::ungrounded(), vector, clamped))
+    }
+
     /// `M = F A_c F` with `F = S R`, formed once with its rows, which decide the clamp; `relax` runs only past the row test, and a frustrated `A_c` takes `S = I`. It, and a block on a Perron vector, ground on `M`'s rows at once.
     fn reduce(
         self,
@@ -134,6 +178,23 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
             None => Balance::Frustrated,
         };
         let signs = folding.unwrap_or(Congruence::Identity);
+        let folded = self.fold(signs, relaxation)?;
+        match (balance, folded.vector) {
+            (_, Scaling::PerronVector { .. }) => {
+                Ok(Settling::Settled(folded.on_perron_vector(balance)?))
+            }
+            (Balance::Balanced, _) => Ok(Settling::Pending(folded)),
+            (Balance::Frustrated, _) => Ok(Settling::Settled(folded.frustrated()?)),
+        }
+    }
+
+    /// `M = F A_c F` with its rows and how far past its band one is clamped, `F` the `signs` and the `relaxation`'s scales, none where its rows as given are dominant.
+    fn fold(
+        self,
+        signs: Congruence<T>,
+        relaxation: Option<scaling::Relaxation<T>>,
+    ) -> Result<Folded<'p, T, I>, BuildError> {
+        let at = |i| out_of_range(self.vertices, i);
         let (m, rows, vector) = match relaxation {
             // Signs keep every magnitude, so `A_c`'s rows are `M`'s.
             None => {
@@ -159,13 +220,7 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
         };
         folded.clamped =
             (folded.past_band(folded.rows.deficits())).map_or(0.0, |past| past.fold(0.0, f64::max));
-        match (balance, folded.vector) {
-            (_, Scaling::PerronVector { .. }) => {
-                Ok(Settling::Settled(folded.on_perron_vector(balance)?))
-            }
-            (Balance::Balanced, _) => Ok(Settling::Pending(folded)),
-            (Balance::Frustrated, _) => Ok(Settling::Settled(folded.frustrated()?)),
-        }
+        Ok(folded)
     }
 }
 

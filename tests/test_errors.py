@@ -153,6 +153,14 @@ BUILD_ERRORS = [
         "a value at vertex 1 is outside the representable range",
         id="out_of_range_relaxation",
     ),
+    pytest.param(
+        lambda: approx_chol.factorize(
+            sp.csr_matrix(np.array([[2.0, -1.0], [-1.0, 1.0]])), null_vector=[1, 1]
+        ),
+        ("not_null", 0),
+        "the null vector given is not one at vertex 0",
+        id="not_null",
+    ),
 ]
 
 # Each is raised by a Rust input form or a bound the Python API never reaches.

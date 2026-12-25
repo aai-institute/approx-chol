@@ -112,7 +112,7 @@ impl std::fmt::Display for ScalingOutcome {
 pub enum ScaleVector {
     /// `R = I`: the component is dominant by its rows, so no scaling runs.
     Identity,
-    /// `|u|` of a certified null vector; no iteration runs.
+    /// `|u|` of a null vector, a Gram's certified or a CSR's [given](crate::input::CsrRef::null_vector); no iteration runs.
     NullVector,
     /// A Perron vector iterated until it certifies the policy's tolerance. The component is grounded, a singular one too, so its factor projects no null vector out; it floats only where no row is dominant.
     #[non_exhaustive]

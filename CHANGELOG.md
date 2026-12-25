@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `CsrRef::null_vector` and `TriangleCsrRef::null_vector`, in Python `factorize(matrix, null_vector=z)`, take a singular matrix's null vector: CG no longer stalls on it, and it builds several times as fast in less memory. ([#645], [#669])
+
 ## [0.11.2] - 2026-12-25
 
 ### Changed

@@ -14,6 +14,7 @@ mod frustrated_bipartite_band;
 mod huge_copies;
 mod interop;
 mod metamorphic;
+mod null_vector;
 mod property_csr;
 mod property_factorization;
 mod reduction;

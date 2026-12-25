@@ -7,7 +7,7 @@ Each 0.10 item that changed and what takes its place; [CHANGELOG.md](CHANGELOG.m
 ### Blocks short of diagonal dominance
 
 - `ScalingPolicy::default()` now suits a preconditioner. For a direct solve pass `ScalingPolicy::new(1e-13, 100_000)`, in Python `ScalingPolicy(tolerance=1e-13, max_iterations=100_000)`.
-- A scaled singular block is usually grounded: pass the matrix as a `FactorWidth2`, whose columns say that it is singular. As CSR, project the null vector out of the right-hand side to rounding: a part of `1e-12` of its norm can stall PCG, on large grids too, and on some small blocks PCG can stall even without one ([#645](https://github.com/aai-institute/approx-chol/issues/645)).
+- A scaled singular block is usually grounded: pass the matrix as a `FactorWidth2`, whose columns say that it is singular, or, after 0.11.2, give the CSR its [`null_vector`](https://docs.rs/approx-chol/latest/approx_chol/input/struct.CsrRef.html#method.null_vector). Without one, project the null vector out of the right-hand side to rounding: a part of `1e-12` of its norm can stall PCG, on large grids too, and on some small blocks PCG can stall even without one ([#645](https://github.com/aai-institute/approx-chol/issues/645)).
 - Match on a `Clamp`'s `scaling`: only `Refuted` and `Unsettled` are past the tolerance. `grounding_unproven` says that it is `Unsettled`.
 
 ### inflight 0.9

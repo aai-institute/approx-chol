@@ -59,6 +59,7 @@ fn build_error(error: BuildError) -> PyErr {
     let (kind, vertex) = match error {
         BuildError::TooLarge { vertex } => ("too_large", vertex),
         BuildError::OutOfRange { vertex } => ("out_of_range", vertex),
+        BuildError::NotNull { vertex } => ("not_null", vertex),
         BuildError::Interrupted(reason) => return reason.into(),
         _ => return value_error(error),
     };
@@ -655,10 +656,11 @@ impl PyApproxInverse {
 }
 
 #[pyfunction]
-#[pyo3(signature = (matrix, config, scaling, threads, timeout))]
+#[pyo3(signature = (matrix, null_vector, config, scaling, threads, timeout))]
 fn factorize(
     py: Python<'_>,
     matrix: &Bound<'_, PyAny>,
+    null_vector: Option<&Bound<'_, PyAny>>,
     config: Option<&PyConfig>,
     scaling: Option<&PyScalingPolicy>,
     threads: Option<&Bound<'_, PyAny>>,
@@ -678,6 +680,9 @@ fn factorize(
     let np = py.import("numpy")?;
     let array = |name, column| as_1d(&np, &matrix.getattr(name)?, name, column);
     let data = array(SCIPY.values, Column::Value)?;
+    let null_vector = null_vector
+        .map(|z| as_contiguous(&np, &as_1d(&np, z, "null_vector", Column::Value)?))
+        .transpose()?;
     let dtype = data.cast::<PyUntypedArray>()?.dtype();
     let arrays = CsrArrays {
         rounded_to: match (dtype.kind(), dtype.itemsize()) {
@@ -687,6 +692,7 @@ fn factorize(
         indptr: array(SCIPY.row_ptrs, Column::Index)?,
         indices: array(SCIPY.col_indices, Column::Index)?,
         data: as_contiguous(&np, &data)?,
+        null_vector,
         n,
         np,
     };
@@ -730,6 +736,7 @@ struct CsrArrays<'py> {
     indptr: Bound<'py, PyAny>,
     indices: Bound<'py, PyAny>,
     data: Bound<'py, PyArray1<f64>>,
+    null_vector: Option<Bound<'py, PyArray1<f64>>>,
     /// The type the values were given in, whose rounding parts the triangles.
     rounded_to: Scalar,
 }
@@ -770,6 +777,9 @@ impl CsrArrays<'_> {
             SCIPY.col_indices,
         )?;
         let mut data = owned(&self.data, SCIPY.values)?;
+        let null_vector = (self.null_vector.as_ref())
+            .map(|z| owned(z, "null_vector"))
+            .transpose()?;
         drop(self);
         let config = config.map_or_else(Config::default, |config| config.0);
         let scaling = scaling.map_or_else(ScalingPolicy::default, |scaling| scaling.0);
@@ -779,10 +789,14 @@ impl CsrArrays<'_> {
             let built = try_run(control, Build::Factorize, |call| {
                 let csr =
                     CsrRef::in_place(n, &mut indptr, &mut indices, &mut data, SCIPY, rounded_to)
+                        .and_then(|csr| match &null_vector {
+                            Some(z) => csr.null_vector(z),
+                            None => Ok(csr),
+                        })
                         .map_err(Refused::Input)?;
                 let sgdd = call.nest(|control| Sgdd::reduce(csr, scaling, threads, control))?;
                 // Freed before factoring: the copy never coexists with the factor's fill.
-                drop((indptr, indices, data));
+                drop((indptr, indices, data, null_vector));
                 Ok(call.nest(|control| sgdd.factor(config, threads, control))?)
             });
             built.map_err(|refused| match refused {
