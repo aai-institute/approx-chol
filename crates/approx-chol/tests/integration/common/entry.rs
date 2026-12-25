@@ -134,6 +134,14 @@ pub fn cast_all<S: NumCast + Copy, D: NumCast>(xs: &[S]) -> Vec<D> {
     xs.iter().map(|&x| cast(x)).collect()
 }
 
+/// `graph` as CSR, factored under the default scaling.
+pub fn csr_factor<T: Real>(graph: &Graph, config: Config) -> ApproxInverse<T> {
+    let (ptrs, columns, values) = graph.csr(false);
+    let values: Vec<T> = cast_all(&values);
+    let csr = CsrRef::new(graph.n, &ptrs, &columns, &values).unwrap();
+    factorize_with(csr, config, ScalingPolicy::default()).unwrap()
+}
+
 impl Entry {
     /// A Laplacian states no positive edge, a bipartite Gram no odd cycle, and only CSR or an SDDM a ground.
     pub fn states(self, graph: &Graph) -> bool {

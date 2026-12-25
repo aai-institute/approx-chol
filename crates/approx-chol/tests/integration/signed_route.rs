@@ -1,7 +1,7 @@
-use crate::common::build::factorize_with;
-use approx_chol::input::{CsrRef, Side};
+use crate::common::entry::csr_factor;
+use approx_chol::input::Side;
+use approx_chol::SchurMode;
 use approx_chol::{ApproxInverse, Config, CoverSurplus, FrustratedRoute};
-use approx_chol::{ScalingPolicy, SchurMode};
 use rstest::rstest;
 
 use crate::common::bipartite::Bipartite;
@@ -23,14 +23,6 @@ fn signed() -> Config {
         exact_max_dim: 0,
         ..Config::default()
     }
-}
-
-fn factor(graph: &Graph, config: Config) -> ApproxInverse {
-    let (ptrs, columns, values) = graph.csr(false);
-    let ptrs: Vec<u32> = ptrs.into_iter().map(|p| p as u32).collect();
-    let columns: Vec<u32> = columns.into_iter().map(|c| c as u32).collect();
-    let csr = CsrRef::new(graph.n, &ptrs, &columns, &values).unwrap();
-    factorize_with(csr, config, ScalingPolicy::default()).unwrap()
 }
 
 /// A cycle of weights `1 + (i mod 3) / 4`, its first edge positive and no surplus: frustrated, so nonsingular.
@@ -76,8 +68,8 @@ fn a_frustrated_cycle_without_surplus_solves_exactly() {
         let graph = frustrated_cycle(n);
         let want: Vec<f64> = (0..n).map(|i| ((3 * i + 1) as f64).sin()).collect();
         let b = graph.apply(&want);
-        let signed = factor(&graph, signed()).solve(&b).unwrap();
-        let dense = factor(
+        let signed = csr_factor(&graph, signed()).solve(&b).unwrap();
+        let dense = csr_factor(
             &graph,
             Config {
                 exact_max_dim: n,
@@ -183,7 +175,7 @@ fn both_routes_converge_on_frustrated_inputs(
         exact_max_dim: 0,
         ..Config::default()
     };
-    let factor = factor(&graph, config);
+    let factor = csr_factor(&graph, config);
     let want: Vec<f64> = (0..graph.n).map(|i| ((7 * i + 3) as f64).sin()).collect();
     let b = graph.apply(&want);
     let iterations = pcg_iterations(
@@ -208,14 +200,14 @@ fn a_switched_balanced_input_solves_alike_under_both_routes() {
         .iter_mut()
         .for_each(|e| e.positive = (e.a + e.b) % 2 == 1);
     let b: Vec<f64> = (0..graph.n).map(|i| (i % 5) as f64 - 2.0).collect();
-    let cover = factor(
+    let cover = csr_factor(
         &graph,
         Config {
             exact_max_dim: 0,
             ..Config::default()
         },
     );
-    let signed = factor(&graph, signed());
+    let signed = csr_factor(&graph, signed());
     assert!(!is_signed(&signed), "a balanced block folds");
     assert_eq!(
         bits(&signed.solve(&b).unwrap()),
@@ -253,7 +245,7 @@ fn a_signed_build_is_thread_invariant() {
             .num_threads(threads)
             .build()
             .unwrap();
-        pool.install(|| bits(&factor(&graph, signed()).solve(&b).unwrap()))
+        pool.install(|| bits(&csr_factor(&graph, signed()).solve(&b).unwrap()))
     };
     let serial = at(1);
     for threads in [2, 7] {
@@ -267,7 +259,7 @@ mod serde {
 
     /// A signed frustrated triangle's payload as JSON.
     fn triangle() -> serde_json::Value {
-        let factor = factor(&frustrated_cycle(3), signed());
+        let factor: ApproxInverse = csr_factor(&frustrated_cycle(3), signed());
         assert!(is_signed(&factor));
         serde_json::to_value(&factor).unwrap()
     }

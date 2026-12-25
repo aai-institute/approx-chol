@@ -1,5 +1,6 @@
 use crate::common::build::factorize_with;
-use approx_chol::input::{CsrRef, Laplacian};
+use crate::common::entry::csr_factor;
+use approx_chol::input::Laplacian;
 use approx_chol::{ApproxInverse, Config, ScalingPolicy};
 
 use crate::common::dense::dense;
@@ -36,12 +37,6 @@ fn assert_componentwise(graph: &Graph, factor: &ApproxInverse, x_true: &[f64]) {
         got <= bar,
         "omega {got:e} past {bar:e} (normwise {normwise:e}), x = {x:?}"
     );
-}
-
-fn csr_factor(graph: &Graph, config: Config) -> ApproxInverse {
-    let (ptrs, cols, vals) = graph.csr(false);
-    let csr = CsrRef::new(graph.n, &ptrs, &cols, &vals).unwrap();
-    factorize_with(csr, config, ScalingPolicy::default()).unwrap()
 }
 
 /// The dense arm factors the signed `M`, not its cover, so heavy-row rounding cannot reach the last-eliminated weak pendant unequally on two sheets (#283).

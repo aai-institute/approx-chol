@@ -125,7 +125,7 @@ pub use sgdd::{Clamp, ScaleVector, ScalingOutcome, ScalingPolicy};
 use stage::Stage;
 pub use stage::{factorize_progress, Build, BuildEvent};
 
-/// The scalar every stage computes in: `f32` or `f64`. A build sums in `f64`, which holds each exactly, so an `f32` factor does not drift with a vertex's degree; the dense kernel, over at most [`exact_max_dim`](Config::exact_max_dim) vertices, and a solve sum in the scalar itself.
+/// The scalar every stage computes in: `f32` or `f64`. A build sums in `f64`, which holds each exactly, so an `f32` factor does not drift with a vertex's degree; the dense kernel, over at most [`exact_max_dim`](Config::exact_max_dim) vertices, and a solve sum in the scalar itself. An approximate factor's forward pass compensates its long `f32` sums; its backward pass and a bipartite block's elimination do not.
 pub trait Real: Float + TotalOrder + Default + Debug + Send + Sync + 'static + seal::Real {}
 
 impl Real for f32 {}
@@ -395,14 +395,14 @@ fn cascade<W: Batch<f64>>(start: W, terms: impl Iterator<Item = W>) -> (W, W) {
 
 /// `x` added to `sum` by TwoSum, its error to `carry`: the step of [`cascade`], and of each lane of [`Sum2`] as it adds terms and merges. In place and inlined: returning the pair, or folding TwoSum in, spilled the `[f64; 4]` lanes (22–43 more instructions per `Sum2::plus`, rustc 1.100, aarch64).
 #[inline(always)]
-fn two_sum_into<W: Batch<f64>>(sum: &mut W, carry: &mut W, x: W) {
+fn two_sum_into<T: Real, W: Batch<T>>(sum: &mut W, carry: &mut W, x: W) {
     let error;
     (*sum, error) = two_sum(*sum, x);
     *carry = carry.add(error);
 }
 
 /// `a + b` and its rounding error, exactly (Knuth's TwoSum).
-fn two_sum<W: Batch<f64>>(a: W, b: W) -> (W, W) {
+fn two_sum<T: Real, W: Batch<T>>(a: W, b: W) -> (W, W) {
     let sum = a.add(b);
     let b_part = sum.sub(a);
     (sum, (a.sub(sum.sub(b_part))).add(b.sub(b_part)))

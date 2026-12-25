@@ -99,11 +99,12 @@ impl<T: Real, I: Index> Cholesky<T, I> {
         self.triangular.sheets() == 1 && self.triangular.pinned().is_some()
     }
 
-    /// Cells [`solve`](Self::solve) takes: none on one sheet, which substitutes on `x` in place; a cover lifts `x` to rows of their own.
+    /// Cells [`solve`](Self::solve) takes: an approximate factor's substitution's, and a cover's rows to lift `x` to.
     pub(super) fn scratch_cells(&self) -> usize {
-        match self.triangular {
-            Triangular::Dense(..) | Triangular::Folded(..) | Triangular::Signed(_) => 0,
-            Triangular::Cover(..) => self.n,
+        match &self.triangular {
+            Triangular::Dense(..) => 0,
+            Triangular::Folded(steps, _) | Triangular::Signed(steps) => steps.scratch_cells(),
+            Triangular::Cover(steps, _) => self.n + steps.scratch_cells(),
         }
     }
 
@@ -111,11 +112,11 @@ impl<T: Real, I: Index> Cholesky<T, I> {
     pub(super) fn solve<V: Batch<T>>(&self, x: &mut [V], stack: &mut MemStack) {
         match &self.triangular {
             Triangular::Dense(factor, pinned) => dense::substitute(factor, *pinned, x),
-            Triangular::Folded(steps, pinned) => steps.substitute(x, *pinned),
-            Triangular::Signed(steps) => steps.substitute(x, None),
+            Triangular::Folded(steps, pinned) => steps.substitute(x, *pinned, stack),
+            Triangular::Signed(steps) => steps.substitute(x, None, stack),
             Triangular::Cover(steps, pinned) => {
-                let (mut rows, _) = stack.make_with(self.n, |i| lifted(x, i));
-                steps.substitute(&mut rows, *pinned);
+                let (mut rows, rest) = stack.make_with(self.n, |i| lifted(x, i));
+                steps.substitute(&mut rows, *pinned, rest);
                 descend(&rows, x);
             }
         }
@@ -168,19 +169,20 @@ checked_serde!(Cholesky);
 
 #[cfg(feature = "serde")]
 impl<T: Real, I: Index> Cholesky<T, I> {
-    fn checked(self) -> Option<Self> {
+    fn checked(mut self) -> Option<Self> {
         if self.n == 0 {
             return None;
         }
-        let pinned = self.triangular.pinned();
-        let fits = match &self.triangular {
-            Triangular::Dense(dense, _) => dense::fits(dense, self.n_steps()),
-            Triangular::Folded(steps, _) | Triangular::Cover(steps, _) => {
-                steps.fits::<Unsigned>(self.n, pinned)
-            }
-            Triangular::Signed(steps) => steps.fits::<Signed<I>>(self.n, None),
-        };
-        (pinned.is_none_or(|pin| pin < self.n) && fits).then_some(self)
+        let (n, n_steps, pinned) = (self.n, self.n_steps(), self.triangular.pinned());
+        let fits = pinned.is_none_or(|pin| pin < n)
+            && match &mut self.triangular {
+                Triangular::Dense(dense, _) => dense::fits(dense, n_steps),
+                Triangular::Folded(steps, _) | Triangular::Cover(steps, _) => {
+                    steps.restore::<Unsigned>(n, pinned)
+                }
+                Triangular::Signed(steps) => steps.restore::<Signed<I>>(n, None),
+            };
+        fits.then_some(self)
     }
 
     /// Whether it solves a block of `kept` vertices on its sheets.
