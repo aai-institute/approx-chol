@@ -56,50 +56,74 @@ pub(super) fn room<T: Real>(
     first.or(region.array(plan.workers))
 }
 
-/// How a block of `columns` spends `threads`: its packs at once, at most `most`, each on its share of the budget, where the longest thread then does enough less than with one after another on all of it.
+/// How a block of `columns` spends `threads`: its first packs at once, at most `most`, each on its share of the budget, and the rest in turn, each on all of it.
 pub(super) fn packs<T: Real>(
     inverse: &ApproxInverse<T>,
     columns: usize,
     threads: Threads,
     most: usize,
 ) -> ParallelPacks<impl Fn(usize, Threads) -> StackReq + '_> {
-    let pays = most > 1
-        && inverse.coupled.steps.saturating_mul(columns) >= AT_ONCE_STEPS
-        && at_once_pays(inverse, columns, threads, most);
     ParallelPacks::new(PACKING, threads, |width, threads| {
         room(inverse, width, threads)
     })
-    .with_max_packs(if pays { most } else { 1 })
+    .with_max_packs(most)
+    .with_first_packs(first_at_once(inverse, columns, threads, most))
 }
 
-/// Whether `columns` make two packs or more that, at most `most` at once, end sooner than in turn by the part that pays for a region each.
-fn at_once_pays<T: Real>(
+/// How many of the first packs of `columns` to solve at once, at most `most` at a time, so the block ends soonest: fewer, or none, only where that differs by the part that pays for a region each.
+fn first_at_once<T: Real>(
     inverse: &ApproxInverse<T>,
     columns: usize,
     threads: Threads,
     most: usize,
-) -> bool {
+) -> usize {
+    let mut packs = PACKING.packs(columns);
+    let count = packs.len();
+    let (Some(full), Some(last)) = (packs.next(), packs.next_back()) else {
+        return 0;
+    };
+    if most < 2 || inverse.coupled.steps.saturating_mul(columns) < AT_ONCE_STEPS {
+        return 0;
+    }
+    // The pool is asked only where two packs could share it.
+    let tasks = threads.tasks();
+    let round = most.min(tasks).min(count);
+    if round < 2 {
+        return 0;
+    }
     // A pack is solved on its budget but copied by one thread, a cell in and out for about an entry's work.
-    let pack = |(width, filled): (usize, usize), threads| {
+    let price = |(width, filled): (usize, usize), threads| {
         let plan = Plan::of(&inverse.coupled, width, threads, |_| usize::MAX);
         of_width(plan.longest, width).saturating_add(inverse.n().saturating_mul(filled))
     };
-    let mut packs = PACKING.packs(columns);
-    let count = packs.len();
-    // The pool is asked only where two packs could share it.
-    let (Some(first), Some(last)) = (packs.next(), packs.next_back()) else {
-        return false;
-    };
-    let tasks = threads.tasks();
-    // As `ParallelPacks` shares it.
-    let tasks_at_once = tasks.min(most).min(count);
-    let each = tasks / tasks_at_once;
-    let at_once = (count.div_ceil(tasks_at_once)).saturating_mul(pack(first, each));
+    let (full_alone, last_alone) = (price(full, tasks), price(last, tasks));
     // Every pack but the last is full.
-    let in_turn = (count - 1)
-        .saturating_mul(pack(first, tasks))
-        .saturating_add(pack(last, tasks));
-    in_turn.saturating_sub(at_once) > in_turn / SPREAD_SAVES_PART
+    let in_turn = |packs: usize| match packs == count {
+        true => (packs - 1)
+            .saturating_mul(full_alone)
+            .saturating_add(last_alone),
+        false => packs.saturating_mul(full_alone),
+    };
+    let at_once = |packs: usize| {
+        // As `ParallelPacks` shares it.
+        let at_a_time = packs.min(round);
+        (packs.div_ceil(at_a_time)).saturating_mul(price(full, tasks / at_a_time))
+    };
+    // All packs, all whole rounds, or one round of the most packs that get a share: from the most packs down, so near-ties keep more at once.
+    let one_round = (2..=round).filter(|&k| k == round || tasks / k > tasks / (k + 1));
+    let more = [count / round * round, count]
+        .into_iter()
+        .filter(|&packs| packs > round);
+    let candidates = one_round.chain(more).rev();
+    let (_, first) = candidates.fold((0, 0), |(saved, first), packs| {
+        let alone = in_turn(packs);
+        let saves = alone.saturating_sub(at_once(packs));
+        match saves.saturating_sub(saved) > alone / SPREAD_SAVES_PART {
+            true => (saves, packs),
+            false => (saved, first),
+        }
+    });
+    first
 }
 
 /// The coupled blocks summed at build, so no solve walks them all to plan.
@@ -457,15 +481,40 @@ mod tests {
         assert!(!packs_at_once(&paths, 9, 4, 2));
     }
 
-    /// Paths of 4096 vertices each: three keep three threads busy in turn, so three packs run at once only where the stack holds them all; one keeps a single thread busy, so two already pay.
+    /// Three grids keep three threads busy in turn, so three packs run at once only where the stack holds them all; one keeps a single thread busy, so two already pay.
     #[test]
     fn packs_run_at_once_only_where_as_many_as_the_stack_holds_pay() {
-        let at_once = |paths| {
-            let factor = grids(vec![(1, 4096); paths]);
+        let at_once = |blocks| {
+            let factor = grids(vec![(64, 64); blocks]);
             [2, 3].map(|most| packs_at_once(&factor, 24, 3, most))
         };
         assert_eq!(at_once(3), [false, true]);
         assert_eq!(at_once(1), [true, true]);
+    }
+
+    /// A pack more than a round of them is solved after the others, not instead of them at once.
+    #[test]
+    fn a_pack_too_many_leaves_the_others_at_once() {
+        let four = grids([(100, 100); 4]);
+        in_pool(4, || {
+            let first = |columns| first_at_once(&four, columns, Threads::All, usize::MAX);
+            assert_eq!([16, 17, 32, 33].map(first), [2, 2, 4, 4]);
+        });
+    }
+
+    /// Wider blocks solve as many packs at once as narrower ones, but for rare close calls, so a stack for the wider serves both.
+    #[test]
+    fn scratch_grows_with_the_columns() {
+        let uneven = panels(3, (3000, 100), 200);
+        for factor in [uneven, grids([(1, 25); 2000]), grids([(100, 100); 4])] {
+            for threads in [2, 3, 4] {
+                in_pool(threads, || {
+                    let bytes = |columns| factor.scratch(columns, Threads::All).size_bytes();
+                    let sizes: Vec<usize> = (0..=70).map(bytes).collect();
+                    assert!(sizes.is_sorted(), "{threads} threads: {sizes:?}");
+                });
+            }
+        }
     }
 
     /// The disjoint union of grids of `rows` by `columns` each.
