@@ -7,7 +7,6 @@ use super::clique_tree::Multi;
 use super::config::Config;
 use super::sdd::{descend, lifted, Layout, Sdd};
 use super::sign::{Signed, Unsigned};
-use crate::sgdd::FactorTail;
 use crate::{Batch, Held, Index, MemStack, Real, Stage};
 use approximate::{ApproximateCholesky, CliqueTreeElimination};
 use inflight::Interruption;
@@ -42,21 +41,18 @@ pub(super) struct Cholesky<T, I> {
 }
 
 impl<T: Real, I: Index> Cholesky<T, I> {
-    /// Dense on `M` as it is, approximate on its SDDM or signed; `tail` is `F` on its vertices, `None` when every `|f|` is `1`, which only the approximate reads.
+    /// Dense on `M` as it is, approximate on its SDDM or signed.
     pub(super) fn factor(
         m: Sdd<T, I>,
         config: &Config,
         draws: Xoshiro256PlusPlus,
-        tail: Option<FactorTail<'_, T>>,
         reused: &mut Workspace<T, I>,
         stage: Stage<'_>,
     ) -> Result<Self, Interruption> {
         let n = m.n();
         let triangular = match m.layout() {
             Layout::Cover => {
-                let (steps, pinned) = reused
-                    .elimination
-                    .eliminate(m, Unsigned, draws, tail, stage)?;
+                let (steps, pinned) = reused.elimination.eliminate(m, Unsigned, draws, stage)?;
                 Triangular::Cover(Box::new(steps), pinned)
             }
             Layout::Like | Layout::Signed if config.dense(n) => {
@@ -64,15 +60,13 @@ impl<T: Real, I: Index> Cholesky<T, I> {
                 Triangular::Dense(factor.into(), pinned)
             }
             Layout::Like => {
-                let (steps, pinned) = reused
-                    .elimination
-                    .eliminate(m, Unsigned, draws, tail, stage)?;
+                let (steps, pinned) = reused.elimination.eliminate(m, Unsigned, draws, stage)?;
                 Triangular::Folded(Box::new(steps), pinned)
             }
             Layout::Signed => {
                 let ground = I::from_index(n);
                 let (steps, _) =
-                    (reused.elimination).eliminate(m, Signed { ground }, draws, tail, stage)?;
+                    (reused.elimination).eliminate(m, Signed { ground }, draws, stage)?;
                 Triangular::Signed(Box::new(steps))
             }
         };

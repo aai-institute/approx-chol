@@ -30,34 +30,7 @@ pub(crate) struct ScaledFactors<T> {
     norm: f64,
 }
 
-/// `F` on a block's vertices from an offset on, asked only where its gauge goes.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct FactorTail<'f, T>(&'f [T]);
-
-impl<T: Real> FactorTail<'_, T> {
-    /// The offset of the largest `|f|`.
-    pub(crate) fn largest(self) -> usize {
-        largest(self.0)
-    }
-
-    /// Whether `|f|` spans past `1/√ε`, where a solve pinned at a small `|f|` loses more than half its digits.
-    pub(crate) fn spans_wide(self) -> bool {
-        let (least, most) = (self.0.iter()).fold((T::infinity(), T::zero()), |(least, most), f| {
-            (least.min(f.abs()), most.max(f.abs()))
-        });
-        least < most * T::epsilon().sqrt()
-    }
-}
-
-#[cfg(test)]
-impl<'f, T> FactorTail<'f, T> {
-    /// `f` as a block's whole tail.
-    pub(crate) fn of(f: &'f [T]) -> Self {
-        Self(f)
-    }
-}
-
-/// An index of the largest `|f|`, where pinning the gauge leaves its rounding unamplified by `1/f`.
+/// An index of the largest `|f|`, where a gauge of `0` leaves no constant for `f` to amplify.
 fn largest<T: Real>(f: &[T]) -> usize {
     argmax(f, T::abs)
 }
@@ -143,14 +116,6 @@ impl<T: Real> Congruence<T> {
             Self::NegateFrom(first) => Self::NegateFrom(first - from),
             Self::Signs(factors) => Self::Signs(factors[from..].into()),
             Self::Scaled(scales) => Self::Scaled(ScaledFactors::new(scales.factors[from..].into())),
-        }
-    }
-
-    /// `F` from vertex `from` on, `None` unless scaled, so every `|f|` is `1`.
-    pub(crate) fn factor_tail(&self, from: usize) -> Option<FactorTail<'_, T>> {
-        match self {
-            Self::Scaled(scales) => Some(FactorTail(&scales.factors[from..])),
-            _ => None,
         }
     }
 

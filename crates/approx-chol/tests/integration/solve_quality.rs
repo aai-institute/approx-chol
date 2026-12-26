@@ -531,7 +531,7 @@ fn a_banded_laplacian_preconditions_within_16_iterations(#[values(1, 2)] copies:
     }
 }
 
-/// The person × firm panels whose people pivot first: fixest's difficult band, a frustrated panel on either route, and a floating one, plain or scaled so its gauge never pivots first.
+/// The person × firm panels whose people pivot first: fixest's difficult band, a frustrated panel on either route, and a floating one, plain or widely scaled.
 #[derive(Clone, Copy, Debug)]
 enum Panel {
     Band,
@@ -568,7 +568,7 @@ fn a_person_firm_panel_pivots_its_people_first(#[case] panel: Panel, #[case] cop
     });
     let mut graph = Graph::new(people + firms, edges.collect());
     graph.ground[0] = if floats { 0.0 } else { 1.0 };
-    // `d` down to `10⁻⁹`: the scaling's `f = D⁻¹·1` spans past `1/√ε`, and its largest `|f|` is the gauge. Factored from the columns that certify it floats.
+    // `d` down to `10⁻⁹`: the scaling's `f = D⁻¹·1` spans past `1/√ε`. Factored from the columns that certify it floats.
     let columns_of_v = matches!(panel, Panel::Gauged)
         .then(|| ScaledColumns::new(&graph, &scales(graph.n, &mut Lcg(1), -9.0)));
     let (ptrs, columns, values) = match panel {

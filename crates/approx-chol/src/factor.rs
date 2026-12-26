@@ -219,7 +219,6 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
     ) -> Result<Block<T, I>, Interruption> {
         let (congruence, off_diagonal, balance, grounding, report) = self.into_parts();
         let streams = Streams::of(slots.vertex(0), config);
-        let tail = |from: usize| congruence.factor_tail(from);
         let draws = streams.cholesky();
         let (elimination, cholesky) = match off_diagonal {
             OffDiagonal::General(adjacency) => {
@@ -232,16 +231,12 @@ impl<T: Real, I: Index> Summand<T, I> for IrreducibleBlock<T, I> {
                     off_diagonal,
                 );
                 let m = Sdd::of(route, adjacency, grounding);
-                (
-                    None,
-                    Cholesky::factor(m, config, draws, tail(0), reused, stage)?,
-                )
+                (None, Cholesky::factor(m, config, draws, reused, stage)?)
             }
             OffDiagonal::Bipartite(cross) => {
                 let block = BipartiteBlock::of(cross, balance, grounding);
                 let (elimination, s) = block.eliminate(config, streams, stage)?;
-                let kept = tail(elimination.n_eliminated());
-                let cholesky = Cholesky::factor(s, config, draws, kept, reused, stage)?;
+                let cholesky = Cholesky::factor(s, config, draws, reused, stage)?;
                 (Some(Box::new(elimination)), cholesky)
             }
         };
@@ -313,8 +308,7 @@ impl<T: Real, I: Index> Summand<T, I> for FormedBlock<T, I> {
             report,
             ..
         } = self;
-        let tail = congruence.factor_tail(0);
-        let cholesky = Cholesky::factor(s, config, streams.cholesky(), tail, reused, stage)?;
+        let cholesky = Cholesky::factor(s, config, streams.cholesky(), reused, stage)?;
         Ok(Block::new(congruence, None, cholesky, report))
     }
 }

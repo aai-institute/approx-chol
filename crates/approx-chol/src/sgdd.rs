@@ -9,7 +9,7 @@ mod scaling;
 
 pub(crate) use block::{Balance, Grounding};
 pub(crate) use block::{BlockComplement, CoupledBlock, IrreducibleBlock, ReducedBlock};
-pub(crate) use congruence::{Congruence, FactorTail};
+pub(crate) use congruence::Congruence;
 pub(crate) use decomposition::{Components, Packed, Summands};
 pub(crate) use reduction::within_band;
 pub(crate) use scaling::Report;

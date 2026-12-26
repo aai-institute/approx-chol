@@ -4,7 +4,7 @@ use std::convert::Infallible;
 
 use super::config::{Config, CoverSurplus, FrustratedRoute};
 use super::sign::cancel;
-use crate::sgdd::{Balance, FactorTail, Grounding};
+use crate::sgdd::{Balance, Grounding};
 use crate::storage::{ColumnSums, Rows, UpperAdjacency};
 use crate::{narrow, widen, Batch, Index, Real, Threads};
 
@@ -104,13 +104,6 @@ impl<T: Real, I: Index> Sdd<T, I> {
     /// Its ground, the vertex past the slots, unless it floats: no pivot eliminates it, so `Σs` is never formed (within unchanged, grids +0-8% PCG iterations at 1-10 grounds).
     pub(super) fn ground(&self) -> Option<usize> {
         (!self.floats()).then(|| self.n())
-    }
-
-    /// A floating matrix's gauge, the slot no pivot eliminates, where `tail` spans wide, on a cover its first copy; `None` when grounded, and when narrow, as the order's last vertex then pins it.
-    pub(super) fn gauge(&self, tail: Option<FactorTail<'_, T>>) -> Option<usize> {
-        // Ending at a small |f| left lili's PCG unconverged; forcing always cost +3-5% PCG iterations.
-        (tail.filter(|f| self.floats() && f.spans_wide()))
-            .map(|f| f.largest() << self.layout.copy_shift())
     }
 }
 

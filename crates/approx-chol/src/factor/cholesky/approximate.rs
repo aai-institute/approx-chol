@@ -12,7 +12,6 @@ use crate::factor::sdd::Sdd;
 use crate::factor::sign::Sign;
 #[cfg(feature = "serde")]
 use crate::factor::within_one;
-use crate::sgdd::FactorTail;
 use crate::Stage;
 use crate::{narrow, two_sum_into, widen, Batch, Held, Index, MemStack, Real};
 use graph::{EliminationGraph, Landings};
@@ -41,12 +40,11 @@ impl<T: Real, I: Index> CliqueTreeElimination<T, I> {
         m: Sdd<T, I>,
         sign: S,
         draws: Xoshiro256PlusPlus,
-        tail: Option<FactorTail<'_, T>>,
         stage: Stage<'_>,
     ) -> Result<(ApproximateCholesky<T, I>, Option<usize>), Interruption> {
         match &mut self.0 {
-            ByCopies::Ac(elimination) => elimination.eliminate(m, sign, draws, tail, stage),
-            ByCopies::Ac2(elimination) => elimination.eliminate(m, sign, draws, tail, stage),
+            ByCopies::Ac(elimination) => elimination.eliminate(m, sign, draws, stage),
+            ByCopies::Ac2(elimination) => elimination.eliminate(m, sign, draws, stage),
         }
     }
 }
@@ -83,12 +81,11 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         m: Sdd<T, I>,
         sign: S,
         draws: Xoshiro256PlusPlus,
-        tail: Option<FactorTail<'_, T>>,
         stage: Stage<'_>,
     ) -> Result<(ApproximateCholesky<T, I>, Option<usize>), Interruption> {
         let room = EliminationGraph::<I, C>::room(&m);
         let n = room.len();
-        let eliminated = self.pivots(m, room, sign, draws, tail, stage);
+        let eliminated = self.pivots(m, room, sign, draws, stage);
         if n > REUSED_UP_TO {
             *self = Self::new(self.copies);
         }
@@ -103,23 +100,21 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         room: Vec<u32>,
         sign: S,
         mut draws: Xoshiro256PlusPlus,
-        tail: Option<FactorTail<'_, T>>,
         stage: Stage<'_>,
     ) -> Result<(ApproximateCholesky<T, I>, Option<usize>), Interruption> {
-        let (slots, ground, gauge) = (m.n(), m.ground(), m.gauge(tail));
-        let never = ground.or(gauge);
+        let (slots, ground) = (m.n(), m.ground());
         let n = room.len();
         // Every row but the one left pivots, across both phases.
         let stage = stage.pivoting(n.saturating_sub(1));
         let first = (n > PHASED_FROM)
-            .then(|| LocalMinima::of(&m, &room, never))
+            .then(|| LocalMinima::of(&m, &room, ground))
             .flatten();
         let (mut steps, left) = match first {
             None => {
                 self.graph.load(&m, &room, self.copies);
                 drop((m, room));
                 let steps = ApproximateCholesky::with_capacity(n, 0);
-                self.pivot_rest(steps, (never, n), sign, &mut draws, stage, slots)?
+                self.pivot_rest(steps, (ground, n), sign, &mut draws, stage, slots)?
             }
             Some(first) => {
                 let steps = self.pivot_first(m, room, &first, sign, &mut draws, stage)?;
@@ -127,14 +122,14 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
                 let from = steps.ends();
                 let mut vertices = Vec::with_capacity(first.left);
                 vertices.extend((0..n).filter(|&v| !first.gone(v)).map(I::from_index));
-                let (never, sign) = (
-                    never.map(|v| first.id(I::from_index(v))),
+                let (ground, sign) = (
+                    ground.map(|v| first.id(I::from_index(v))),
                     sign.renumbered(|g| I::from_index(first.id(g))),
                 );
                 let slots = slots - (n - first.left);
                 drop(first);
                 let (mut steps, left) =
-                    self.pivot_rest(steps, (never, n), sign, &mut draws, stage, slots)?;
+                    self.pivot_rest(steps, (ground, n), sign, &mut draws, stage, slots)?;
                 steps.renumber(from, |v| vertices[v.index()]);
                 (steps, vertices[left].index())
             }
@@ -788,10 +783,9 @@ mod tests {
         m: Sdd<T, I>,
         sign: S,
         draws: Xoshiro256PlusPlus,
-        tail: Option<FactorTail<'_, T>>,
     ) -> (ApproximateCholesky<T, I>, Option<usize>) {
         crate::stage::unheard_stage(crate::Threads::All, 0, |stage| {
-            elimination.eliminate(m, sign, draws, tail, stage)
+            elimination.eliminate(m, sign, draws, stage)
         })
         .expect("a default control never interrupts")
     }
@@ -902,14 +896,9 @@ mod tests {
     }
 
     /// A phased block's steps and pin, hashed bit for bit; its steps start with every local minimum once, by row length, then ground edge, then index.
-    fn phased_bits<C: Copies>(
-        m: Sdd<f64, u32>,
-        copies: Option<Multi>,
-        tail: Option<FactorTail<'_, f64>>,
-    ) -> u64 {
+    fn phased_bits<C: Copies>(m: Sdd<f64, u32>, copies: Option<Multi>) -> u64 {
         let room = EliminationGraph::<u32, C>::room(&m);
-        let never = m.ground().or(m.gauge(tail));
-        let first = LocalMinima::of(&m, &room, never).expect("the phase fires");
+        let first = LocalMinima::of(&m, &room, m.ground()).expect("the phase fires");
         let gone = (0..m.n()).filter(|&v| first.gone(v)).count();
         let grounds: Vec<bool> = (0..m.n()).map(|v| m.grounds(v)).collect();
         let (mut elimination, draws) = (
@@ -918,8 +907,8 @@ mod tests {
         );
         let ground = m.n() as u32;
         let (steps, pinned) = match m.layout() {
-            Layout::Signed => eliminated(&mut elimination, m, Signed { ground }, draws, tail),
-            _ => eliminated(&mut elimination, m, Unsigned, draws, tail),
+            Layout::Signed => eliminated(&mut elimination, m, Signed { ground }, draws),
+            _ => eliminated(&mut elimination, m, Unsigned, draws),
         };
         let keys: Vec<_> = (steps.headers[..gone].iter())
             .map(|h| h.vertex.index())
@@ -941,28 +930,23 @@ mod tests {
         })
     }
 
-    /// A block whose local minima pivot first keeps every bit of its factor, AC and AC2, floating, grounded, signed, and gauged where `F` spans wide, as built once its pivots searched their fill only while earlier fill landed on held pairs; pivoting by row length and ground edge (#527), the in-place columns and the renumbering past the phase (#523) had each moved or kept them before.
+    /// A block whose local minima pivot first keeps every bit of its factor, AC and AC2, floating, grounded and signed, as built once its pivots searched their fill only while earlier fill landed on held pairs; pivoting by row length and ground edge (#527), the in-place columns and the renumbering past the phase (#523) had each moved or kept them before.
     #[test]
     fn a_phased_block_factors_as_it_did() {
         let mut have = Vec::new();
-        // Its gauge person 777, renumbered past the local minima below it.
-        let f: Vec<f64> = (0..1560)
-            .map(|v| if v == 777 { 1.0 } else { 1e-9 })
-            .collect();
-        for (grounded, layout, tail) in [
-            (false, Layout::Like, None),
-            (true, Layout::Like, None),
-            (true, Layout::Signed, None),
-            (false, Layout::Like, Some(FactorTail::of(&f))),
+        for (grounded, layout) in [
+            (false, Layout::Like),
+            (true, Layout::Like),
+            (true, Layout::Signed),
         ] {
             let m = || panel(1500, 60, grounded, layout);
-            have.push(phased_bits::<Single>(m(), None, tail));
+            have.push(phased_bits::<Single>(m(), None));
             // At 64 copies the order's key budget binds, so its buckets scale with the vertices counted.
             for copies in [2, 64] {
-                have.push(phased_bits::<Multi>(m(), Multi::split(copies), tail));
+                have.push(phased_bits::<Multi>(m(), Multi::split(copies)));
             }
         }
-        let want: [u64; 12] = [
+        let want: [u64; 9] = [
             0x87ee_b007_ae97_2203,
             0xd473_cf64_bed2_4824,
             0x617c_967b_9336_4b04,
@@ -972,9 +956,6 @@ mod tests {
             0x7f8b_fa99_d989_68ba,
             0xd720_d1e6_a340_377d,
             0x3dc5_7cc0_27df_0e75,
-            0x7a4c_ebf3_e16e_1382,
-            0x3826_c375_b00c_213b,
-            0xacb9_d73b_16af_dd48,
         ];
         assert_eq!(have, want, "{have:#x?}");
     }
@@ -1045,13 +1026,8 @@ mod tests {
                     .collect();
                 let mut y = apply(&x);
                 let draws = Xoshiro256PlusPlus::seed_from_u64(5);
-                let (steps, pinned) = eliminated(
-                    &mut CliqueTreeElimination::new(None),
-                    m,
-                    Unsigned,
-                    draws,
-                    None,
-                );
+                let (steps, pinned) =
+                    eliminated(&mut CliqueTreeElimination::new(None), m, Unsigned, draws);
                 assert_eq!(pinned.is_none(), grounded, "{label}");
                 steps.substitute(&mut y, pinned, MemStack::new(&mut []));
                 let shift = pinned.map_or(0.0, |p| x[p]);
@@ -1415,8 +1391,8 @@ mod tests {
     ) -> bool {
         let draws = Xoshiro256PlusPlus::seed_from_u64(seed);
         let (ground, new) = (signed.n() as u32, || CliqueTreeElimination::new(copies));
-        let (z, z_pin) = eliminated(&mut new(), sddm, Unsigned, draws.clone(), None);
-        let (s, s_pin) = eliminated(&mut new(), signed, Signed { ground }, draws, None);
+        let (z, z_pin) = eliminated(&mut new(), sddm, Unsigned, draws.clone());
+        let (s, s_pin) = eliminated(&mut new(), signed, Signed { ground }, draws);
         let bits = |c: T| widen(c).to_bits();
         let headers = |steps: &ApproximateCholesky<T, u32>| -> Vec<_> {
             (steps.headers.iter())
