@@ -59,7 +59,7 @@ fn dense_arm_solves_a_pendant_behind_a_heavy_frustrated_triangle() {
     assert_componentwise(&graph, &csr_factor(&graph, dense()), &x_true);
 }
 
-/// The last vertex's only edge is below its neighbour's pivot ulp and rounds away, which splits the block: pinned there, the dense solve lost the other piece's offset (#284).
+/// The last vertex's only edge is below its neighbour's pivot ulp and rounds away, which splits the block: pinned there, the dense solve lost the other piece's offset. No pin helps every right-hand side (#284).
 #[test]
 fn floating_laplacian_solves_with_a_weakly_coupled_last_vertex() {
     let x_true = [-1.0 / 3.0, 2.0 / 3.0, -1.0 / 3.0];
