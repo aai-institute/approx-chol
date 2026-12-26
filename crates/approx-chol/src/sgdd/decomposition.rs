@@ -52,17 +52,15 @@ pub(super) fn of_csr<T: Real, J: PrimInt, I: Index>(
     Partitioned { a, partition }
 }
 
-/// The pivot of a vertex no entry couples: its diagonal, or its surplus where no diagonal is stored.
-pub(super) trait LonePivot<T> {
-    fn lone(&self, v: usize) -> T;
-}
-
 /// An assembled `A` cut into its components' blocks.
 pub(super) trait PrincipalBlocks<T, I> {
     type Block;
 
     /// How far a component's ascending vertices rotate left so its eliminated side comes first.
     fn rotation(&self, ascending: &[I]) -> usize;
+
+    /// The pivot of a vertex no entry couples: its diagonal, or its surplus where no diagonal is stored.
+    fn lone(&self, v: usize) -> T;
 
     /// The whole input as one component, moved where it is owned: its vertices are their own positions.
     fn whole(self, vertices: &[I]) -> Self::Block;
@@ -84,7 +82,7 @@ impl<A, I: Index> Partitioned<A, I> {
     /// Each component told apart in the partition's array: a coupled one rotated so its eliminated side leads, a lone or dead one by its pivot.
     pub(super) fn arrange<T: Real>(self) -> Result<Arranged<A, I, T>, BuildError>
     where
-        A: PrincipalBlocks<T, I> + LonePivot<T>,
+        A: PrincipalBlocks<T, I>,
     {
         let Self { a, partition } = self;
         let Partition {
@@ -143,7 +141,7 @@ impl<A, I: Index> Partitioned<A, I> {
             + Sync,
     ) -> Result<Summands<B, I, T>, BuildError>
     where
-        A: PrincipalBlocks<T, I> + LonePivot<T> + Sync,
+        A: PrincipalBlocks<T, I> + Sync,
     {
         stage.check()?;
         let (cuts, components) =
@@ -519,6 +517,13 @@ impl<T: Real, J: PrimInt, I: Index> PrincipalBlocks<T, I> for Counted<'_, T, J> 
         0
     }
 
+    fn lone(&self, v: usize) -> T {
+        self.csr
+            .row(v)
+            .find(|&(j, _)| j == v)
+            .map_or(T::zero(), |(_, a)| a)
+    }
+
     fn whole(self, vertices: &[I]) -> Self::Block {
         debug_assert_eq!(vertices.len(), self.csr.n(), "the count covers every row");
         self.csr.rows(vertices, self.above, I::from_index)
@@ -528,15 +533,6 @@ impl<T: Real, J: PrimInt, I: Index> PrincipalBlocks<T, I> for Counted<'_, T, J> 
         let csr = &self.csr;
         let entries = vertices.iter().map(|v| csr.above(v.index()).len()).sum();
         csr.rows(vertices, entries, |j| position[j])
-    }
-}
-
-impl<T: Real, J: PrimInt> LonePivot<T> for Counted<'_, T, J> {
-    fn lone(&self, v: usize) -> T {
-        self.csr
-            .row(v)
-            .find(|&(j, _)| j == v)
-            .map_or(T::zero(), |(_, a)| a)
     }
 }
 

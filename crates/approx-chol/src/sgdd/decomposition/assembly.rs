@@ -1,4 +1,4 @@
-//! `A` assembled from `V`: its cells by layout, beside its diagonal or surplus, cut into components.
+//! `A` assembled from `V`: its cells by shape, beside its diagonal or surplus, cut into components.
 
 mod cells;
 
@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use num_traits::PrimInt;
 
 use super::partition::Partition;
-use super::{Entries, LonePivot, Partitioned, PrincipalBlocks, RowSums};
+use super::{Entries, Partitioned, PrincipalBlocks, RowSums};
 use crate::diagonal_in_range;
 use crate::input::{FactorWidth2, Side};
 use crate::sgdd::block::Grounding;
@@ -65,6 +65,67 @@ impl<T: Real, I: Index> Adjacency<T, I> {
             Self::General(a) => a.abs_sums(),
             Self::Bipartite { c, .. } => c.abs_sums(c.n_rows()),
         }
+    }
+
+    /// Past the left side when `onto` eliminates the right one first.
+    fn rotation(&self, ascending: &[I]) -> usize {
+        let Self::Bipartite { c, onto } = self else {
+            return 0;
+        };
+        let lefts = ascending.partition_point(|v| v.index() < c.n_rows());
+        let left_first = match *onto {
+            Onto::Smaller => lefts >= ascending.len() - lefts,
+            Onto::Given(kept) => kept == Side::Right,
+        };
+        match left_first {
+            true => 0,
+            false => lefts,
+        }
+    }
+
+    fn whole(self, vertices: &[I]) -> OffDiagonal<T, I> {
+        match self {
+            Self::General(a) => OffDiagonal::General(a),
+            Self::Bipartite { c, .. } => {
+                let left_first = vertices[0].index() < c.n_rows();
+                oriented(c, left_first)
+            }
+        }
+    }
+
+    fn component(&self, vertices: &[I], position: &[I]) -> OffDiagonal<T, I> {
+        match self {
+            Self::General(a) => OffDiagonal::General(a.principal(vertices, position)),
+            Self::Bipartite { c, .. } => bipartite_component(c, vertices, position),
+        }
+    }
+}
+
+fn bipartite_component<T: Real, I: Index>(
+    c: &Rows<T, I>,
+    vertices: &[I],
+    position: &[I],
+) -> OffDiagonal<T, I> {
+    let n_left = c.n_rows();
+    // Every coupled component holds both sides, each ascending, the eliminated one first.
+    let left_first = vertices[0].index() < n_left;
+    let (first, second) =
+        vertices.split_at(vertices.partition_point(|v| (v.index() < n_left) == left_first));
+    let (lefts, rights) = match left_first {
+        true => (first, second),
+        false => (second, first),
+    };
+    let first_right = I::from_index(lefts.len());
+    let column = |j| position[n_left + j] - first_right;
+    let c = c.select(lefts, rights.len(), column);
+    oriented(c, left_first)
+}
+
+/// `C`, transposed when the right side is eliminated first.
+fn oriented<T: Real, I: Index>(c: Rows<T, I>, left_first: bool) -> OffDiagonal<T, I> {
+    match left_first {
+        true => OffDiagonal::Bipartite(c),
+        false => OffDiagonal::Bipartite(c.transpose()),
     }
 }
 
@@ -156,115 +217,15 @@ pub(in crate::sgdd) fn assemble_values<T: Real, J: PrimInt + Sync, I: Index>(
     Ok(Partitioned { a, partition })
 }
 
-impl<T: Real, I> LonePivot<T> for Assembled<T, I> {
-    fn lone(&self, v: usize) -> T {
-        self.diagonal[v]
-    }
-}
-
-impl<T: Real, I> LonePivot<T> for Dominant<'_, T, I> {
-    fn lone(&self, v: usize) -> T {
-        self.surplus.as_deref().map_or(T::zero(), |s| s[v])
-    }
-}
-
-impl<T: Real, I: Index> Adjacency<T, I> {
-    /// Past the left side when `onto` eliminates the right one first.
-    fn rotation(&self, ascending: &[I]) -> usize {
-        let Self::Bipartite { c, onto } = self else {
-            return 0;
-        };
-        let lefts = ascending.partition_point(|v| v.index() < c.n_rows());
-        let left_first = match *onto {
-            Onto::Smaller => lefts >= ascending.len() - lefts,
-            Onto::Given(kept) => kept == Side::Right,
-        };
-        match left_first {
-            true => 0,
-            false => lefts,
-        }
-    }
-
-    fn whole(self, vertices: &[I]) -> OffDiagonal<T, I> {
-        match self {
-            Self::General(a) => OffDiagonal::General(a),
-            Self::Bipartite { c, .. } => {
-                let left_first = vertices[0].index() < c.n_rows();
-                oriented(c, left_first)
-            }
-        }
-    }
-
-    fn component(&self, vertices: &[I], position: &[I]) -> OffDiagonal<T, I> {
-        match self {
-            Self::General(a) => general_component(a, vertices, position),
-            Self::Bipartite { c, .. } => bipartite_component(c, vertices, position),
-        }
-    }
-}
-
-fn general_component<T: Real, I: Index>(
-    a: &UpperAdjacency<T, I>,
-    vertices: &[I],
-    position: &[I],
-) -> OffDiagonal<T, I> {
-    let mut ptrs = Vec::with_capacity(vertices.len() + 1);
-    ptrs.push(0);
-    let entries = vertices.iter().map(|v| a.upper_len(v.index())).sum();
-    let (mut indices, mut values) = (Vec::with_capacity(entries), Vec::with_capacity(entries));
-    for v in vertices {
-        for (j, &x) in a.upper(v.index()) {
-            indices.push(position[j]);
-            values.push(x);
-        }
-        ptrs.push(indices.len());
-    }
-    let rows = Rows::new(ptrs, indices, values, vertices.len());
-    OffDiagonal::General(UpperAdjacency::new(rows))
-}
-
-fn bipartite_component<T: Real, I: Index>(
-    c: &Rows<T, I>,
-    vertices: &[I],
-    position: &[I],
-) -> OffDiagonal<T, I> {
-    let n_left = c.n_rows();
-    // Every coupled component holds both sides, each ascending, the eliminated one first.
-    let left_first = vertices[0].index() < n_left;
-    let (first, second) =
-        vertices.split_at(vertices.partition_point(|v| (v.index() < n_left) == left_first));
-    let (lefts, rights) = match left_first {
-        true => (first, second),
-        false => (second, first),
-    };
-    let mut ptrs = Vec::with_capacity(lefts.len() + 1);
-    ptrs.push(0);
-    let entries = lefts.iter().map(|i| c.row_len(i.index())).sum();
-    let (mut indices, mut values) = (Vec::with_capacity(entries), Vec::with_capacity(entries));
-    for i in lefts {
-        for (j, &x) in c.row(i.index()) {
-            indices.push(position[n_left + j] - I::from_index(lefts.len()));
-            values.push(x);
-        }
-        ptrs.push(indices.len());
-    }
-    let c = Rows::new(ptrs, indices, values, rights.len());
-    oriented(c, left_first)
-}
-
-/// `C`, transposed when the right side is eliminated first.
-fn oriented<T: Real, I: Index>(c: Rows<T, I>, left_first: bool) -> OffDiagonal<T, I> {
-    match left_first {
-        true => OffDiagonal::Bipartite(c),
-        false => OffDiagonal::Bipartite(c.transpose()),
-    }
-}
-
 impl<T: Real, I: Index> PrincipalBlocks<T, I> for Dominant<'_, T, I> {
     type Block = (OffDiagonal<T, I>, Grounding<T>);
 
     fn rotation(&self, ascending: &[I]) -> usize {
         self.adjacency.rotation(ascending)
+    }
+
+    fn lone(&self, v: usize) -> T {
+        self.surplus.as_deref().map_or(T::zero(), |s| s[v])
     }
 
     fn whole(self, vertices: &[I]) -> Self::Block {
@@ -292,6 +253,10 @@ impl<T: Real, I: Index> PrincipalBlocks<T, I> for Assembled<T, I> {
 
     fn rotation(&self, ascending: &[I]) -> usize {
         self.adjacency.rotation(ascending)
+    }
+
+    fn lone(&self, v: usize) -> T {
+        self.diagonal[v]
     }
 
     fn whole(self, vertices: &[I]) -> Self::Block {

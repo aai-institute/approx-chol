@@ -119,7 +119,7 @@ impl<T: Real, I: Index> BlockComplement<T, I> {
     pub(super) fn new(block: IrreducibleBlock<T, I>, first: usize) -> Self {
         let (congruence, off_diagonal, balance, grounding, report) = block.into_parts();
         let OffDiagonal::Bipartite(cross) = off_diagonal else {
-            unreachable!("a complement's layout leaves each block both sides")
+            unreachable!("a complement's input is bipartite, so each block has both sides")
         };
         // Tailed before `S`, so the eliminated side's `F` never shares its formation's peak.
         let congruence = Box::new(congruence.tail(cross.n_rows()));
