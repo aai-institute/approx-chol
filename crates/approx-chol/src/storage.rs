@@ -142,6 +142,22 @@ impl<T: Real, I: Index> Rows<T, I> {
         }
     }
 
+    /// The rows `rows` in turn, each column `j` as `column(j)`, of `n_cols`.
+    pub(crate) fn select(&self, rows: &[I], n_cols: usize, column: impl Fn(usize) -> I) -> Self {
+        let mut ptrs = Vec::with_capacity(rows.len() + 1);
+        ptrs.push(0);
+        let entries = rows.iter().map(|i| self.row_len(i.index())).sum();
+        let (mut indices, mut values) = (Vec::with_capacity(entries), Vec::with_capacity(entries));
+        for i in rows {
+            for (j, &x) in self.row(i.index()) {
+                indices.push(column(j));
+                values.push(x);
+            }
+            ptrs.push(indices.len());
+        }
+        Self::new(ptrs, indices, values, n_cols)
+    }
+
     pub(crate) fn transpose(&self) -> Self {
         let mut ptrs = vec![0; self.n_cols + 1];
         for &j in &self.indices {
@@ -260,8 +276,10 @@ impl<T: Real, I: Index> UpperAdjacency<T, I> {
         self.rows.nonpositive()
     }
 
-    pub(crate) fn upper_len(&self, i: usize) -> usize {
-        self.rows.row_len(i)
+    /// The principal block on `vertices`, its columns remapped through `position`.
+    pub(crate) fn principal(&self, vertices: &[I], position: &[I]) -> Self {
+        let rows = &self.rows;
+        Self::new(rows.select(vertices, vertices.len(), |j| position[j]))
     }
 
     /// `scale · Σ_ij |a_ij|` over both triangles, as a [`crate::lane_sum`].

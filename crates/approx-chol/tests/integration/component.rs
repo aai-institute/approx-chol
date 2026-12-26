@@ -33,10 +33,11 @@ fn vertices(factor: &ApproxInverse) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// A bipartite component lists its larger side first, the one its factor eliminates, so its vertices follow the factor, not their numbering.
+/// A bipartite component lists its larger side first, the left on a tie, the one its factor eliminates, so its vertices follow the factor, not their numbering.
 #[rstest]
 #[case::right_larger(2, 6, &[2, 3, 4, 5, 6, 7, 0, 1])]
 #[case::left_larger(6, 2, &[0, 1, 2, 3, 4, 5, 6, 7])]
+#[case::equal(3, 3, &[0, 1, 2, 3, 4, 5])]
 fn a_component_lists_its_vertices_in_its_factors_order(
     #[case] n_left: usize,
     #[case] n_right: usize,
