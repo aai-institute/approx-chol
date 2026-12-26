@@ -4,9 +4,9 @@ use std::sync::OnceLock;
 
 use num_traits::PrimInt;
 
-use super::{rows_where, Folded, NullRounding, Settling, Surplus};
+use super::{rows_where, Folded, NullRounding, RowSurplus, Settling, Surplus};
 use crate::input::{Column, FactorWidth2};
-use crate::sgdd::block::{Grounding, IrreducibleBlock};
+use crate::sgdd::block::{Balance, Grounding, IrreducibleBlock};
 use crate::sgdd::decomposition::{assemble_values, Cut, Onto, SymmetricBlock};
 use crate::sgdd::forest::{Forest, Potential};
 use crate::sgdd::scaling::{self, ScalingPolicy};
@@ -14,7 +14,7 @@ use crate::sgdd::{Components, Reduced};
 use crate::{narrow, widen, BuildError, Index, Real, Stage};
 
 impl<T: Real, I: Index> Reduced<T, I> {
-    /// `V` with values: scaled by its null vectors on demand, folded blocks dropping their rows for a pass over `V` that decides floating.
+    /// `V` with values: scaled by its null vectors on demand, folded blocks dropping their rows for a pass over `V` that decides floating, and the grounds a frustrated one's rows may hide.
     pub(super) fn from_values<J: PrimInt + Sync>(
         v: FactorWidth2<'_, T, J>,
         onto: Onto,
@@ -32,6 +32,14 @@ impl<T: Real, I: Index> Reduced<T, I> {
         components.cut(|components| {
             // Built by whichever block first fails dominance: a dominant input pays only once a block's band fails.
             let nulls = OnceLock::<(Vec<f64>, Vec<I>)>::new();
+            let grounded = OnceLock::new();
+            // Most `V` ground no block, and a scan that says so costs less than the pass.
+            let may_hide = |folded: &Folded<'_, T, I>| {
+                folded.hides_grounds() && {
+                    let grounded = grounded.get_or_init(|| grounded_vertices(v, components));
+                    (folded.m.vertices().iter()).any(|v| grounded[v.index()])
+                }
+            };
             let live = |vertices, entries| SymmetricBlock { vertices, entries };
             let signed = cuts.extract_then(components, stage, live, |a, stage| {
                 // `V` proves a scaling exists.
@@ -46,14 +54,21 @@ impl<T: Real, I: Index> Reduced<T, I> {
                         .and_then(|u| scaling::null_scaling(u, &a.entries.rows.diagonal))
                         .map_or_else(relax, Ok)
                 })
-                .map(|mut block| {
-                    // Pending across the pass over `V`: its degrees are counted again in `settle`, not held.
-                    if let Settling::Pending(folded) = &mut block {
-                        folded.degrees.take();
+                .and_then(|block| match block {
+                    Settling::Pending(folded)
+                        if folded.balance == Balance::Frustrated && !may_hide(&folded) =>
+                    {
+                        folded.frustrated(&RowSurplus).map(Settling::Settled)
                     }
-                    block
+                    Settling::Pending(mut folded) => {
+                        // Across the pass over `V`: its degrees are counted again once it settles, not held.
+                        folded.degrees.take();
+                        Ok(Settling::Pending(folded))
+                    }
+                    settled => Ok(settled),
                 })
             })?;
+            drop(grounded);
             // `u` freed before the column pass: only the certified set outlives the scaling.
             let read = nulls.into_inner().map(|(_, certified)| certified);
             let certified = LazyCell::new(|| {
@@ -114,7 +129,7 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
     }
 }
 
-/// Each block in turn, a folded one settled by [`Folded::settle`] on one pass over `V`'s columns, which none takes when none is folded. `stage` may stop it before that pass and before a settle, as [`Stage::block`](crate::Stage::block) checks, and counts each folded block once it settles.
+/// Each block in turn, the pending ones on one pass over `V`'s columns, which none takes when none is pending: a balanced one by [`Folded::settle`], a frustrated one by [`Folded::frustrated`]. `stage` may stop it before that pass and before a settle, as [`Stage::block`](crate::Stage::block) checks, and counts each folded block once it settles.
 fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     settling: Cut<'p, I, T, Settling<'p, T, I>>,
@@ -127,10 +142,15 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     let folds = blocks.iter().any(|b| matches!(b, Settling::Pending(_)));
     let n = if folds { v.n() } else { 0 };
     let (mut block_of, mut factor) = (vec![I::max_value(); n], vec![0.0; n]);
+    let mut frustrated = vec![false; blocks.len()];
     for (c, block) in blocks.iter().enumerate() {
-        let Settling::Pending(Folded { m: block, .. }) = block else {
+        let Settling::Pending(Folded {
+            m: block, balance, ..
+        }) = block
+        else {
             continue;
         };
+        frustrated[c] = *balance == Balance::Frustrated;
         for (slot, vertex) in block.vertices().iter().enumerate() {
             block_of[vertex.index()] = I::from_index(c);
             factor[vertex.index()] = widen(block.factor(slot));
@@ -157,6 +177,11 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                 };
                 match (end(column.a, column.v_a), end(column.b, column.v_b)) {
                     (Some((a, c, u_a)), Some((b, c_b, u_b))) if c == c_b => {
+                        // As if folded: at most the row's surplus, which also has what parallel columns cancel.
+                        let u_b = match frustrated[c] {
+                            true => u_b.copysign(-u_a),
+                            false => u_b,
+                        };
                         let p = u_a + u_b;
                         surplus[a] += w(u_a, p);
                         surplus[b] += w(u_b, p);
@@ -189,9 +214,12 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
         rho,
     };
     settling.try_map(|c, block| match block {
-        Settling::Pending(folded) => stage.block(folded.m.vertices().len(), |_| {
-            folded.settle((ones[c], trace[c]), &gram)
-        }),
+        Settling::Pending(folded) => {
+            stage.block(folded.m.vertices().len(), |_| match folded.balance {
+                Balance::Balanced => folded.settle((ones[c], trace[c]), &gram),
+                Balance::Frustrated => folded.frustrated(&gram),
+            })
+        }
         Settling::Settled(block) => Ok(block),
     })
 }
@@ -216,18 +244,13 @@ where
     Ratio<P>: Into<P>,
 {
     let (n, coupled) = (v.n(), components.coupled.len());
-    // Lone and dead vertices share one doomed label: each is dead or definite, never a candidate.
-    let mut component = vec![I::from_index(coupled); n];
+    let component = component_of(n, components);
+    // Lone and dead vertices are dead or definite, never a candidate.
     let mut doomed = vec![false; coupled + 1];
     doomed[coupled] = true;
-    let mut lowest = Vec::with_capacity(coupled);
-    for k in 0..coupled {
-        let vertices = components.component(k);
-        vertices
-            .iter()
-            .for_each(|v| component[v.index()] = I::from_index(k));
-        lowest.push(vertices.iter().min().copied());
-    }
+    let lowest: Vec<Option<I>> = (0..coupled)
+        .map(|k| components.component(k).iter().min().copied())
+        .collect();
     let mut alive = coupled;
     let tolerance = widen(T::epsilon()).sqrt();
     let mut forest = Forest::<I, P>::new(n);
@@ -260,6 +283,36 @@ where
         .collect();
     certified.sort_unstable();
     (u, certified)
+}
+
+/// Each of `n` vertices' coupled component, lone and dead ones sharing the label past the last.
+fn component_of<T: Real, I: Index>(n: usize, components: &Components<I, T>) -> Vec<I> {
+    let coupled = components.coupled.len();
+    let mut component = vec![I::from_index(coupled); n];
+    for k in 0..coupled {
+        let vertices = components.component(k).iter();
+        vertices.for_each(|v| component[v.index()] = I::from_index(k));
+    }
+    component
+}
+
+/// Per vertex, whether a column that couples nothing ends there, and so states a ground: its other end is zero, or their cell cancelled and left them in two components.
+fn grounded_vertices<T: Real, J: PrimInt, I: Index>(
+    v: FactorWidth2<'_, T, J>,
+    components: &Components<I, T>,
+) -> Vec<bool> {
+    let component = component_of(v.n(), components);
+    let mut grounded = vec![false; v.n()];
+    v.for_each_column::<I>(
+        #[inline(always)]
+        |column| {
+            if !column.zero_weight() && coupling(&column, &component).is_none() {
+                grounded[column.a.index()] |= column.v_a != T::zero();
+                grounded[column.b.index()] |= column.v_b != T::zero();
+            }
+        },
+    );
+    grounded
 }
 
 /// A column's component when both ends are nonzero in it.

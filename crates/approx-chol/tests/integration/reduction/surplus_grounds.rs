@@ -425,3 +425,73 @@ fn short_cycle_miss_in_a_large_block_is_reported(#[case] miss: f64, #[case] repo
     let any = !factor.clamps().is_empty() || block.grounding_unproven();
     assert_eq!(any, reported);
 }
+
+/// A hub joined to 1000 leaves, a ground stated at it of `ratio` of its row, and two leaves joined with the opposite sign, weaker still: the row's residue is within the band of its 1000 entries, yet without the ground `x₀` is thousands of times too large (#637).
+#[rstest]
+fn a_frustrated_hub_keeps_its_stated_ground(#[values(false, true)] bipartite: bool) {
+    fn solves<T: Real>(ratio: f64, bipartite: bool) {
+        let leaves = 1000u32;
+        let ground = ratio * f64::from(leaves);
+        let weak = T::from((1e-4 * ground).sqrt()).unwrap();
+        let (one, zero) = (T::one(), T::zero());
+        // Hub and one leaf left, the other leaves right; the two left ends share a right leaf with a positive cycle.
+        let star = (0..leaves).map(|right| (0, right, one, -one));
+        let (a, mut b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = star
+            .chain([
+                (0, 0, T::from(ground.sqrt()).unwrap(), zero),
+                (1, 0, weak, weak),
+                (1, 1, weak, -weak),
+            ])
+            .collect();
+        let n = leaves as usize + 2;
+        let factor: ApproxInverse<T> = match bipartite {
+            true => {
+                let left = FactorWidth1::valued(2, &a, &x).unwrap();
+                let right = FactorWidth1::valued(leaves as usize, &b, &y).unwrap();
+                factorize(BipartiteFactorWidth2::new(left, right).unwrap())
+            }
+            false => {
+                b.iter_mut().for_each(|b| *b += 2);
+                factorize(FactorWidth2::new(n, (&a, &x), (&b, &y)).unwrap())
+            }
+        }
+        .unwrap();
+        let mut b = vec![zero; n];
+        b[0] = one;
+        // The frustration's own energy is `1e-4` of the ground's.
+        let x = factor.solve(&b).unwrap()[0].to_f64().unwrap() * ground;
+        assert!((x - 1.0).abs() < 1e-3, "{ratio:e}: {x}");
+    }
+    for ulps in [20.0, 900.0, 1100.0] {
+        solves::<f64>(ulps * f64::EPSILON, bipartite);
+        solves::<f32>(ulps * f64::from(f32::EPSILON), bipartite);
+    }
+}
+
+/// Two ways to state a ground that a frustrated block's rows do not tell from rounding, with no zero in `V`, or with few entries a row: two columns that cancel across to an isolated vertex, and a ground beside a row clamped by more.
+#[test]
+fn a_frustrated_block_keeps_a_ground_its_rows_hide() {
+    // `x₀` over `1/ground`, off by the frustration's `1e-4` of it; its positive edge joins leaves 1 and 2.
+    fn response(n: u32, columns: &[(u32, u32, f64, f64)], leaves: u32, ground: f64) -> f64 {
+        let weak = (1e-4 * ground).sqrt();
+        let star = (1..=leaves).map(|leaf| (0, leaf, 1.0, -1.0));
+        let all = star
+            .chain(columns.iter().copied())
+            .chain([(1, 2, weak, weak)]);
+        let (a, b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = all.collect();
+        let gram = FactorWidth2::new(n as usize, (&a, &x), (&b, &y)).unwrap();
+        let mut e = vec![0.0; n as usize];
+        e[0] = 1.0;
+        factorize(gram).unwrap().solve(&e).unwrap()[0] * ground
+    }
+    let ground = 1000.0 * 100.0 * f64::EPSILON;
+    let half = (ground / 2.0).sqrt();
+    let columns = [(0, 1001, half, half), (0, 1001, half, -half)];
+    let cancelling = response(1002, &columns, 1000, ground);
+    let ground: f64 = 3.0 * 5e-11;
+    let columns = [(1, 3, 1.0, -(1.0 + 1e-10)), (0, 1, ground.sqrt(), 0.0)];
+    let clamped = response(4, &columns, 3, ground);
+    for (label, x) in [("cancelling", cancelling), ("clamped", clamped)] {
+        assert!((x - 1.0).abs() < 1e-2, "{label}: {x}");
+    }
+}
