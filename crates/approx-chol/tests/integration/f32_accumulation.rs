@@ -1,9 +1,7 @@
 //! Kept vertices joined or grounded through many eliminated ones: nothing is sampled, so an `f32` factor owes the solution to `f32`'s rounding, whatever the degree (#631).
 
 use approx_chol::input::{BipartiteFactorWidth2, FactorWidth1, Input, Laplacian};
-use approx_chol::{
-    ApproxInverse, Config, FrustratedRoute, Real, ScalingPolicy, SchurMode, Threads,
-};
+use approx_chol::{ApproxInverse, Config, FrustratedRoute, Real, ScalingPolicy, Threads};
 use rstest::rstest;
 
 use crate::common::build::factorize_with;
@@ -12,6 +10,7 @@ use crate::common::entry::{cast_all, csr_factor};
 use crate::common::graph::{Edge, Graph};
 use crate::common::solve::Solve;
 use crate::common::sparse::Sparse;
+use crate::common::threads::BUDGETS;
 
 /// Paths or stars onto the kept vertices; a running `f32` sum of their equal shares is off by `1e-4` here, by `1e-2` at `10^6`.
 const DEGREE: usize = 10_000;
@@ -171,7 +170,6 @@ fn a_solves_sum_onto_a_hub_does_not_drift(
 #[case::several_leaves(320_000)]
 fn an_eliminations_sum_onto_a_hub_does_not_drift(#[case] workers: u32) {
     let config = Config {
-        complement: SchurMode::Exact,
         exact_max_dim: 4000,
         ..Config::default()
     };
@@ -188,12 +186,14 @@ fn an_eliminations_sum_onto_a_hub_does_not_drift(#[case] workers: u32) {
     assert!(off < rounding, "off by {off:.3e}");
 
     let turned: Vec<f32> = b.iter().map(|b| -0.3 * b).collect();
-    let mut both: Vec<[f32; 2]> = b.iter().zip(&turned).map(|(&b, &t)| [b, t]).collect();
-    narrow
-        .apply(&mut both[..], Threads::Count(4.try_into().unwrap()))
-        .unwrap();
-    let turned = narrow.solve(&turned).unwrap();
-    assert!((both.iter().zip(x.iter().zip(&turned))).all(|(both, (&x, &t))| *both == [x, t]));
+    let pairs =
+        |a: &[f32], b: &[f32]| -> Vec<_> { a.iter().zip(b).map(|(&a, &b)| [a, b]).collect() };
+    let alone = pairs(&x, &narrow.solve(&turned).unwrap());
+    for threads in BUDGETS {
+        let mut both = pairs(&b, &turned);
+        narrow.apply(&mut both[..], threads).unwrap();
+        assert!(both == alone, "{threads:?}");
+    }
 }
 
 fn panel<T: Real>(worker: &[u32], firm: &[u32], config: Config) -> ApproxInverse<T> {

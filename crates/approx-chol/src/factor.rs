@@ -860,9 +860,8 @@ mod storage {
             };
             assert_eq!(blocks.len(), 2);
             for (k, block) in blocks.iter().enumerate() {
-                let forward = block.elimination.as_deref();
-                let forward = forward.map(|elimination| elimination.scratch_cells() > 0);
-                assert_eq!(forward, eliminates.then_some(true));
+                assert_eq!(block.elimination.is_some(), eliminates);
+                assert!((block.elimination.iter()).all(|e| e.scratch_cells() > 0));
                 assert!(factor.order.slots(k).gather_cells() > 0);
                 assert!(block.cholesky.scratch_cells() > 0);
             }

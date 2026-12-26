@@ -574,7 +574,7 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
         pinned: Option<usize>,
         stack: &mut MemStack,
     ) {
-        (self.runs).with_cells(y, stack, |y, cells| self.forward(y, cells));
+        (self.runs).with_cells(y, stack, |y, cells, _| self.forward(y, cells));
         if let Some(pinned) = pinned {
             y[pinned] = V::zero();
         }
@@ -590,8 +590,7 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
             runs,
         } = self;
         let mut end = 0;
-        for (steps, cell) in runs.parts(0..headers.len()) {
-            let next = steps.end;
+        runs.over(0..headers.len(), y, cells, |steps, y| {
             for header in &headers[steps] {
                 let span = end..end + header.len.index();
                 end = span.end;
@@ -610,15 +609,7 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
                 }
                 y[header.vertex.index()] = pivot.mul(header.inverse_degree);
             }
-            if let Some(cell) = cell {
-                runs.end(cell, y, cells);
-                let vertex = runs.summed()[cell];
-                if headers[next].vertex == vertex {
-                    let [sum, error] = cells[cell];
-                    y[vertex.index()] = sum.add(error);
-                }
-            }
-        }
+        });
     }
 
     #[inline(always)]

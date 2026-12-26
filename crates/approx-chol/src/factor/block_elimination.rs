@@ -28,7 +28,7 @@ pub(super) struct BlockElimination<T, I> {
     #[cfg_attr(feature = "serde", serde(skip))]
     leaves: Box<[usize]>,
     /// The forward's, over all rows: a leaf ends those among its own.
-    #[cfg_attr(feature = "serde", serde(skip, default = "Runs::default"))]
+    #[cfg_attr(feature = "serde", serde(skip))]
     runs: Runs<I>,
 }
 
@@ -71,12 +71,13 @@ impl<T: Real, I: Index> BlockElimination<T, I> {
         self.inv_pivot.len()
     }
 
-    /// Cells the forward takes from a solve's stack, freed before `reduced` runs: the runs', and past a single leaf one sum per kept row, for each leaf.
+    /// Cells the forward takes from a solve's stack, freed before `reduced` runs: the runs', and past a single leaf each leaf's.
     pub(super) fn scratch_cells(&self) -> usize {
-        match self.leaves.len() - 1 {
-            1 => self.runs.scratch_cells(),
+        let leaves = match self.leaves.len() - 1 {
+            1 => 0,
             n_leaves => n_leaves * self.leaf_cells(),
-        }
+        };
+        self.runs.scratch_cells() + leaves
     }
 
     /// Cells a leaf of several sums in: one per kept row, then its runs'.
@@ -102,7 +103,7 @@ impl<T: Real, I: Index> BlockElimination<T, I> {
         self.backward(eliminated, kept, threads);
     }
 
-    /// A single leaf subtracts `(D_e⁻¹ C)_ek b_e` from each `b_k` in ascending `e`; past it, each leaf sums those terms from zero and each `b_k` adds its leaves' sums in leaf order: the same bits under any threads.
+    /// A single leaf subtracts `(D_e⁻¹ C)_ek b_e` from each `b_k` in ascending `e`; past it, each leaf sums those terms from zero and each `b_k` adds its leaves' sums in leaf order, or is added to them where its sums move: the same bits under any threads.
     fn forward<V: Batch<T>>(
         &self,
         b: &[V],
@@ -116,59 +117,39 @@ impl<T: Real, I: Index> BlockElimination<T, I> {
             runs,
             ..
         } = self;
-        // Each vertex whose sums move has its whole sum left in its cell's first half.
         let scatter = |rows: Range<usize>, sums: &mut [V], cells: &mut [[V; 2]]| {
-            for (rows, cell) in runs.parts(rows) {
+            runs.over(rows, sums, cells, |rows, sums| {
                 for e in rows {
                     for (k, &c) in c.row(e) {
                         sums[k] = sums[k].sub(b[e].mul(c));
                     }
                 }
-                if let Some(cell) = cell {
-                    runs.end(cell, sums, cells);
-                }
-            }
-            for cell in 0..cells.len() {
-                runs.end(cell, sums, cells);
-                let [sum, error] = &mut cells[cell];
-                *sum = sum.add(*error);
-            }
+            });
+            runs.close(sums, cells);
         };
         let n_leaves = bounds.len() - 1;
-        if n_leaves == 1 {
-            return runs.with_cells(kept, stack, |kept, cells| {
-                scatter(0..b.len(), kept, cells);
-                for (k, [sum, _]) in runs.summed().iter().zip(cells) {
-                    kept[k.index()] = *sum;
+        runs.with_cells(kept, stack, |kept, cells, stack| {
+            if n_leaves == 1 {
+                return scatter(0..b.len(), kept, cells);
+            }
+            let (n_kept, leaf_cells) = (self.n_kept(), self.leaf_cells());
+            let (mut leaves, _) = stack.make_with(n_leaves * leaf_cells, |_| V::zero());
+            threads.for_each_chunk(Chunks::equal(&mut leaves, n_leaves), 1, |first, leaves| {
+                for (l, leaf) in (first..).zip(leaves.into_values().chunks_mut(leaf_cells)) {
+                    let (sums, cells) = leaf.split_at_mut(n_kept);
+                    scatter(bounds[l]..bounds[l + 1], sums, cells.as_chunks_mut().0);
                 }
             });
-        }
-        let (n_kept, leaf_cells) = (self.n_kept(), self.leaf_cells());
-        let (mut leaves, _) = stack.make_with(self.scratch_cells(), |_| V::zero());
-        threads.for_each_chunk(Chunks::equal(&mut leaves, n_leaves), 1, |first, leaves| {
-            for (l, leaf) in (first..).zip(leaves.into_values().chunks_mut(leaf_cells)) {
-                let (sums, cells) = leaf.split_at_mut(n_kept);
-                scatter(bounds[l]..bounds[l + 1], sums, cells.as_chunks_mut().0);
-            }
-        });
-        let leaves = leaves.chunks(leaf_cells).map(|leaf| leaf.split_at(n_kept));
-        let add = |first: usize, b_ks: &mut [V]| {
-            for (sums, _) in leaves.clone() {
-                for (b_k, &s) in b_ks.iter_mut().zip(&sums[first..]) {
-                    *b_k = b_k.add(s);
+            let add = |first: usize, b_ks: &mut [V]| {
+                for leaf in leaves.chunks(leaf_cells) {
+                    for (b_k, &s) in b_ks.iter_mut().zip(&leaf[first..n_kept]) {
+                        *b_k = b_k.add(s);
+                    }
                 }
-            }
-            let summed = runs.summed();
-            let place = |k: usize| summed.partition_point(|v| v.index() < k);
-            for cell in place(first)..place(first + b_ks.len()) {
-                let b_k = &mut b_ks[summed[cell].index() - first];
-                // Last, as it may be as large as the leaves' sums together.
-                *b_k = b_k.add(
-                    (leaves.clone()).fold(V::zero(), |sum, (_, cells)| sum.add(cells[2 * cell])),
-                );
-            }
-        };
-        threads.for_each_chunk(kept, (1 << LEAF_BITS) / n_leaves + 1, add);
+            };
+            threads.for_each_chunk(&mut *kept, (1 << LEAF_BITS) / n_leaves + 1, add);
+            runs.close(kept, cells);
+        });
     }
 
     /// `x_e = D_e⁻¹ b_e − D_e⁻¹ C x_k` by eliminated row, split as [`Threads::per_task`] says past one grain of multiply-adds.
@@ -204,7 +185,7 @@ fn splits<T: Real, I: Index>(cross: &Rows<T, I>) -> bool {
     cross.nnz() > 1 << MULTIPLY_ADD_GRAIN_BITS
 }
 
-/// Row bounds of the forward's leaves: a single leaf unless the passes split, else each but the last reaching `max(16·cells, 2^LEAF_BITS)`, so adding the leaves' `cells` each costs at most a sixteenth; a block of `16·cells ≥ nnz` keeps one leaf, its forward serial.
+/// Row bounds of the forward's leaves: a single leaf unless the passes split, else each but the last reaching `max(16·cells, 2^LEAF_BITS)`, so adding the leaves' `cells` each costs at most a sixteenth, and `nnz` over [`longest_run`], so the sum over leaves is no longer than a run; a block of `16·cells ≥ nnz` keeps one leaf, its forward serial.
 fn leaves<T: Real, I: Index>(cross: &Rows<T, I>, cells: usize) -> Box<[usize]> {
     let n = cross.n_rows();
     if !splits(cross) {

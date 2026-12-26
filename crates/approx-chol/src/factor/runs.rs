@@ -19,6 +19,8 @@ pub(super) struct Runs<I> {
 struct RunEnd<I> {
     row: I,
     cell: I,
+    /// The row reads the vertex, whose whole sum comes back.
+    read: bool,
 }
 
 /// The most additions in one running sum times the scalar's `ε`: more additions than any factor has in `f64`. Runs of up to 2048 still gave PCG `f64`'s iterations beside a hub of 500,000 neighbors.
@@ -67,22 +69,25 @@ impl<I: Index> Runs<I> {
         if summed.is_empty() {
             return Self::default();
         }
-        let mut cells = vec![None; n];
+        // One past each vertex's cell, zero where its sum never moves.
+        let mut cells = times;
+        cells.fill(I::zero());
         for (cell, v) in summed.iter().enumerate() {
-            cells[v.index()] = Some(cell);
+            cells[v.index()] = I::from_index(cell + 1);
         }
+        let cell_of = |v: &I| cells[v.index()].index().checked_sub(1);
         let (mut run, mut ends) = (vec![0; summed.len()], vec![]);
         for (row, (read, added)) in rows.enumerate() {
-            let mut end = |cell| {
+            let mut end = |cell, read| {
                 let (row, cell) = (I::from_index(row), I::from_index(cell));
-                ends.push(RunEnd { row, cell });
+                ends.push(RunEnd { row, cell, read });
             };
-            if let Some(cell) = read.and_then(|v| cells[v.index()]) {
-                end(cell);
+            if let Some(cell) = read.as_ref().and_then(cell_of) {
+                end(cell, true);
             }
-            for cell in added.iter().filter_map(|v| cells[v.index()]) {
+            for cell in added.iter().filter_map(cell_of) {
                 if run[cell] == most {
-                    end(cell);
+                    end(cell, false);
                     run[cell] = 0;
                 }
                 run[cell] += 1;
@@ -92,37 +97,49 @@ impl<I: Index> Runs<I> {
         Self { summed, ends }
     }
 
-    /// The vertices whose sums move, ascending: cell `i` is the `i`th's.
-    pub(super) fn summed(&self) -> &[I] {
-        &self.summed
-    }
-
-    /// `rows` cut where a run ends, each part with the cell whose run ends after it; none after the last.
+    /// `pass` over `rows`, stopped where a run ends; a vertex read there gets its whole sum back.
     #[inline(always)]
-    pub(super) fn parts(
+    pub(super) fn over<T: Real, V: Batch<T>>(
         &self,
         rows: Range<usize>,
-    ) -> impl Iterator<Item = (Range<usize>, Option<usize>)> + '_ {
-        let from = self
-            .ends
-            .partition_point(|end| end.row.index() < rows.start);
-        let ends = self.ends[from..].iter();
-        let ends = ends.take_while(move |end| end.row.index() < rows.end);
+        y: &mut [V],
+        cells: &mut [[V; 2]],
+        mut pass: impl FnMut(Range<usize>, &mut [V]),
+    ) {
+        let from = (self.ends).partition_point(|end| end.row.index() < rows.start);
+        let ends = self.ends[from..]
+            .iter()
+            .take_while(|end| end.row.index() < rows.end);
         let mut from = rows.start;
-        (ends.map(|end| (end.row.index(), Some(end.cell.index()))))
-            .chain([(rows.end, None)])
-            .map(move |(to, cell)| (replace(&mut from, to)..to, cell))
+        for (to, end) in (ends.map(|end| (end.row.index(), Some(end)))).chain([(rows.end, None)]) {
+            pass(replace(&mut from, to)..to, y);
+            if let Some(end) = end {
+                let left = self.end(end.cell.index(), y, cells);
+                if end.read {
+                    y[self.summed[end.cell.index()].index()] = left;
+                }
+            }
+        }
     }
 
-    /// The running sum of `cell`'s vertex in `y` added to its cell, and zero again.
+    /// The running sum of `cell`'s vertex in `y` added to its cell, and zero again; the whole sum.
     #[inline(always)]
-    pub(super) fn end<T: Real, V: Batch<T>>(&self, cell: usize, y: &mut [V], cells: &mut [[V; 2]]) {
+    fn end<T: Real, V: Batch<T>>(&self, cell: usize, y: &mut [V], cells: &mut [[V; 2]]) -> V {
         let [sum, error] = &mut cells[cell];
         two_sum_into(
             sum,
             error,
             replace(&mut y[self.summed[cell].index()], V::zero()),
         );
+        sum.add(*error)
+    }
+
+    /// Every vertex's whole sum back in `y`, where no row read it.
+    #[inline(always)]
+    pub(super) fn close<T: Real, V: Batch<T>>(&self, y: &mut [V], cells: &mut [[V; 2]]) {
+        for (cell, v) in self.summed.iter().enumerate() {
+            y[v.index()] = self.end(cell, y, cells);
+        }
     }
 
     /// Cells [`with_cells`](Self::with_cells) takes: a sum and its error per vertex whose sum moves.
@@ -130,20 +147,20 @@ impl<I: Index> Runs<I> {
         2 * self.summed.len()
     }
 
-    /// `pass` over `y` and the runs' cells, each opened by its vertex's own `y`: a hub's may be as large as all it adds, and would round every addition of its first run.
+    /// `pass` over `y`, the runs' cells and the rest of `stack`. Each cell opens with its vertex's own `y`: a hub's may be as large as all it adds, and would round every addition of its first run.
     #[inline(always)]
     pub(super) fn with_cells<T: Real, V: Batch<T>>(
         &self,
         y: &mut [V],
         stack: &mut MemStack,
-        pass: impl FnOnce(&mut [V], &mut [[V; 2]]),
+        pass: impl FnOnce(&mut [V], &mut [[V; 2]], &mut MemStack),
     ) {
         // An empty array would still ask the stack for its alignment.
         if self.summed.is_empty() {
-            return pass(y, &mut []);
+            return pass(y, &mut [], stack);
         }
         let mut own = |cell: usize| replace(&mut y[self.summed[cell].index()], V::zero());
-        let (mut cells, _) = stack.make_with(self.summed.len(), |cell| [own(cell), V::zero()]);
-        pass(y, &mut cells);
+        let (mut cells, rest) = stack.make_with(self.summed.len(), |cell| [own(cell), V::zero()]);
+        pass(y, &mut cells, rest);
     }
 }
