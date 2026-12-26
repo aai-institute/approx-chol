@@ -164,7 +164,7 @@ fn a_solves_sum_onto_a_hub_does_not_drift(
     }
 }
 
-/// Workers each at one hub firm and one of 3,000 others, 0.7 entering at each and leaving at the hub, its complement exact and dense: the elimination's sum onto the hub cancels its own right-hand side, whether in one leaf or in several under any threads (#687).
+/// Workers each at one of two hub firms and one of 3,000 others, 0.7 entering at each and leaving at its hub, the complement exact and dense: the elimination's sum onto a hub cancels its own right-hand side, whether in one leaf or in several under any threads (#687).
 #[rstest]
 #[case::one_leaf(32_000)]
 #[case::several_leaves(320_000)]
@@ -174,12 +174,16 @@ fn an_eliminations_sum_onto_a_hub_does_not_drift(#[case] workers: u32) {
         ..Config::default()
     };
     let worker: Vec<u32> = (0..workers).flat_map(|w| [w, w]).collect();
-    let firm: Vec<u32> = (0..workers).flat_map(|w| [0, 1 + w % 3000]).collect();
+    let hub = |w: u32| w / 3000 % 2;
+    let firm: Vec<u32> = (0..workers).flat_map(|w| [hub(w), 2 + w % 3000]).collect();
     let narrow: ApproxInverse<f32> = panel(&worker, &firm, config);
     let wide: ApproxInverse = panel(&worker, &firm, config);
     let mut b = vec![0.7f32; workers as usize];
-    b.push(0.7 * workers as f32);
-    b.resize(workers as usize + 3001, 0.0);
+    b.resize(workers as usize + 3002, 0.0);
+    for at in [0, 1] {
+        let staff = (0..workers).filter(|&w| hub(w) == at).count();
+        b[(workers + at) as usize] = 0.7 * staff as f32;
+    }
     let x = narrow.solve(&b).unwrap();
     let off = max_abs_diff(&cast_all(&x), &wide.solve(&cast_all(&b)).unwrap());
     let rounding = f64::from(f32::EPSILON) * f64::from(workers);
@@ -193,6 +197,12 @@ fn an_eliminations_sum_onto_a_hub_does_not_drift(#[case] workers: u32) {
         let mut both = pairs(&b, &turned);
         narrow.apply(&mut both[..], threads).unwrap();
         assert!(both == alone, "{threads:?}");
+    }
+    #[cfg(feature = "serde")]
+    {
+        let saved = postcard::to_stdvec(&narrow).unwrap();
+        let loaded: ApproxInverse<f32> = postcard::from_bytes(&saved).unwrap();
+        assert_eq!(loaded.solve(&b).unwrap(), x);
     }
 }
 
