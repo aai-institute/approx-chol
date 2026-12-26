@@ -7,13 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-26
+
 ### Fixed
 
-- Python: long calls on small matrices release the GIL, so other threads run and Ctrl-C stops a build: exact builds, a large `split` or scaling budget, solves of many columns, and pickling. ([#460])
-- An approximate factor's `f32` solve no longer drifts with a vertex's degree, though a grounded bipartite block's still may; its `scratch` grows by two values a column for each vertex that sums more than 128 others. ([#654])
-- A dense factor of a floating block pins its heaviest vertex, not its last or most scaled: beside a hub, `f32` solves could be off by more than the solution itself. Building blocks of up to a few dozen vertices takes up to 10% longer. ([#687])
-- A solve of a floating block with spread scales keeps its smallest entries: at the most scaled vertex they could lose most of their digits. ([#688])
-- An approximate factor of a floating block pins its heaviest vertex, not its last or most scaled: beside a hub or a very light vertex, `f32` solves could be off by more than the solution itself. Such factors change. ([#691])
+- `f32` solves no longer drift beside a vertex of high degree or a very light one, except in a grounded bipartite block. Factors of floating blocks change; small ones take up to 10% longer to build, and `scratch` may grow slightly. ([#654], [#687], [#691])
+- Solves with widely spread scales keep their smallest entries. ([#688])
+- Python: long calls on small matrices release the GIL, so other threads run and Ctrl-C works. ([#460])
 
 ## [0.11.2] - 2026-12-25
 
