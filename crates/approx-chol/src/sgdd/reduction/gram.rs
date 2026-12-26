@@ -80,11 +80,11 @@ impl<T: Real, I: Index> Reduced<T, I> {
         })
     }
 }
-/// Summed from `V`'s columns, with what one-ended and cancelling columns state and the components whose cycles `V` certifies.
+/// Summed from `V`'s columns, with the grounds they state and the components whose cycles `V` certifies.
 struct GramSurplus<'a, I, F> {
     /// Each row's `(M1)_i`.
     surplus: &'a [f64],
-    /// Each row's ground stated by one-ended and cancelling columns.
+    /// Each row's ground stated by columns that do not couple: one-ended, or, in a balanced block, cancelling others of their cell.
     stated: &'a [f64],
     /// Sorted lowest vertices of certified components, built on first use.
     certified: &'a LazyCell<Vec<I>, F>,
@@ -157,7 +157,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
         }
     }
     let mut surplus = vec![0.0f64; n];
-    // One-ended columns, and a balanced block's that cancel others: data, not a cancelling row sum.
+    // Data, not a cancelling row sum.
     let mut stated = vec![0.0f64; n];
     // `ε·1ᵀM1` and `ε·tr M` per block, a frustrated one's unused.
     let (mut ones, mut trace) = (vec![0.0f64; blocks.len()], vec![0.0f64; blocks.len()]);
@@ -177,7 +177,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                 };
                 match (end(column.a, column.v_a), end(column.b, column.v_b)) {
                     (Some((a, c, u_a)), Some((b, c_b, u_b))) if c == c_b => {
-                        // As if folded: at most the row's surplus, which also has what parallel columns cancel.
+                        // As if folded, so none reads as cancelling below: at most the row's surplus, which also has what parallel columns cancel.
                         let u_b = match frustrated[c] {
                             true => u_b.copysign(-u_a),
                             false => u_b,
