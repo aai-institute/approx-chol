@@ -163,36 +163,42 @@ fn a_solves_sum_onto_a_hub_does_not_drift(
     }
 }
 
-/// Workers each at one of two hub firms and one of 3,000 others, 0.7 entering at each and leaving at its hub, the complement exact and dense: the solve leaves its rounding at the pinned firm, and must not at a light one, which it would move by all the hubs' (#687).
+/// Workers each at one of two hub firms and one of 300 others, 0.7 entering at each and leaving at its hub, the complement dense: the hubs' rounding flows to the pinned firm, and must not to a light one (#687). The last firm's `f` is one, or past `1/√ε`.
 #[rstest]
-#[case::one_leaf(32_000)]
-#[case::several_leaves(320_000)]
-fn a_dense_solve_beside_a_hub_does_not_drift(#[case] workers: u32) {
-    let config = Config {
-        exact_max_dim: 4000,
-        ..Config::default()
-    };
-    let worker: Vec<u32> = (0..workers).flat_map(|w| [w, w]).collect();
-    let hub = |w: u32| w / 3000 % 2;
-    let firm: Vec<u32> = (0..workers).flat_map(|w| [hub(w), 2 + w % 3000]).collect();
-    let narrow: ApproxInverse<f32> = panel(&worker, &firm, config);
-    let wide: ApproxInverse = panel(&worker, &firm, config);
-    let mut b = vec![0.7f32; workers as usize];
-    b.resize(workers as usize + 3002, 0.0);
+fn a_dense_solve_beside_a_hub_does_not_drift(
+    // One leaf of the elimination, and several.
+    #[values(32_000, 320_000)] workers: usize,
+    #[values(1.0, 1.0 / 8192.0)] last: f32,
+) {
+    let hub = |w: usize| w / 300 % 2;
+    let worker: Vec<u32> = (0..2 * workers as u32).map(|k| k / 2).collect();
+    let firm: Vec<u32> = (0..workers)
+        .flat_map(|w| [hub(w) as u32, 2 + (w % 300) as u32])
+        .collect();
+    let mut b = vec![0.7f32; workers];
+    b.resize(workers + 302, 0.0);
     for at in [0, 1] {
         let staff = (0..workers).filter(|&w| hub(w) == at).count();
-        b[(workers + at) as usize] = 0.7 * staff as f32;
+        b[workers + at] = -0.7 * staff as f32;
     }
-    let x = narrow.solve(&b).unwrap();
+    let x = dense_panel::<f32>(&worker, &firm, last).solve(&b).unwrap();
+    let wide = dense_panel(&worker, &firm, f64::from(last));
     let off = max_abs_diff(&cast_all(&x), &wide.solve(&cast_all(&b)).unwrap());
-    let rounding = f64::from(f32::EPSILON) * f64::from(workers);
-    assert!(off < rounding, "off by {off:.3e}");
+    assert!(off < 1e-3, "off by {off:.3e}");
 }
 
-fn panel<T: Real>(worker: &[u32], firm: &[u32], config: Config) -> ApproxInverse<T> {
-    let n = |ids: &[u32]| ids.iter().max().unwrap() + 1;
-    let workers = FactorWidth1::new(n(worker) as usize, worker).unwrap();
-    let firms = FactorWidth1::new(n(firm) as usize, firm).unwrap();
-    let gram = BipartiteFactorWidth2::new(workers, firms).unwrap();
-    factorize_with(gram, config, ScalingPolicy::default()).unwrap()
+/// The panel's factor, firm 301's column valued `last`.
+fn dense_panel<T: Real>(worker: &[u32], firm: &[u32], last: T) -> ApproxInverse<T> {
+    let config = Config {
+        exact_max_dim: 400,
+        ..Config::default()
+    };
+    let x = vec![T::one(); worker.len()];
+    let value = |&firm: &u32| if firm == 301 { -last } else { -T::one() };
+    let y: Vec<T> = firm.iter().map(value).collect();
+    let gram = BipartiteFactorWidth2::new(
+        FactorWidth1::valued(worker.len() / 2, worker, &x).unwrap(),
+        FactorWidth1::valued(302, firm, &y).unwrap(),
+    );
+    factorize_with(gram.unwrap(), config, ScalingPolicy::default()).unwrap()
 }
