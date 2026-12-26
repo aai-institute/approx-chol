@@ -380,9 +380,9 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         Ok((self.m).block(self.balance, grounding, self.vector, self.clamped))
     }
 
-    /// Whether a ground [`Surplus::stated`] keeps may sit within its row's own band, wider for the row's entries.
+    /// Whether a ground [`Surplus::stated`] keeps may read as rounding on its row, whose band widens with its entries and gives way to the clamp.
     fn hides_grounds(&self) -> bool {
-        self.vector.widens(self.rows.diagonal.len() - 1)
+        self.clamped > 0.0 || self.vector.widens(self.rows.diagonal.len() - 1)
     }
 
     /// A frustrated `M`, definite without a ground, keeping none of its rounding: each row's residue past its band, and within it what `surplus` states past the band of no entry, which on a row of many a residue does not tell from rounding (#637).
@@ -398,23 +398,19 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             (past, Some((stated, columns))) => {
                 let residues = row_surplus(&self.rows);
                 let past = |i: usize| past.as_ref().is_some_and(|past| past[i]);
-                let grounds: Vec<Option<T>> = (0..stated.len())
-                    .map(|i| match past(i) {
-                        true => residues.edge(i),
-                        false => columns.edge(i).filter(|_| stated[i]),
-                    })
-                    .collect();
-                let kept: Vec<bool> = grounds.iter().map(Option::is_some).collect();
-                let grounds = grounds.into_iter().map(|s| s.unwrap_or(T::zero()));
-                Grounding::of(grounds.collect()).kept(Some(&kept))
+                let ground = |i: usize| match past(i) {
+                    true => residues.edge(i),
+                    false => columns.edge(i).filter(|_| stated[i]),
+                };
+                let n = stated.len();
+                let grounds = (0..n).map(|i| ground(i).unwrap_or(T::zero())).collect();
+                // Every other row is zero already.
+                Grounding::of(grounds).kept(Some(&vec![true; n]))
             }
         };
         self.degrees.take();
-        let Self {
-            m, vector, clamped, ..
-        } = self;
-        let grounding = grounding.map_err(|i| out_of_range(m.vertices(), i))?;
-        Ok(m.block(Balance::Frustrated, grounding, vector, clamped))
+        let grounding = grounding.map_err(|i| out_of_range(self.m.vertices(), i))?;
+        Ok((self.m).block(Balance::Frustrated, grounding, self.vector, self.clamped))
     }
 
     /// `(ε·1ᵀM1, ε·tr M)` from `M`'s rows, `1ᵀM1 = tr M − Σ|offdiag(M)|`, so `tr M` cannot overflow.
