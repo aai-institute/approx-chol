@@ -9,7 +9,7 @@ use num_traits::PrimInt;
 use super::partition::Partition;
 use super::{Entries, LonePivot, Partitioned, PrincipalBlocks, RowSums};
 use crate::diagonal_in_range;
-use crate::input::{BipartiteFactorWidth2, FactorWidth2, Side};
+use crate::input::{FactorWidth2, Side};
 use crate::sgdd::block::Grounding;
 use crate::sgdd::forest::Forest;
 use crate::sgdd::scaling::Scaling;
@@ -17,141 +17,77 @@ use crate::sgdd::within_band;
 use crate::storage::{OffDiagonal, Rows, UpperAdjacency};
 use crate::{narrow, widen, BuildError, Index, Real, Threads};
 
-/// How a shape's summed cells are stored, and its components found from them.
-pub(in crate::sgdd) trait AdjacencyLayout {
-    type Adjacency<T: Real, I: Index>: PrincipalBlocks<T, I, Block = OffDiagonal<T, I>> + Sync;
-
-    /// The summed cells and their components, the same under any `threads`.
-    fn sum<T: Real, J: PrimInt + Sync, I: Index>(
-        self,
-        v: FactorWidth2<'_, T, J>,
-        threads: Threads,
-    ) -> Result<Partitioned<Self::Adjacency<T, I>, I>, BuildError>;
-
-    /// Each vertex's `Σ_j |a_ij|`, read from the summed cells as every `Σ_j |a_ij|` is.
-    fn abs_sums<T: Real, I: Index>(a: &Self::Adjacency<T, I>) -> Vec<f64>;
-}
-
-/// A general `V`'s cells: `A`'s strict upper triangle.
-#[derive(Clone, Copy, Debug)]
-pub(in crate::sgdd) struct StrictUpperTriangle;
-
-/// A bipartite `V`'s cells: the biadjacency `C` from the left part's rows.
-#[derive(Clone, Copy, Debug)]
-pub(in crate::sgdd) struct Biadjacency {
-    n_left: usize,
-    onto: Onto,
-}
-
 /// The side each bipartite block's Schur complement is onto; the other is eliminated first.
 #[derive(Clone, Copy, Debug)]
-enum Onto {
+pub(in crate::sgdd) enum Onto {
     /// The smaller, the right on a tie, so the larger is eliminated.
     Smaller,
     /// This side.
     Given(Side),
 }
 
-impl Biadjacency {
-    /// `v`'s own left part, so the layout and the columns it sums never disagree.
-    pub(in crate::sgdd) fn of<T: Real, J: PrimInt>(v: &FactorWidth2<'_, T, J>) -> Option<Self> {
-        let onto = Onto::Smaller;
-        v.n_left().map(|n_left| Self { n_left, onto })
-    }
-
-    /// `input`'s own left part, each block's complement onto `kept`.
-    pub(in crate::sgdd) fn onto<T: Real, J: PrimInt>(
-        input: &BipartiteFactorWidth2<'_, T, J>,
-        kept: Side,
-    ) -> Self {
-        let n_left = input.vertices(Side::Left).end;
-        let onto = Onto::Given(kept);
-        Self { n_left, onto }
-    }
+/// `V`'s summed cells, cancelled ones dropped.
+enum Adjacency<T, I> {
+    /// `A`'s strict upper triangle.
+    General(UpperAdjacency<T, I>),
+    /// Across a bipartition, the biadjacency `C`: rows are `A`'s left vertices.
+    Bipartite { c: Rows<T, I>, onto: Onto },
 }
 
-/// `C` and the side each block's complement is onto.
-pub(in crate::sgdd) struct Oriented<T, I> {
-    c: Rows<T, I>,
-    onto: Onto,
-}
-
-impl AdjacencyLayout for StrictUpperTriangle {
-    type Adjacency<T: Real, I: Index> = UpperAdjacency<T, I>;
-
+impl<T: Real, I: Index> Adjacency<T, I> {
+    /// The summed cells and their components, the same under any `threads`; `onto` is read only across a bipartition.
     // Out of line, the Laplacian entry measured 3–4% slower: the same work, laid out worse.
     #[inline(always)]
-    fn sum<T: Real, J: PrimInt + Sync, I: Index>(
-        self,
+    fn sum<J: PrimInt + Sync>(
         v: FactorWidth2<'_, T, J>,
-        _: Threads,
-    ) -> Result<Partitioned<UpperAdjacency<T, I>, I>, BuildError> {
-        let mut sets = Forest::<I, ()>::new(v.n());
-        let rows = cells::upper::<T, J, I>(v, |i, j| sets.union(i, j))?;
-        Ok(Partitioned {
-            a: UpperAdjacency::new(rows),
-            partition: sets.into_partition(),
-        })
-    }
-
-    fn abs_sums<T: Real, I: Index>(a: &UpperAdjacency<T, I>) -> Vec<f64> {
-        a.abs_sums()
-    }
-}
-
-impl AdjacencyLayout for Biadjacency {
-    type Adjacency<T: Real, I: Index> = Oriented<T, I>;
-
-    fn sum<T: Real, J: PrimInt + Sync, I: Index>(
-        self,
-        v: FactorWidth2<'_, T, J>,
+        onto: Onto,
         threads: Threads,
-    ) -> Result<Partitioned<Oriented<T, I>, I>, BuildError> {
-        let c = cells::cross(v, self.n_left, threads)?;
-        let partition = Partition::of_bipartite(&c);
-        let onto = self.onto;
-        let a = Oriented { c, onto };
+    ) -> Result<Partitioned<Self, I>, BuildError> {
+        let (a, partition) = match v.n_left() {
+            None => {
+                let mut sets = Forest::<I, ()>::new(v.n());
+                let rows = cells::upper::<T, J, I>(v, |i, j| sets.union(i, j))?;
+                let a = Self::General(UpperAdjacency::new(rows));
+                (a, sets.into_partition())
+            }
+            Some(n_left) => {
+                let c = cells::cross(v, n_left, threads)?;
+                let partition = Partition::of_bipartite(&c);
+                (Self::Bipartite { c, onto }, partition)
+            }
+        };
         Ok(Partitioned { a, partition })
     }
 
-    fn abs_sums<T: Real, I: Index>(a: &Oriented<T, I>) -> Vec<f64> {
-        a.c.abs_sums(a.c.n_rows())
+    /// Each vertex's `Σ_j |a_ij|`, read from the summed cells as every `Σ_j |a_ij|` is.
+    fn abs_sums(&self) -> Vec<f64> {
+        match self {
+            Self::General(a) => a.abs_sums(),
+            Self::Bipartite { c, .. } => c.abs_sums(c.n_rows()),
+        }
     }
 }
 
-/// A factor-width-2 `A`, assembled: general, or bipartite as `C`.
-pub(in crate::sgdd) struct Assembled<T, C> {
-    adjacency: C,
+/// A factor-width-2 `A`, assembled.
+pub(in crate::sgdd) struct Assembled<T, I> {
+    adjacency: Adjacency<T, I>,
     diagonal: Vec<T>,
 }
 
 /// `A = L(C) + diag(σ)`, dominant by shape: no diagonal is stored, each pivot is `Σ_j |c_ij| + σ_i`.
-pub(in crate::sgdd) struct Dominant<'a, T: Clone, C> {
-    adjacency: C,
+pub(in crate::sgdd) struct Dominant<'a, T: Clone, I> {
+    adjacency: Adjacency<T, I>,
     surplus: Option<Cow<'a, [T]>>,
 }
 
-/// An incidence `V`'s summed cells beside `σ`, and their components.
-type IncidenceCells<'a, T, I, S> =
-    Partitioned<Dominant<'a, T, <S as AdjacencyLayout>::Adjacency<T, I>>, I>;
-
-/// A valued `V`'s summed cells beside `A`'s diagonal, and their components.
-type ValueCells<T, I, S> = Partitioned<Assembled<T, <S as AdjacencyLayout>::Adjacency<T, I>>, I>;
-
 /// Each pivot `Σ_j |c_ij| + σ_i`, screened in the assembly's own sums; `A`'s diagonal never stored.
-pub(in crate::sgdd) fn assemble_incidence<
-    'a,
-    T: Real,
-    J: PrimInt + Sync,
-    I: Index,
-    S: AdjacencyLayout,
->(
-    cells: S,
+pub(in crate::sgdd) fn assemble_incidence<'a, T: Real, J: PrimInt + Sync, I: Index>(
     v: FactorWidth2<'a, T, J>,
+    onto: Onto,
     threads: Threads,
-) -> Result<IncidenceCells<'a, T, I, S>, BuildError> {
-    let Partitioned { a, partition } = cells.sum(v, threads)?;
-    let abs = S::abs_sums(&a);
+) -> Result<Partitioned<Dominant<'a, T, I>, I>, BuildError> {
+    let Partitioned { a, partition } = Adjacency::sum(v, onto, threads)?;
+    let abs = a.abs_sums();
     let surplus = v.surplus();
     let s = |i: usize| surplus.map_or(0.0, |s| widen(s[i]));
     if let Some(vertex) = (0..abs.len()).find(|&i| !diagonal_in_range(narrow::<T>(abs[i] + s(i)))) {
@@ -197,21 +133,14 @@ fn rounded<'a, T: Real, I: Index>(
     kept
 }
 
-/// `A`'s diagonal from `V`, then its cells and their components.
-pub(in crate::sgdd) fn assemble_values<T: Real, J: PrimInt + Sync, I: Index, S: AdjacencyLayout>(
-    cells: S,
+/// `A`'s diagonal from `V`, then its cells and their components. The diagonal is each sum as `T` stores it; a nonzero one cast to zero underflowed, so it is out of range.
+pub(in crate::sgdd) fn assemble_values<T: Real, J: PrimInt + Sync, I: Index>(
     v: FactorWidth2<'_, T, J>,
+    onto: Onto,
     threads: Threads,
-) -> Result<ValueCells<T, I, S>, BuildError> {
-    let diagonal = v.diagonal::<I>();
-    assembled(cells.sum::<T, J, I>(v, threads)?, diagonal)
-}
-
-/// The diagonal is each sum as `T` stores it; a nonzero one cast to zero underflowed, so it is out of range.
-fn assembled<T: Real, I, C>(
-    Partitioned { a, partition }: Partitioned<C, I>,
-    sums: Vec<f64>,
-) -> Result<Partitioned<Assembled<T, C>, I>, BuildError> {
+) -> Result<Partitioned<Assembled<T, I>, I>, BuildError> {
+    let sums = v.diagonal::<I>();
+    let Partitioned { a, partition } = Adjacency::sum(v, onto, threads)?;
     let diagonal = (sums.into_iter().enumerate())
         .map(|(i, sum)| match narrow::<T>(sum) {
             d if !diagonal_in_range(d) || (sum != 0.0 && d == T::zero()) => {
@@ -227,51 +156,111 @@ fn assembled<T: Real, I, C>(
     Ok(Partitioned { a, partition })
 }
 
-impl<T: Real, C> LonePivot<T> for Assembled<T, C> {
+impl<T: Real, I> LonePivot<T> for Assembled<T, I> {
     fn lone(&self, v: usize) -> T {
         self.diagonal[v]
     }
 }
 
-impl<T: Real, C> LonePivot<T> for Dominant<'_, T, C> {
+impl<T: Real, I> LonePivot<T> for Dominant<'_, T, I> {
     fn lone(&self, v: usize) -> T {
         self.surplus.as_deref().map_or(T::zero(), |s| s[v])
     }
 }
 
-/// The upper triangle, cancelled cells dropped.
-impl<T: Real, I: Index> PrincipalBlocks<T, I> for UpperAdjacency<T, I> {
-    type Block = OffDiagonal<T, I>;
-
-    fn rotation(&self, _: &[I]) -> usize {
-        0
-    }
-
-    fn whole(self, _: &[I]) -> Self::Block {
-        OffDiagonal::General(self)
-    }
-
-    fn component(&self, vertices: &[I], position: &[I]) -> Self::Block {
-        let mut ptrs = Vec::with_capacity(vertices.len() + 1);
-        ptrs.push(0);
-        let entries = vertices.iter().map(|v| self.upper_len(v.index())).sum();
-        let (mut indices, mut values) = (Vec::with_capacity(entries), Vec::with_capacity(entries));
-        for v in vertices {
-            for (j, &x) in self.upper(v.index()) {
-                indices.push(position[j]);
-                values.push(x);
-            }
-            ptrs.push(indices.len());
+impl<T: Real, I: Index> Adjacency<T, I> {
+    /// Past the left side when `onto` eliminates the right one first.
+    fn rotation(&self, ascending: &[I]) -> usize {
+        let Self::Bipartite { c, onto } = self else {
+            return 0;
+        };
+        let lefts = ascending.partition_point(|v| v.index() < c.n_rows());
+        let left_first = match *onto {
+            Onto::Smaller => lefts >= ascending.len() - lefts,
+            Onto::Given(kept) => kept == Side::Right,
+        };
+        match left_first {
+            true => 0,
+            false => lefts,
         }
-        let rows = Rows::new(ptrs, indices, values, vertices.len());
-        OffDiagonal::General(UpperAdjacency::new(rows))
+    }
+
+    fn whole(self, vertices: &[I]) -> OffDiagonal<T, I> {
+        match self {
+            Self::General(a) => OffDiagonal::General(a),
+            Self::Bipartite { c, .. } => {
+                let left_first = vertices[0].index() < c.n_rows();
+                oriented(c, left_first)
+            }
+        }
+    }
+
+    fn component(&self, vertices: &[I], position: &[I]) -> OffDiagonal<T, I> {
+        match self {
+            Self::General(a) => general_component(a, vertices, position),
+            Self::Bipartite { c, .. } => bipartite_component(c, vertices, position),
+        }
     }
 }
 
-impl<T: Real, I: Index, C> PrincipalBlocks<T, I> for Dominant<'_, T, C>
-where
-    C: PrincipalBlocks<T, I, Block = OffDiagonal<T, I>>,
-{
+fn general_component<T: Real, I: Index>(
+    a: &UpperAdjacency<T, I>,
+    vertices: &[I],
+    position: &[I],
+) -> OffDiagonal<T, I> {
+    let mut ptrs = Vec::with_capacity(vertices.len() + 1);
+    ptrs.push(0);
+    let entries = vertices.iter().map(|v| a.upper_len(v.index())).sum();
+    let (mut indices, mut values) = (Vec::with_capacity(entries), Vec::with_capacity(entries));
+    for v in vertices {
+        for (j, &x) in a.upper(v.index()) {
+            indices.push(position[j]);
+            values.push(x);
+        }
+        ptrs.push(indices.len());
+    }
+    let rows = Rows::new(ptrs, indices, values, vertices.len());
+    OffDiagonal::General(UpperAdjacency::new(rows))
+}
+
+fn bipartite_component<T: Real, I: Index>(
+    c: &Rows<T, I>,
+    vertices: &[I],
+    position: &[I],
+) -> OffDiagonal<T, I> {
+    let n_left = c.n_rows();
+    // Every coupled component holds both sides, each ascending, the eliminated one first.
+    let left_first = vertices[0].index() < n_left;
+    let (first, second) =
+        vertices.split_at(vertices.partition_point(|v| (v.index() < n_left) == left_first));
+    let (lefts, rights) = match left_first {
+        true => (first, second),
+        false => (second, first),
+    };
+    let mut ptrs = Vec::with_capacity(lefts.len() + 1);
+    ptrs.push(0);
+    let entries = lefts.iter().map(|i| c.row_len(i.index())).sum();
+    let (mut indices, mut values) = (Vec::with_capacity(entries), Vec::with_capacity(entries));
+    for i in lefts {
+        for (j, &x) in c.row(i.index()) {
+            indices.push(position[n_left + j] - I::from_index(lefts.len()));
+            values.push(x);
+        }
+        ptrs.push(indices.len());
+    }
+    let c = Rows::new(ptrs, indices, values, rights.len());
+    oriented(c, left_first)
+}
+
+/// `C`, transposed when the right side is eliminated first.
+fn oriented<T: Real, I: Index>(c: Rows<T, I>, left_first: bool) -> OffDiagonal<T, I> {
+    match left_first {
+        true => OffDiagonal::Bipartite(c),
+        false => OffDiagonal::Bipartite(c.transpose()),
+    }
+}
+
+impl<T: Real, I: Index> PrincipalBlocks<T, I> for Dominant<'_, T, I> {
     type Block = (OffDiagonal<T, I>, Grounding<T>);
 
     fn rotation(&self, ascending: &[I]) -> usize {
@@ -298,68 +287,7 @@ fn at<T: Copy, I: Index>(values: &[T], vertices: &[I]) -> Vec<T> {
     vertices.iter().map(|v| values[v.index()]).collect()
 }
 
-/// The biadjacency `C`, cancelled cells dropped: rows are `A`'s left vertices.
-impl<T: Real, I: Index> PrincipalBlocks<T, I> for Oriented<T, I> {
-    type Block = OffDiagonal<T, I>;
-
-    /// Past the left side when `onto` eliminates the right one first.
-    fn rotation(&self, ascending: &[I]) -> usize {
-        let n_left = self.c.n_rows();
-        let lefts = ascending.partition_point(|v| v.index() < n_left);
-        let left_first = match self.onto {
-            Onto::Smaller => lefts >= ascending.len() - lefts,
-            Onto::Given(kept) => kept == Side::Right,
-        };
-        match left_first {
-            true => 0,
-            false => lefts,
-        }
-    }
-
-    fn whole(self, vertices: &[I]) -> Self::Block {
-        let left_first = vertices[0].index() < self.c.n_rows();
-        oriented(self.c, left_first)
-    }
-
-    fn component(&self, vertices: &[I], position: &[I]) -> Self::Block {
-        let c = &self.c;
-        let n_left = c.n_rows();
-        // Every coupled component holds both sides, each ascending, the eliminated one first.
-        let left_first = vertices[0].index() < n_left;
-        let (first, second) =
-            vertices.split_at(vertices.partition_point(|v| (v.index() < n_left) == left_first));
-        let (lefts, rights) = match left_first {
-            true => (first, second),
-            false => (second, first),
-        };
-        let mut ptrs = Vec::with_capacity(lefts.len() + 1);
-        ptrs.push(0);
-        let entries = lefts.iter().map(|i| c.row_len(i.index())).sum();
-        let (mut indices, mut values) = (Vec::with_capacity(entries), Vec::with_capacity(entries));
-        for i in lefts {
-            for (j, &x) in c.row(i.index()) {
-                indices.push(position[n_left + j] - I::from_index(lefts.len()));
-                values.push(x);
-            }
-            ptrs.push(indices.len());
-        }
-        let c = Rows::new(ptrs, indices, values, rights.len());
-        oriented(c, left_first)
-    }
-}
-
-/// `C`, transposed when the right side is eliminated first.
-fn oriented<T: Real, I: Index>(c: Rows<T, I>, left_first: bool) -> OffDiagonal<T, I> {
-    match left_first {
-        true => OffDiagonal::Bipartite(c),
-        false => OffDiagonal::Bipartite(c.transpose()),
-    }
-}
-
-impl<T: Real, I: Index, C> PrincipalBlocks<T, I> for Assembled<T, C>
-where
-    C: PrincipalBlocks<T, I, Block = OffDiagonal<T, I>>,
-{
+impl<T: Real, I: Index> PrincipalBlocks<T, I> for Assembled<T, I> {
     type Block = Entries<T, I>;
 
     fn rotation(&self, ascending: &[I]) -> usize {

@@ -7,7 +7,7 @@ use num_traits::PrimInt;
 use super::{rows_where, Folded, NullRounding, Settling, Surplus};
 use crate::input::{Column, FactorWidth2};
 use crate::sgdd::block::{Grounding, IrreducibleBlock};
-use crate::sgdd::decomposition::{assemble_values, AdjacencyLayout, Cut, SymmetricBlock};
+use crate::sgdd::decomposition::{assemble_values, Cut, Onto, SymmetricBlock};
 use crate::sgdd::forest::{Forest, Potential};
 use crate::sgdd::scaling::{self, ScalingPolicy};
 use crate::sgdd::{Components, Reduced};
@@ -15,15 +15,15 @@ use crate::{narrow, widen, BuildError, Index, Real, Stage};
 
 impl<T: Real, I: Index> Reduced<T, I> {
     /// `V` with values: scaled by its null vectors on demand, folded blocks dropping their rows for a pass over `V` that decides floating.
-    pub(super) fn from_values<J: PrimInt + Sync, S: AdjacencyLayout>(
-        cells: S,
+    pub(super) fn from_values<J: PrimInt + Sync>(
         v: FactorWidth2<'_, T, J>,
+        onto: Onto,
         policy: &ScalingPolicy,
         stage: Stage<'_>,
     ) -> Result<Self, BuildError> {
         let threads = stage.threads();
         let assembled = (stage.scope()).within(crate::Build::Assemble, |_| {
-            assemble_values::<T, J, I, S>(cells, v, threads)
+            assemble_values(v, onto, threads)
         })?;
         stage.check()?;
         let (cuts, components) =

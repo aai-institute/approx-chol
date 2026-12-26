@@ -10,10 +10,7 @@ use num_traits::PrimInt;
 
 use super::block::{Balance, BlockComplement, Congruent, Grounding, IrreducibleBlock};
 use super::congruence::Congruence;
-use super::decomposition::{
-    of_csr, AdjacencyLayout, Biadjacency, Counted, Partitioned, RowSums, StrictUpperTriangle,
-    SymmetricBlock,
-};
+use super::decomposition::{of_csr, Counted, Onto, Partitioned, RowSums, SymmetricBlock};
 use super::forest::{Forest, Potential};
 use super::scaling::{self, Scaling, ScalingOutcome, ScalingPolicy};
 use super::{Reduced, ReducedComplement};
@@ -37,31 +34,20 @@ impl<T: Real, I: Index> Reduced<T, I> {
                     Ok::<_, BuildError>(of_csr(Canonical::of(rows)))
                 })?
                 .reduce(&policy, stage),
-            Lowered::FactorWidth2(v) => Self::from_factor_width_2(v, &policy, stage),
-        }
-    }
-
-    fn from_factor_width_2<J: PrimInt + Sync>(
-        v: FactorWidth2<'_, T, J>,
-        policy: &ScalingPolicy,
-        stage: Stage<'_>,
-    ) -> Result<Self, BuildError> {
-        match Biadjacency::of(&v) {
-            Some(layout) => Self::from_gram(layout, v, policy, stage),
-            None => Self::from_gram(StrictUpperTriangle, v, policy, stage),
+            Lowered::FactorWidth2(v) => Self::from_gram(v, Onto::Smaller, &policy, stage),
         }
     }
 
     /// An incidence `V` is dominant by shape; values are scaled under `policy`.
-    fn from_gram<J: PrimInt + Sync, S: AdjacencyLayout>(
-        cells: S,
+    fn from_gram<J: PrimInt + Sync>(
         v: FactorWidth2<'_, T, J>,
+        onto: Onto,
         policy: &ScalingPolicy,
         stage: Stage<'_>,
     ) -> Result<Self, BuildError> {
         match v.is_incidence() {
-            true => Self::from_incidence(cells, v, stage),
-            false => Self::from_values(cells, v, policy, stage),
+            true => Self::from_incidence(v, onto, stage),
+            false => Self::from_values(v, onto, policy, stage),
         }
     }
 }
@@ -76,8 +62,8 @@ impl<T: Real, I: Index> ReducedComplement<T, I> {
     ) -> Result<Self, BuildError> {
         let threads = stage.threads();
         let range = input.vertices(kept);
-        let layout = Biadjacency::onto(&input, kept);
-        let whole: Reduced<T, I> = Reduced::from_gram(layout, input.lower(), &policy, stage)?;
+        let onto = Onto::Given(kept);
+        let whole: Reduced<T, I> = Reduced::from_gram(input.lower(), onto, &policy, stage)?;
         let mut complement = whole.map(threads, |vertices, block| {
             BlockComplement::new(block, vertices[0].index())
         });

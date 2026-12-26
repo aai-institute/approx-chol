@@ -12,9 +12,7 @@ use crate::input::Canonical;
 use crate::order::{Order, Sets};
 use crate::storage::{tally_abs, OffDiagonal, Rows, UpperAdjacency};
 use crate::{BuildError, Index, Real, Stage, Threads};
-pub(super) use assembly::{
-    assemble_incidence, assemble_values, AdjacencyLayout, Biadjacency, StrictUpperTriangle,
-};
+pub(super) use assembly::{assemble_incidence, assemble_values, Onto};
 use inflight::parallel::Schedule;
 use inflight::Interruption;
 use partition::Partition;
