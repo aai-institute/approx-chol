@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A frustrated block built from columns keeps a weak ground that a column states at a vertex with many entries, as a balanced one does. In `f32`, one of 0.1% of the diagonal was dropped at 10,000 entries. ([#637])
+- A balanced block built from columns keeps a weak ground at a vertex with many entries where one column cancels part of another, as an observation repeated with the opposite sign does. In `f32` one was lost at 1,000 entries, in `f64` at 30,000. ([#695])
 - An `f32` solve of a bipartite block sums onto a vertex of more than 128 neighbors in `f64`: beside a hub of 32,000 workers and a weak ground, or a second hub joined through one worker, the solution was several times too large. Its `scratch` may grow, and it takes a few percent longer, 5–22% with eight right-hand sides. Large `f64` solves can change in their last bits. ([#689])
 
 ## [0.11.3] - 2026-12-26
@@ -478,4 +479,5 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#687]: https://github.com/aai-institute/approx-chol/issues/687
 [#688]: https://github.com/aai-institute/approx-chol/pull/688
 [#689]: https://github.com/aai-institute/approx-chol/issues/689
+[#695]: https://github.com/aai-institute/approx-chol/issues/695
 [#691]: https://github.com/aai-institute/approx-chol/pull/691
