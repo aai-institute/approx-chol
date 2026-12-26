@@ -112,8 +112,12 @@ impl<T: Real> Congruence<T> {
         self.apply(x);
     }
 
-    /// `x ← F x` back in `A_c`'s scale, `F·1` projected out last when `M` is singular.
+    /// `x ← F x` back in `A_c`'s scale, `F·1` projected out last when `M` is singular, its gauge moved to the largest `|f|` first: a constant left there would cancel only after `f` amplified it.
     pub(crate) fn prolongate<V: Batch<T>>(&self, x: &mut [V], singular: bool, threads: Threads) {
+        if let (Self::Scaled(scales), true) = (self, singular) {
+            let gauge = x[scales.peak];
+            x.iter_mut().for_each(|x| *x = x.sub(gauge));
+        }
         self.apply(x);
         if singular {
             self.project_out_null(x, threads);
@@ -233,4 +237,22 @@ fn project_out<T: Real, V: Batch<T>>(
         }
     };
     pass_threads(x.len() * V::WIDTH, threads).for_each_chunk(x, SUM_CHUNK, subtract);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Congruence, ScaledFactors};
+    use crate::Threads;
+
+    /// The solution of `M` is known up to a constant, which the pin leaves: here the last vertex's `z` is `0.1` off its own, scaled by `2³⁰`.
+    #[test]
+    fn a_scaled_solution_does_not_depend_on_its_gauge() {
+        let last = f64::from(1 << 30);
+        let congruence = Congruence::Scaled(ScaledFactors::new([1.0, 1.0, last].into()));
+        let mut x = [1.1, 0.35, 0.1];
+        congruence.prolongate(&mut x, true, Threads::ONE);
+        // `F·1` is orthogonal to it.
+        let expected = -(x[0] + x[1]) / last;
+        assert!(((x[2] - expected) / expected).abs() < 1e-14, "{x:?}");
+    }
 }

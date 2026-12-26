@@ -42,7 +42,7 @@ pub(super) struct Cholesky<T, I> {
 }
 
 impl<T: Real, I: Index> Cholesky<T, I> {
-    /// Dense on `M` as it is, approximate on its SDDM or signed; `tail` is `F` on its vertices, `None` when every `|f|` is `1`.
+    /// Dense on `M` as it is, approximate on its SDDM or signed; `tail` is `F` on its vertices, `None` when every `|f|` is `1`, which only the approximate reads.
     pub(super) fn factor(
         m: Sdd<T, I>,
         config: &Config,
@@ -60,7 +60,7 @@ impl<T: Real, I: Index> Cholesky<T, I> {
                 Triangular::Cover(Box::new(steps), pinned)
             }
             Layout::Like | Layout::Signed if config.dense(n) => {
-                let (factor, pinned) = dense::factor(&m, tail, &mut reused.dense, stage)?;
+                let (factor, pinned) = dense::factor(&m, &mut reused.dense, stage)?;
                 Triangular::Dense(factor.into(), pinned)
             }
             Layout::Like => {

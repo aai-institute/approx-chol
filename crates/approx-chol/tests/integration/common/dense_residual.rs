@@ -11,9 +11,10 @@ pub fn solve_residual(factor: &ApproxInverse, matrix: &[Vec<f64>]) {
     }
 }
 
-/// `max |a_i − b_i|`.
+/// `max |a_i − b_i|`, NaN where any is.
 pub fn max_abs_diff(a: &[f64], b: &[f64]) -> f64 {
-    (a.iter().zip(b)).fold(0.0, |m, (a, b)| m.max((a - b).abs()))
+    let off = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+    off.max_by(f64::total_cmp).unwrap_or(0.0)
 }
 
 pub fn apply(matrix: &[Vec<f64>], x: &[f64]) -> Vec<f64> {

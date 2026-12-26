@@ -3,10 +3,9 @@
 use crate::factor::sdd::{Layout, Sdd};
 use crate::factor::sign::cancel;
 use crate::factor::within_one;
-use crate::sgdd::FactorTail;
 use std::ops::Range;
 
-use crate::{Batch, Index, Real, Stage};
+use crate::{argmax, Batch, Index, Real, Stage};
 use inflight::Interruption;
 
 /// Blocks past this many vertices check before each column but the first, which follows the safe points before the block: column `c` of `m` costs about `(m − c)·c` multiply-adds, so `m` checks against `m³/6` cost nothing, and a block within it eliminates in under 0.1 ms.
@@ -15,12 +14,11 @@ const CHECKED_ABOVE: usize = 64;
 /// GTH on the packed lower `M`, the surplus as a last row `−s`, a floating `M`'s gauge moved last, both dropped (`d − Σl²` reached 7e-2 on within's grounded dumps, GTH 3e-15, for 11-80% more time); returns unit lower `L` with `D⁻¹` on its diagonal, and the gauge. `stage` may stop a block past [`CHECKED_ABOVE`] vertices before each column after its first.
 pub(super) fn factor<T: Real, I: Index>(
     matrix: &Sdd<T, I>,
-    tail: Option<FactorTail<'_, T>>,
     values: &mut Vec<T>,
     stage: Stage<'_>,
 ) -> Result<(Vec<T>, Option<usize>), Interruption> {
     let (n, signed) = (matrix.n(), matrix.layout() == Layout::Signed);
-    let pin = (matrix.floats()).then(|| tail.map_or(n - 1, FactorTail::largest));
+    let pin = (matrix.floats()).then(|| heaviest(matrix, values));
     let m = n - usize::from(pin.is_some());
     let packed = row_start(m + 1);
     // `D⁻¹` trails the rows, contiguous as every row's fill reads it: strided in the diagonal measured +12-18% at n 16-24.
@@ -67,6 +65,18 @@ pub(super) fn factor<T: Real, I: Index>(
         "an |L| column sums past one"
     );
     Ok((factor, pin))
+}
+
+/// The vertex of the largest degree: a floating solve drops the pin's equation, so rounding elsewhere flows to the pin, and moves the solution most through a light one (#687).
+fn heaviest<T: Real, I: Index>(matrix: &Sdd<T, I>, degrees: &mut Vec<T>) -> usize {
+    degrees.clear();
+    degrees.resize(matrix.n(), T::zero());
+    matrix.grounded_edges(|i, j, w| {
+        for v in [i, j] {
+            degrees[v.index()] = degrees[v.index()] + w;
+        }
+    });
+    argmax(degrees, |degree| degree)
 }
 
 /// Left-looking GTH over `columns` of `m` into the inverse pivots, every earlier column done, the surplus row `m` updated as any other; `SIGNED` entries may be positive, each update adding what it [`cancel`]s to both its rows' surplus, kept in `gains`.

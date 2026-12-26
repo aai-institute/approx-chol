@@ -10,7 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Python: long calls on small matrices release the GIL, so other threads run and Ctrl-C stops a build: exact builds, a large `split` or scaling budget, solves of many columns, and pickling. ([#460])
-- An approximate factor's `f32` solve no longer drifts with a vertex's degree, though a bipartite block's elimination still may; its `scratch` grows by two values a column for each vertex that sums more than 128 others. ([#654])
+- An approximate factor's `f32` solve no longer drifts with a vertex's degree, though a grounded bipartite block's still may, and a floating one's with widely spread scales; its `scratch` grows by two values a column for each vertex that sums more than 128 others. ([#654])
+- A dense factor of a floating block pins its heaviest vertex, not its last or most scaled: beside a hub, `f32` solves could be off by more than the solution itself. Building blocks of up to a few dozen vertices takes up to 10% longer. ([#687])
+- A solve of a floating block with spread scales keeps its smallest entries: at the most scaled vertex they could lose most of their digits. ([#688])
 
 ## [0.11.2] - 2026-12-25
 
@@ -466,3 +468,5 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#678]: https://github.com/aai-institute/approx-chol/pull/678
 [#656]: https://github.com/aai-institute/approx-chol/pull/656
 [#654]: https://github.com/aai-institute/approx-chol/issues/654
+[#687]: https://github.com/aai-institute/approx-chol/issues/687
+[#688]: https://github.com/aai-institute/approx-chol/pull/688
