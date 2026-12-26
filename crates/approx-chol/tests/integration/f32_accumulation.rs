@@ -185,17 +185,18 @@ fn a_solve_beside_a_hub_does_not_drift(
     panel.solves(&y, exact_max_dim, 1e-3);
 }
 
-/// The same workers, one observation repeated with the opposite sign: it grounds its worker and firm, no firm is pinned, and all of the hubs' rounding would leave through that one ground (#689).
+/// The same workers, one observation repeated with the opposite sign: it grounds its worker and firm, a hub or a light one, no firm is pinned, and all of the hubs' rounding would leave through that one ground (#689), if the reduction keeps it (#695).
 #[rstest]
 fn a_grounded_solve_beside_a_hub_does_not_drift(
     // One leaf of the elimination, and several.
     #[values(32_000, 320_000)] workers: usize,
     #[values(1, 2)] hubs: usize,
+    #[values(0, 1)] repeated: usize,
 ) {
     let mut panel = HubPanel::sharing(workers, hubs);
     let mut y = vec![-1.0f32; panel.firm.len()];
-    panel.worker.push(panel.worker[1]);
-    panel.firm.push(panel.firm[1]);
+    panel.worker.push(panel.worker[repeated]);
+    panel.firm.push(panel.firm[repeated]);
     y.push(1.0);
     panel.solves(&y, 400, WEAKLY_HELD);
 }

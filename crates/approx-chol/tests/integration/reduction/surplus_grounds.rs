@@ -468,6 +468,37 @@ fn a_frustrated_hub_keeps_its_stated_ground(#[values(false, true)] bipartite: bo
     }
 }
 
+/// A hub joined to every leaf, each leaf to another, and a column of `ratio` against the first edge: it cancels some of it, which grounds the hub and the leaf by as much. The hub's residue is within the band of its entries, yet without its ground `x₀` is twice as large (#695).
+#[rstest]
+#[case::f64(30_000, 1e-8, 1.0f64)]
+#[case::f32(1000, 1e-2, 1.0f32)]
+#[case::f32_of_more_entries(30_000, 1e-1, 1.0f32)]
+fn a_hub_keeps_the_ground_of_a_column_that_cancels_others<T: Real>(
+    #[case] leaves: u32,
+    #[case] ratio: f64,
+    #[case] one: T,
+) {
+    let epsilon = T::epsilon().to_f64().unwrap();
+    let hidden = 2.0 * ratio / f64::from(leaves);
+    assert!(16.0 * epsilon < hidden && hidden < f64::from(leaves) * epsilon);
+    let weak = T::from(ratio.sqrt()).unwrap();
+    let edges = (1..=leaves).map(|leaf| (0, leaf, one, -one));
+    let pairs = (1..leaves)
+        .step_by(2)
+        .map(|leaf| (leaf, leaf + 1, one, -one));
+    let (a, b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) =
+        edges.chain(pairs).chain([(0, 1, weak, weak)]).collect();
+    let n = leaves as usize + 1;
+    let gram = FactorWidth2::new(n, (&a, &x), (&b, &y)).unwrap();
+    let mut e = vec![T::zero(); n];
+    e[0] = one;
+    let x = factorize(gram).unwrap().solve(&e).unwrap()[0];
+    let x = x.to_f64().unwrap();
+    // The constant vector's energy is `4·ratio`, all of it in that column; its leaf gives by a share of `ratio`.
+    let off = x * 4.0 * ratio - 1.0;
+    assert!(off.abs() < 1e-3 + ratio, "off by {off:.3e}");
+}
+
 /// Two ways to state a ground that a frustrated block's rows do not tell from rounding, with no zero in `V`, or with few entries a row: two columns that cancel across to an isolated vertex, and a ground beside a row clamped by more.
 #[test]
 fn a_frustrated_block_keeps_a_ground_its_rows_hide() {
