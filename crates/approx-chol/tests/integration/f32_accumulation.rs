@@ -163,34 +163,44 @@ fn a_solves_sum_onto_a_hub_does_not_drift(
     }
 }
 
-/// Workers each at one of two hub firms and one of 300 others, 0.7 entering at each and leaving at its hub, the complement dense: the hubs' rounding flows to the pinned firm, and must not to a light one (#687). The last firm's `f` is one, or past `1/√ε`.
+/// Workers each at one of one or two hub firms and one of the others, 0.7 entering at each and leaving at its hub, the complement dense or sampled: the hubs' rounding flows to the pinned firm, and must not to a light one (#687, #689). The last firm's `f` is one, or past `1/√ε`.
 #[rstest]
-fn a_dense_solve_beside_a_hub_does_not_drift(
+fn a_solve_beside_a_hub_does_not_drift(
+    #[values(400, Config::default().exact_max_dim)] exact_max_dim: usize,
     // One leaf of the elimination, and several.
     #[values(32_000, 320_000)] workers: usize,
     #[values(1.0, 1.0 / 8192.0)] last: f32,
+    #[values(1, 2)] hubs: usize,
 ) {
-    let hub = |w: usize| w / 300 % 2;
+    let others = 302 - hubs;
+    let hub = |w: usize| w / others % hubs;
     let worker: Vec<u32> = (0..2 * workers as u32).map(|k| k / 2).collect();
     let firm: Vec<u32> = (0..workers)
-        .flat_map(|w| [hub(w) as u32, 2 + (w % 300) as u32])
+        .flat_map(|w| [hub(w) as u32, (hubs + w % others) as u32])
         .collect();
     let mut b = vec![0.7f32; workers];
     b.resize(workers + 302, 0.0);
-    for at in [0, 1] {
+    for at in 0..hubs {
         let staff = (0..workers).filter(|&w| hub(w) == at).count();
         b[workers + at] = -0.7 * staff as f32;
     }
-    let x = dense_panel::<f32>(&worker, &firm, last).solve(&b).unwrap();
-    let wide = dense_panel(&worker, &firm, f64::from(last));
+    let x = hub_panel::<f32>(&worker, &firm, last, exact_max_dim)
+        .solve(&b)
+        .unwrap();
+    let wide = hub_panel(&worker, &firm, f64::from(last), exact_max_dim);
     let off = max_abs_diff(&cast_all(&x), &wide.solve(&cast_all(&b)).unwrap());
     assert!(off < 1e-3, "off by {off:.3e}");
 }
 
 /// The panel's factor, firm 301's column valued `last`.
-fn dense_panel<T: Real>(worker: &[u32], firm: &[u32], last: T) -> ApproxInverse<T> {
+fn hub_panel<T: Real>(
+    worker: &[u32],
+    firm: &[u32],
+    last: T,
+    exact_max_dim: usize,
+) -> ApproxInverse<T> {
     let config = Config {
-        exact_max_dim: 400,
+        exact_max_dim,
         ..Config::default()
     };
     let x = vec![T::one(); worker.len()];
@@ -201,4 +211,34 @@ fn dense_panel<T: Real>(worker: &[u32], firm: &[u32], last: T) -> ApproxInverse<
         FactorWidth1::valued(302, firm, &y).unwrap(),
     );
     factorize_with(gram.unwrap(), config, ScalingPolicy::default()).unwrap()
+}
+
+/// A path whose first edge is far lighter than the rest: a pin at its light end takes the others' rounding through that edge, which moves it by far more than the solution (#691).
+#[rstest]
+fn a_solve_beside_a_light_vertex_does_not_drift(#[values(1e-10, 1e-14)] light: f32) {
+    let n = 200;
+    let (u, v): (Vec<u32>, Vec<u32>) = (1..n as u32).map(|v| (v - 1, v)).unzip();
+    let mut weights = vec![0.7f32; n - 1];
+    weights[0] = light;
+    let wide: Vec<f64> = cast_all(&weights);
+    let config = Config::default();
+    let narrow = Laplacian::weighted(n, &u, &v, &weights).unwrap();
+    let narrow: ApproxInverse<f32> =
+        factorize_with(narrow, config, ScalingPolicy::default()).unwrap();
+    let wide = Laplacian::weighted(n, &u, &v, &wide).unwrap();
+    let wide: ApproxInverse = factorize_with(wide, config, ScalingPolicy::default()).unwrap();
+    // What enters at `v ≤ 99` leaves at `v + 99`: balanced exactly, though its partial sums round. Nothing enters at the light end, so its edge carries no flow.
+    let at = |v: usize| (v as f32).sqrt() / 10.0;
+    let b: Vec<f32> = (0..n)
+        .map(|v| match v {
+            0 | 199 => 0.0,
+            1..100 => at(v),
+            _ => -at(v - 99),
+        })
+        .collect();
+    let x = narrow.solve(&b).unwrap();
+    let wide = wide.solve(&cast_all(&b)).unwrap();
+    let largest = wide.iter().fold(0.0, |most: f64, x| most.max(x.abs()));
+    let off = max_abs_diff(&cast_all(&x), &wide) / largest;
+    assert!(off < 1e-5, "off by {off:.3e}");
 }
