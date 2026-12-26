@@ -93,6 +93,16 @@ impl<'a, T: Real, I: PrimInt> FactorWidth2<'a, T, I> {
         )
     }
 
+    /// Whether a column has a zero end, and so states a ground at its other one.
+    pub(crate) fn states_grounds(&self) -> bool {
+        let (x, y) = match self.columns {
+            Columns::Incidence { .. } => (None, None),
+            Columns::FactorWidth2 { x, y, .. } => (Some(x), Some(y)),
+            Columns::Bipartite(BipartiteColumns { x, y, .. }) => (x, y),
+        };
+        ([x, y].into_iter().flatten()).any(|ends| ends.contains(&T::zero()))
+    }
+
     /// Dimension of `A`, not the column count.
     pub(crate) fn n(&self) -> usize {
         match self.columns {

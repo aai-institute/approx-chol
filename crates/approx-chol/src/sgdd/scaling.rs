@@ -175,6 +175,11 @@ impl Scaling {
         }))
     }
 
+    /// Whether `k` entries widen a row's band past the band of none.
+    pub(super) fn widens(self, k: usize) -> bool {
+        self.row_band(k, 1.0) > self.row_band(0, 1.0)
+    }
+
     /// A row's band for its `k` entries, in units where `T`'s rounding is `epsilon`.
     fn row_band(self, k: usize, epsilon: f64) -> f64 {
         let rounding = (k + 3) as f64 * epsilon;

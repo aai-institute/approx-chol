@@ -4,9 +4,9 @@ use std::sync::OnceLock;
 
 use num_traits::PrimInt;
 
-use super::{rows_where, Folded, NullRounding, Settling, Surplus};
+use super::{rows_where, Folded, NullRounding, RowSurplus, Settling, Surplus};
 use crate::input::{Column, FactorWidth2};
-use crate::sgdd::block::{Grounding, IrreducibleBlock};
+use crate::sgdd::block::{Balance, Grounding, IrreducibleBlock};
 use crate::sgdd::decomposition::{assemble_values, Cut, Onto, SymmetricBlock};
 use crate::sgdd::forest::{Forest, Potential};
 use crate::sgdd::scaling::{self, ScalingPolicy};
@@ -14,7 +14,7 @@ use crate::sgdd::{Components, Reduced};
 use crate::{narrow, widen, BuildError, Index, Real, Stage};
 
 impl<T: Real, I: Index> Reduced<T, I> {
-    /// `V` with values: scaled by its null vectors on demand, folded blocks dropping their rows for a pass over `V` that decides floating.
+    /// `V` with values: scaled by its null vectors on demand, folded blocks dropping their rows for a pass over `V` that decides floating, and a frustrated one's grounds where `V` states any.
     pub(super) fn from_values<J: PrimInt + Sync>(
         v: FactorWidth2<'_, T, J>,
         onto: Onto,
@@ -32,6 +32,13 @@ impl<T: Real, I: Index> Reduced<T, I> {
         components.cut(|components| {
             // Built by whichever block first fails dominance: a dominant input pays only once a block's band fails.
             let nulls = OnceLock::<(Vec<f64>, Vec<I>)>::new();
+            let states_grounds = OnceLock::new();
+            // A frustrated block's rows settle it unless they may hide a ground, and most `V` state none.
+            let on_rows = |folded: &Folded<'_, T, I>| {
+                folded.balance == Balance::Frustrated
+                    && !(folded.hides_grounds()
+                        && *states_grounds.get_or_init(|| v.states_grounds()))
+            };
             let live = |vertices, entries| SymmetricBlock { vertices, entries };
             let signed = cuts.extract_then(components, stage, live, |a, stage| {
                 // `V` proves a scaling exists.
@@ -46,12 +53,16 @@ impl<T: Real, I: Index> Reduced<T, I> {
                         .and_then(|u| scaling::null_scaling(u, &a.entries.rows.diagonal))
                         .map_or_else(relax, Ok)
                 })
-                .map(|mut block| {
-                    // Pending across the pass over `V`: its degrees are counted again in `settle`, not held.
-                    if let Settling::Pending(folded) = &mut block {
-                        folded.degrees.take();
+                .and_then(|block| match block {
+                    Settling::Pending(folded) if on_rows(&folded) => {
+                        Ok(Settling::Settled(folded.frustrated(&RowSurplus)?))
                     }
-                    block
+                    Settling::Pending(mut folded) => {
+                        // Across the pass over `V`: its degrees are counted again once it settles, not held.
+                        folded.degrees.take();
+                        Ok(Settling::Pending(folded))
+                    }
+                    settled => Ok(settled),
                 })
             })?;
             // `u` freed before the column pass: only the certified set outlives the scaling.
@@ -114,7 +125,7 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
     }
 }
 
-/// Each block in turn, a folded one settled by [`Folded::settle`] on one pass over `V`'s columns, which none takes when none is folded. `stage` may stop it before that pass and before a settle, as [`Stage::block`](crate::Stage::block) checks, and counts each folded block once it settles.
+/// Each block in turn, a pending one settled by [`Folded::settle`], or a frustrated one by [`Folded::frustrated`] on one pass over `V`'s columns, which none takes when none is pending. `stage` may stop it before that pass and before a settle, as [`Stage::block`](crate::Stage::block) checks, and counts each folded block once it settles.
 fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     settling: Cut<'p, I, T, Settling<'p, T, I>>,
@@ -127,10 +138,15 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     let folds = blocks.iter().any(|b| matches!(b, Settling::Pending(_)));
     let n = if folds { v.n() } else { 0 };
     let (mut block_of, mut factor) = (vec![I::max_value(); n], vec![0.0; n]);
+    let mut frustrated = vec![false; blocks.len()];
     for (c, block) in blocks.iter().enumerate() {
-        let Settling::Pending(Folded { m: block, .. }) = block else {
+        let Settling::Pending(Folded {
+            m: block, balance, ..
+        }) = block
+        else {
             continue;
         };
+        frustrated[c] = *balance == Balance::Frustrated;
         for (slot, vertex) in block.vertices().iter().enumerate() {
             block_of[vertex.index()] = I::from_index(c);
             factor[vertex.index()] = widen(block.factor(slot));
@@ -157,6 +173,11 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                 };
                 match (end(column.a, column.v_a), end(column.b, column.v_b)) {
                     (Some((a, c, u_a)), Some((b, c_b, u_b))) if c == c_b => {
+                        // As if folded: at most the row's surplus, which also has what parallel columns cancel.
+                        let u_b = match frustrated[c] {
+                            true => u_b.abs().copysign(-u_a),
+                            false => u_b,
+                        };
                         let p = u_a + u_b;
                         surplus[a] += w(u_a, p);
                         surplus[b] += w(u_b, p);
@@ -189,9 +210,12 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
         rho,
     };
     settling.try_map(|c, block| match block {
-        Settling::Pending(folded) => stage.block(folded.m.vertices().len(), |_| {
-            folded.settle((ones[c], trace[c]), &gram)
-        }),
+        Settling::Pending(folded) => {
+            stage.block(folded.m.vertices().len(), |_| match folded.balance {
+                Balance::Balanced => folded.settle((ones[c], trace[c]), &gram),
+                Balance::Frustrated => folded.frustrated(&gram),
+            })
+        }
         Settling::Settled(block) => Ok(block),
     })
 }

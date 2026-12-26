@@ -425,3 +425,56 @@ fn short_cycle_miss_in_a_large_block_is_reported(#[case] miss: f64, #[case] repo
     let any = !factor.clamps().is_empty() || block.grounding_unproven();
     assert_eq!(any, reported);
 }
+
+/// A hub joined to 1000 leaves, a ground stated at it of `ratio` of its row, and two leaves joined with the opposite sign, weaker still: the row's residue is within the band of its 1000 entries, yet without the ground `x₀` is thousands of times too large (#637).
+#[rstest]
+fn a_frustrated_hub_keeps_its_stated_ground(#[values(false, true)] bipartite: bool) {
+    fn solves<T: Real>(ratio: f64, bipartite: bool) {
+        let leaves = 1000u32;
+        let ground = ratio * f64::from(leaves);
+        let weak = T::from((1e-4 * ground).sqrt()).unwrap();
+        let (one, zero) = (T::one(), T::zero());
+        // Hub and one leaf left, the other leaves right; the two left ends share a right leaf with a positive cycle.
+        let (mut a, mut b) = (vec![0u32; leaves as usize], (0..leaves).collect::<Vec<_>>());
+        let (mut x, mut y) = (vec![one; leaves as usize], vec![-one; leaves as usize]);
+        for (left, right, u, v) in [
+            (0, 0, T::from(ground.sqrt()).unwrap(), zero),
+            (1, 0, weak, weak),
+            (1, 1, weak, -weak),
+        ] {
+            a.push(left);
+            b.push(right);
+            x.push(u);
+            y.push(v);
+        }
+        let n = leaves as usize + 2;
+        let config = Config::default();
+        let policy = ScalingPolicy::default();
+        let factor: ApproxInverse<T> = match bipartite {
+            true => {
+                let left = FactorWidth1::valued(2, &a, &x).unwrap();
+                let right = FactorWidth1::valued(leaves as usize, &b, &y).unwrap();
+                factorize_with(
+                    BipartiteFactorWidth2::new(left, right).unwrap(),
+                    config,
+                    policy,
+                )
+            }
+            false => {
+                b.iter_mut().for_each(|b| *b += 2);
+                let gram = FactorWidth2::new(n, (&a, &x), (&b, &y)).unwrap();
+                factorize_with(gram, config, policy)
+            }
+        }
+        .unwrap();
+        let mut b = vec![zero; n];
+        b[0] = one;
+        // The frustration's own energy is `1e-4` of the ground's.
+        let x = factor.solve(&b).unwrap()[0].to_f64().unwrap() * ground;
+        assert!((x - 1.0).abs() < 1e-3, "{ratio:e}: {x}");
+    }
+    for ulps in [20.0, 900.0, 1100.0] {
+        solves::<f64>(ulps * f64::EPSILON, bipartite);
+        solves::<f32>(ulps * f64::from(f32::EPSILON), bipartite);
+    }
+}
