@@ -123,7 +123,7 @@ impl<I: Index, C: Copies> EliminationGraph<I, C> {
         room
     }
 
-    /// `m`'s edges in the [`room`](Self::room) it counted; its ground the order pins.
+    /// `m`'s edges in the [`room`](Self::room) it counted; its ground the order leaves out.
     pub(super) fn load<T: Real>(&mut self, m: &Sdd<T, I>, room: &[u32], split: C) {
         self.reset(room, split);
         m.grounded_edges(|k, j, w| self.push_pair(k, j, split, widen(w)));

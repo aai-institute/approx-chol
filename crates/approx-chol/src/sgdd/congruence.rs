@@ -30,14 +30,9 @@ pub(crate) struct ScaledFactors<T> {
     norm: f64,
 }
 
-/// An index of the largest `|f|`, where a gauge of `0` leaves no constant for `f` to amplify.
-fn largest<T: Real>(f: &[T]) -> usize {
-    argmax(f, T::abs)
-}
-
 impl<T: Real> ScaledFactors<T> {
     pub(super) fn new(factors: Box<[T]>) -> Self {
-        let peak = largest(&factors);
+        let peak = argmax(&factors, T::abs);
         let largest = factors.get(peak).map_or(T::zero(), |f| f.abs());
         let unit = |&f: &T| {
             let u = widen(f / largest);

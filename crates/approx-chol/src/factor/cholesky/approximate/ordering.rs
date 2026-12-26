@@ -31,12 +31,12 @@ impl<I: Index> MinDegreeOrder<I> {
         }
     }
 
-    /// The vertices `queued` holds; the never-pivoted vertex, or one pivoted already, is not. Keys scale as for `scale_n` vertices: the graph's, or its block's before the local minima left it.
+    /// `graph`'s first `slots` vertices; a ground past them is not queued. Keys scale as for `scale_n` vertices: the graph's, or its block's before the local minima left it.
     pub(super) fn load<C: Copies>(
         &mut self,
         graph: &EliminationGraph<I, C>,
         split: C,
-        queued: impl Fn(usize) -> bool,
+        slots: usize,
         edge_ends: usize,
         scale_n: usize,
     ) {
@@ -49,7 +49,7 @@ impl<I: Index> MinDegreeOrder<I> {
         elems.reserve(n);
         let mut min_list = lists.len();
         for v in 0..n {
-            if !queued(v) {
+            if v >= slots {
                 elems.push(QueueElem {
                     prev: sentinel(),
                     next: sentinel(),
@@ -196,7 +196,7 @@ mod tests {
             graph.push_pair(v, v + 1, split, 1.0);
         }
         let mut order = MinDegreeOrder::new();
-        order.load(&graph, split, |_| true, graph.edge_ends(), graph.n());
+        order.load(&graph, split, graph.n(), graph.edge_ends(), graph.n());
         let mut popped = Vec::new();
         for _ in 0..3 {
             let v = order.next_vertex();

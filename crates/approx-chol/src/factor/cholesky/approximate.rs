@@ -102,19 +102,18 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         mut draws: Xoshiro256PlusPlus,
         stage: Stage<'_>,
     ) -> Result<(ApproximateCholesky<T, I>, Option<usize>), Interruption> {
-        let (slots, ground) = (m.n(), m.ground());
-        let n = room.len();
+        let (n, slots) = (room.len(), m.n());
         // Every row but the one left pivots, across both phases.
         let stage = stage.pivoting(n.saturating_sub(1));
         let first = (n > PHASED_FROM)
-            .then(|| LocalMinima::of(&m, &room, ground))
+            .then(|| LocalMinima::of(&m, &room))
             .flatten();
-        let (mut steps, left) = match first {
+        let (mut steps, pinned) = match first {
             None => {
                 self.graph.load(&m, &room, self.copies);
                 drop((m, room));
                 let steps = ApproximateCholesky::with_capacity(n, 0);
-                self.pivot_rest(steps, (ground, n), sign, &mut draws, stage, slots)?
+                self.pivot_rest(steps, sign, &mut draws, stage, slots, n)?
             }
             Some(first) => {
                 let steps = self.pivot_first(m, room, &first, sign, &mut draws, stage)?;
@@ -122,45 +121,40 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
                 let from = steps.ends();
                 let mut vertices = Vec::with_capacity(first.left);
                 vertices.extend((0..n).filter(|&v| !first.gone(v)).map(I::from_index));
-                let (ground, sign) = (
-                    ground.map(|v| first.id(I::from_index(v))),
-                    sign.renumbered(|g| I::from_index(first.id(g))),
-                );
+                let sign = sign.renumbered(|g| I::from_index(first.id(g)));
                 let slots = slots - (n - first.left);
                 drop(first);
-                let (mut steps, left) =
-                    self.pivot_rest(steps, (ground, n), sign, &mut draws, stage, slots)?;
+                let (mut steps, pinned) =
+                    self.pivot_rest(steps, sign, &mut draws, stage, slots, n)?;
                 steps.renumber(from, |v| vertices[v.index()]);
-                (steps, vertices[left].index())
+                (steps, pinned.map(|v| vertices[v].index()))
             }
         };
         // Doubling past the estimate otherwise retains up to 2x the entries (+30% on grids).
         steps.neighbors.shrink_to_fit();
         steps.coefficients.shrink_to_fit();
-        let pinned = ground.is_none().then_some(left);
         Ok((steps, pinned))
     }
 
-    /// The graph's vertices in minimum-degree order but `never`, or the order's last, keys scaled for `scale_n` vertices; returns the steps and the vertex left.
+    /// The graph's `slots` in minimum-degree order, keys scaled for `scale_n` vertices; returns the steps and, without a ground past the slots, the vertex left.
     fn pivot_rest<S: Sign<f64, I>>(
         &mut self,
         mut steps: ApproximateCholesky<T, I>,
-        (never, scale_n): (Option<usize>, usize),
         sign: S,
         draws: &mut Xoshiro256PlusPlus,
         stage: Stage<'_>,
         slots: usize,
-    ) -> Result<(ApproximateCholesky<T, I>, usize), Interruption> {
-        let pivots = self.graph.n() - 1;
+        scale_n: usize,
+    ) -> Result<(ApproximateCholesky<T, I>, Option<usize>), Interruption> {
+        let n = self.graph.n();
         let edge_ends = self.graph.edge_ends();
-        let queue = |v| Some(v) != never;
         self.order
-            .load(&self.graph, self.copies, queue, edge_ends, scale_n);
+            .load(&self.graph, self.copies, slots, edge_ends, scale_n);
         steps.neighbors.reserve_exact(edge_ends);
         steps.coefficients.reserve_exact(edge_ends);
-        self.pivot_all(draws, stage, &mut steps, slots, sign, pivots)?;
-        let left = never.unwrap_or_else(|| self.order.next_vertex());
-        Ok((steps, left))
+        self.pivot_all(draws, stage, &mut steps, slots, sign, n - 1)?;
+        let pinned = (slots == n).then(|| self.order.next_vertex());
+        Ok((steps, pinned))
     }
 
     #[inline(never)] // Inlined, its codegen moves with the buffer handling: grids +1-3%.
@@ -298,20 +292,20 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
 /// Above it, the local minima may pivot first; a smaller block has too few to pay the staging.
 const PHASED_FROM: usize = 1024;
 
-/// The vertices that pivot first, each `(degree, id)` below every neighbor's but the never-pivoted one's: an independent set (Liu's multiple minimum degree), so each star is its input row.
+/// The vertices that pivot first, each `(degree, id)` below every neighbor's but the ground's: an independent set (Liu's multiple minimum degree), so each star is its input row.
 struct LocalMinima {
     /// Each other vertex's id among those minimum degree eliminates, [`u32::MAX`] for one pivoted first.
     ids: Vec<u32>,
-    /// The vertices minimum degree eliminates, the never-pivoted one counted.
+    /// The vertices minimum degree eliminates, the ground counted.
     left: usize,
 }
 
 impl LocalMinima {
-    /// The set, if its edges are a quarter of all and the vertices fit `u32`; each edge between slots marks its larger end unless its smaller is `never`; edges to the ground are not walked.
-    fn of<T: Real, I: Index>(m: &Sdd<T, I>, room: &[u32], never: Option<usize>) -> Option<Self> {
+    /// The set, if its edges are a quarter of all and the vertices fit `u32`; each edge between slots marks its larger end; edges to the ground are not walked.
+    fn of<T: Real, I: Index>(m: &Sdd<T, I>, room: &[u32]) -> Option<Self> {
         u32::try_from(room.len()).ok()?;
         let key = |v: usize| (u64::from(room[v]) << 32) | v as u64;
-        let candidate = |v: usize| Some(v) != never && room[v] > 1;
+        let candidate = |v: usize| v < m.n() && room[v] > 1;
         let edges = |v: usize| u64::from(room[v] - 1);
         let total: u64 = (0..room.len()).map(edges).sum();
         // The unmarked candidates' edges: what the set may still cover.
@@ -319,8 +313,8 @@ impl LocalMinima {
         let mut above = vec![false; room.len()];
         for i in coarse_first(m.n()) {
             for j in m.neighbors_past(i) {
-                let (lo, hi) = if key(i) < key(j) { (i, j) } else { (j, i) };
-                if Some(lo) != never && !above[hi] {
+                let hi = if key(i) < key(j) { j } else { i };
+                if !above[hi] {
                     above[hi] = true;
                     if candidate(hi) {
                         open -= edges(hi);
@@ -853,9 +847,9 @@ mod tests {
         Sdd::new(adjacency, Grounding::of(surplus), layout)
     }
 
-    /// The set holds no edge, each member's `(degree, id)` below its neighbors' but `never`'s, every vertex so placed is in it, and `never` is not.
+    /// The set holds no edge, each member's `(degree, id)` below its neighbors', every vertex so placed is in it, and the ground is not.
     #[test]
-    fn local_minima_are_an_independent_set_without_never() {
+    fn local_minima_are_an_independent_set() {
         for grounded in [false, true] {
             let m = panel(1500, 60, grounded, Layout::Like);
             let room = EliminationGraph::<u32, Single>::room(&m);
@@ -867,38 +861,25 @@ mod tests {
                 }
             }
             let key = |v: usize| (room[v], v);
-            let below_all = |v: usize, but: usize| {
-                room[v] > 1 && (adjacent[v].iter()).all(|&j| j == but || key(v) < key(j))
-            };
-            // A local minimum whose neighbor sits below all but it: as `never`, it leaves that neighbor in the set.
-            let blocking = (0..m.n())
-                .find(|&v| below_all(v, v) && adjacent[v].iter().any(|&j| below_all(j, v)))
-                .expect("a local minimum blocking a neighbor");
-            for never in [m.ground(), Some(blocking)] {
-                let first = LocalMinima::of(&m, &room, never).expect("people hold most edges");
-                let label = format!("grounded {grounded}, never {never:?}");
-                assert!(
-                    never.is_none_or(|v| v >= m.n() || !first.gone(v)),
-                    "{label}"
-                );
-                for v in 0..m.n() {
-                    let below = (adjacent[v].iter()).all(|&j| Some(j) == never || key(v) < key(j));
-                    let member = Some(v) != never && room[v] > 1 && below;
-                    assert_eq!(first.gone(v), member, "{label}: vertex {v}");
-                    if first.gone(v) {
-                        assert!(adjacent[v].iter().all(|&j| !first.gone(j)), "{label}: {v}");
-                    }
+            let first = LocalMinima::of(&m, &room).expect("people hold most edges");
+            for v in 0..m.n() {
+                let below = adjacent[v].iter().all(|&j| key(v) < key(j));
+                let member = room[v] > 1 && below;
+                assert_eq!(first.gone(v), member, "grounded {grounded}: vertex {v}");
+                if member {
+                    assert!(adjacent[v].iter().all(|&j| !first.gone(j)), "{v}");
                 }
-                let left = (0..room.len()).filter(|&v| !first.gone(v)).count();
-                assert_eq!(first.left, left, "{label}");
             }
+            assert!((m.n()..room.len()).all(|ground| !first.gone(ground)));
+            let left = (0..room.len()).filter(|&v| !first.gone(v)).count();
+            assert_eq!(first.left, left, "grounded {grounded}");
         }
     }
 
     /// A phased block's steps and pin, hashed bit for bit; its steps start with every local minimum once, by row length, then ground edge, then index.
     fn phased_bits<C: Copies>(m: Sdd<f64, u32>, copies: Option<Multi>) -> u64 {
         let room = EliminationGraph::<u32, C>::room(&m);
-        let first = LocalMinima::of(&m, &room, m.ground()).expect("the phase fires");
+        let first = LocalMinima::of(&m, &room).expect("the phase fires");
         let gone = (0..m.n()).filter(|&v| first.gone(v)).count();
         let grounds: Vec<bool> = (0..m.n()).map(|v| m.grounds(v)).collect();
         let (mut elimination, draws) = (
@@ -1019,7 +1000,7 @@ mod tests {
                 let (n, label) = (edges.len() + 1, format!("{label}, grounded {grounded}"));
                 let (m, apply) = tree(n, edges, if grounded { &ground_at } else { &[] });
                 let room = EliminationGraph::<u32, Single>::room(&m);
-                let first = LocalMinima::of(&m, &room, m.ground()).map(|first| first.left);
+                let first = LocalMinima::of(&m, &room).map(|first| first.left);
                 assert_eq!(first, left.map(|l| l + usize::from(grounded)), "{label}");
                 let x: Vec<f64> = (0..n)
                     .map(|v| ((v * 7919) % 101) as f64 / 50.0 - 1.0)

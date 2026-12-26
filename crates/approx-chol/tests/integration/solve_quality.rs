@@ -538,7 +538,7 @@ enum Panel {
     Signed,
     Cover,
     Floating,
-    Gauged,
+    Scaled,
 }
 
 /// Person `i`'s spell `t` at firm `(spells·i + t) mod F`, `F = people / 23`, so each firm holds about `23·spells` people. The band without its merged copies in the degrees took 49-54 iterations; the others measured 6-15.
@@ -551,14 +551,14 @@ enum Panel {
 #[case(Panel::Cover, 4)]
 #[case(Panel::Floating, 1)]
 #[case(Panel::Floating, 4)]
-#[case(Panel::Gauged, 1)]
+#[case(Panel::Scaled, 1)]
 fn a_person_firm_panel_pivots_its_people_first(#[case] panel: Panel, #[case] copies: u32) {
     let (people, spells, seeds, bound) = match panel {
         Panel::Band => (100_000, 10, 3, 20),
         _ => (20_000, 5, 1, 25),
     };
     let frustrated = matches!(panel, Panel::Signed | Panel::Cover);
-    let floats = matches!(panel, Panel::Floating | Panel::Gauged);
+    let floats = matches!(panel, Panel::Floating | Panel::Scaled);
     let firms = people / 23;
     let edges =
         (0..people).flat_map(|i| (0..spells).map(move |t| (i, people + (spells * i + t) % firms)));
@@ -568,11 +568,11 @@ fn a_person_firm_panel_pivots_its_people_first(#[case] panel: Panel, #[case] cop
     });
     let mut graph = Graph::new(people + firms, edges.collect());
     graph.ground[0] = if floats { 0.0 } else { 1.0 };
-    // `d` down to `10⁻⁹`: the scaling's `f = D⁻¹·1` spans past `1/√ε`. Factored from the columns that certify it floats.
-    let columns_of_v = matches!(panel, Panel::Gauged)
+    // `d` down to `10⁻⁹`, factored from the columns that certify it floats.
+    let columns_of_v = matches!(panel, Panel::Scaled)
         .then(|| ScaledColumns::new(&graph, &scales(graph.n, &mut Lcg(1), -9.0)));
     let (ptrs, columns, values) = match panel {
-        Panel::Gauged => dld(&graph, &mut Lcg(1), -9.0),
+        Panel::Scaled => dld(&graph, &mut Lcg(1), -9.0),
         _ => graph.csr(false),
     };
     // Unscaled, the edges' own product, independent of the CSR the factor reads.
@@ -583,7 +583,7 @@ fn a_person_firm_panel_pivots_its_people_first(#[case] panel: Panel, #[case] cop
                 .sum()
         };
         match panel {
-            Panel::Gauged => (0..graph.n).map(row).collect(),
+            Panel::Scaled => (0..graph.n).map(row).collect(),
             _ => graph.apply(x),
         }
     };

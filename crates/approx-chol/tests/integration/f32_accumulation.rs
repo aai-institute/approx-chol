@@ -163,9 +163,10 @@ fn a_solves_sum_onto_a_hub_does_not_drift(
     }
 }
 
-/// Workers each at one of two hub firms and one of 300 others, 0.7 entering at each and leaving at its hub, the complement dense: the hubs' rounding flows to the pinned firm, and must not to a light one (#687). The last firm's `f` is one, or past `1/√ε`.
+/// Workers each at one of two hub firms and one of 300 others, 0.7 entering at each and leaving at its hub, the complement dense or sampled: the hubs' rounding flows to the pinned firm, and must not to a light one (#687, #691). The last firm's `f` is one, or past `1/√ε`.
 #[rstest]
-fn a_dense_solve_beside_a_hub_does_not_drift(
+fn a_solve_beside_a_hub_does_not_drift(
+    #[values(400, Config::default().exact_max_dim)] exact_max_dim: usize,
     // One leaf of the elimination, and several.
     #[values(32_000, 320_000)] workers: usize,
     #[values(1.0, 1.0 / 8192.0)] last: f32,
@@ -181,16 +182,23 @@ fn a_dense_solve_beside_a_hub_does_not_drift(
         let staff = (0..workers).filter(|&w| hub(w) == at).count();
         b[workers + at] = -0.7 * staff as f32;
     }
-    let x = dense_panel::<f32>(&worker, &firm, last).solve(&b).unwrap();
-    let wide = dense_panel(&worker, &firm, f64::from(last));
+    let x = hub_panel::<f32>(&worker, &firm, last, exact_max_dim)
+        .solve(&b)
+        .unwrap();
+    let wide = hub_panel(&worker, &firm, f64::from(last), exact_max_dim);
     let off = max_abs_diff(&cast_all(&x), &wide.solve(&cast_all(&b)).unwrap());
     assert!(off < 1e-3, "off by {off:.3e}");
 }
 
 /// The panel's factor, firm 301's column valued `last`.
-fn dense_panel<T: Real>(worker: &[u32], firm: &[u32], last: T) -> ApproxInverse<T> {
+fn hub_panel<T: Real>(
+    worker: &[u32],
+    firm: &[u32],
+    last: T,
+    exact_max_dim: usize,
+) -> ApproxInverse<T> {
     let config = Config {
-        exact_max_dim: 400,
+        exact_max_dim,
         ..Config::default()
     };
     let x = vec![T::one(); worker.len()];
