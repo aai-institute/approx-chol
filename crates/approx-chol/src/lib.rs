@@ -125,7 +125,7 @@ pub use sgdd::{Clamp, ScaleVector, ScalingOutcome, ScalingPolicy};
 use stage::Stage;
 pub use stage::{factorize_progress, Build, BuildEvent};
 
-/// The scalar every stage computes in: `f32` or `f64`. A build sums in `f64`, which holds each exactly, so an `f32` factor does not drift with a vertex's degree; the dense kernel, over at most [`exact_max_dim`](Config::exact_max_dim) vertices, and a solve sum in the scalar itself. An approximate factor's forward pass compensates its long `f32` sums, and a grounded bipartite block's elimination takes them in `f64`; a floating one's does neither, nor does a backward pass.
+/// The scalar every stage computes in: `f32` or `f64`. A build sums in `f64`, which holds each exactly, so an `f32` factor does not drift with a vertex's degree; the dense kernel, over at most [`exact_max_dim`](Config::exact_max_dim) vertices, and a solve sum in the scalar itself. A forward pass compensates its long `f32` sums in an approximate factor, and takes them in `f64` in a bipartite block's elimination; a backward pass does neither.
 pub trait Real: Float + TotalOrder + Default + Debug + Send + Sync + 'static + seal::Real {}
 
 impl Real for f32 {}

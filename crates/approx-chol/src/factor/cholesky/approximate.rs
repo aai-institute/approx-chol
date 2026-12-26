@@ -473,7 +473,7 @@ pub(super) struct ApproximateCholesky<T, I> {
     /// The vertices whose sums move, each to the cell of its place here.
     #[cfg_attr(feature = "serde", serde(skip, default = "Box::default"))]
     summed: Box<[I]>,
-    /// Where the forward pass moves a vertex's running sum to its cell, in step order, so none adds more than [`RUN_DRIFT`] allows and an `f32` solve does not drift with a vertex's degree (#654); fixed by the steps, so rebuilt rather than read.
+    /// Where the forward pass moves a vertex's running sum to its cell, in step order, so none adds more than [`longest_run`] allows and an `f32` solve does not drift with a vertex's degree (#654); fixed by the steps, so rebuilt rather than read.
     #[cfg_attr(feature = "serde", serde(skip, default = "Box::default"))]
     run_ends: Box<[RunEnd<I>]>,
 }

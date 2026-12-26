@@ -430,8 +430,7 @@ impl<T: Real, I: Index> Block<T, I> {
 
     /// Cells [`solve_global`](Self::solve_global) takes on its vertices `slots`: room to gather unless they are consecutive, plus the Cholesky's or the elimination's forward, which frees its own first.
     fn global_scratch_cells(&self, slots: Slots<'_>) -> usize {
-        let floats = self.cholesky.singular();
-        let forward = (self.elimination.as_deref()).map_or(0, |e| e.scratch_cells(floats));
+        let forward = (self.elimination.as_deref()).map_or(0, BlockElimination::scratch_cells);
         slots.gather_cells() + self.cholesky.scratch_cells().max(forward)
     }
 
@@ -470,7 +469,7 @@ impl<T: Real, I: Index> Block<T, I> {
         self.congruence.restrict(x, singular, threads);
         match &self.elimination {
             None => self.cholesky.solve(x, stack),
-            Some(elimination) => elimination.solve(x, singular, threads, stack, |kept, stack| {
+            Some(elimination) => elimination.solve(x, threads, stack, |kept, stack| {
                 self.cholesky.solve(kept, stack)
             }),
         }
@@ -492,7 +491,7 @@ fn within_one<T: Real>(terms: impl Iterator<Item = T>) -> bool {
     sum <= 1.0 + 4.0 * (len + 2) as f64 * crate::widen(T::epsilon())
 }
 
-/// The most additions a solve's running sum takes uncompensated, 128 in `f32`, and more than any factor has in `f64`. Runs of up to 2048 still gave PCG `f64`'s iterations beside a hub of 500,000 neighbors.
+/// The most additions a forward pass's running sum takes in the scalar alone, 128 in `f32`, and more than any factor has in `f64`. Runs of up to 2048 still gave PCG `f64`'s iterations beside a hub of 500,000 neighbors.
 fn longest_run<T: Real>() -> usize {
     (128.0 * f64::from(f32::EPSILON) / crate::widen(T::epsilon())) as usize
 }
@@ -852,12 +851,12 @@ mod storage {
         let firms = FactorWidth1::new(n, &firm).expect("valid firms");
         let gram = BipartiteFactorWidth2::<f32>::new(workers, firms).expect("valid gram");
         // Each path's first column once more with the opposite sign, its ground.
-        let grounded = |of: &[u32]| [of, &[of[0], of[2 * 3 * PATH as usize]]].concat();
-        let (worker, firm) = (grounded(&worker), grounded(&firm));
-        let ones = vec![1.0; worker.len()];
+        let second_path = worker.len() / 2;
+        let with_grounds = |of: &[u32]| [of, &[of[0], of[second_path]]].concat();
+        let (worker, firm) = (with_grounds(&worker), with_grounds(&firm));
         let mut signs = vec![-1.0; worker.len() - 2];
         signs.extend([1.0; 2]);
-        let workers = FactorWidth1::valued(u.len(), &worker, &ones).expect("valid workers");
+        let workers = FactorWidth1::new(u.len(), &worker).expect("valid workers");
         let firms = FactorWidth1::valued(n, &firm, &signs).expect("valid firms");
         let grounded = BipartiteFactorWidth2::new(workers, firms).expect("valid gram");
         for (input, eliminates, floats) in [
