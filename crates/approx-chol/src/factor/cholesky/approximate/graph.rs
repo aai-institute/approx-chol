@@ -4,7 +4,7 @@ use self::lists::Lists;
 use crate::factor::clique_tree::{absorb, Copies, Degrees, Pair};
 use crate::factor::sdd::Sdd;
 use crate::factor::sign::Sign;
-use crate::{widen, Index, Real};
+use crate::{argmax, widen, Index, Real};
 
 /// Whether a pivot's fill is searched for in the shorter of its ends' lists, so a duplicate merges into its pair and the degrees count it once.
 ///
@@ -112,15 +112,26 @@ impl<I: Index, C: Copies> EliminationGraph<I, C> {
         }
     }
 
-    /// Each of `m`'s vertices, then its ground's, its edges plus one slot: the first fill edge reallocating measured +2-3% on grids.
-    pub(super) fn room<T: Real>(m: &Sdd<T, I>) -> Vec<u32> {
-        let mut room = vec![1u32; m.n() + usize::from(m.ground().is_some())];
-        // Saturated, a list past u32 slots fails in its growth, not as a wrapped room.
-        m.grounded_edges(|k, j, _| {
-            room[k.index()] = room[k.index()].saturating_add(1);
-            room[j.index()] = room[j.index()].saturating_add(1);
+    /// Each of `m`'s vertices, then its ground's, its edges plus one slot: the first fill edge reallocating measured +2-3% on grids. With it the vertex no pivot eliminates: the ground, else the heaviest, as [`dense`](crate::factor::cholesky::dense) pins it, `degrees` its scratch.
+    pub(super) fn room<T: Real>(m: &Sdd<T, I>, degrees: &mut Vec<T>) -> (Vec<u32>, usize) {
+        let ground = m.ground();
+        let mut room = vec![1u32; m.n() + usize::from(ground.is_some())];
+        degrees.clear();
+        if ground.is_none() {
+            degrees.resize(m.n(), T::zero());
+        }
+        m.grounded_edges(|k, j, w| {
+            for v in [k.index(), j.index()] {
+                // Saturated, a list past u32 slots fails in its growth, not as a wrapped room.
+                room[v] = room[v].saturating_add(1);
+                // A pass of its own cost grids of 36 and 144 vertices 4-6% of build, here at most 1%.
+                if ground.is_none() {
+                    degrees[v] = degrees[v] + w;
+                }
+            }
         });
-        room
+        let last = ground.unwrap_or_else(|| argmax(degrees, |degree| degree));
+        (room, last)
     }
 
     /// `m`'s edges in the [`room`](Self::room) it counted; its ground the order leaves out.
