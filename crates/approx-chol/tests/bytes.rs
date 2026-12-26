@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use approx_chol::input::{BipartiteFactorWidth2, CsrRef, FactorWidth1, Input};
+use approx_chol::input::{CsrRef, Input};
 use approx_chol::{
     ApproxInverse, Config, Control, FrustratedRoute, Real, Sampling, ScalingPolicy, SchurMode,
     Sgdd, Threads,
@@ -125,7 +125,7 @@ fn factorize<'a, T: Real>(input: impl Into<Input<'a, T, u32>>, config: Config) -
         .expect("factors")
 }
 
-/// Dense, folded, cover and signed Choleskys, sign and scaled congruences, block eliminations, clamps, lone vertices and `f32` hubs of a graph and of a gram: what a build leaves live is `bytes()` less the factor itself, which lives on the stack, with no warm-up.
+/// Dense, folded, cover and signed Choleskys, sign and scaled congruences, block eliminations, clamps, lone vertices and an `f32` hub: what a build leaves live is `bytes()` less the factor itself, which lives on the stack, with no warm-up.
 #[test]
 fn bytes_counts_every_byte_a_factor_holds() {
     let approximate = Config {
@@ -194,18 +194,6 @@ fn bytes_counts_every_byte_a_factor_holds() {
     let narrow: Vec<f32> = hubs.values.iter().map(|&value| value as f32).collect();
     let view = CsrRef::new(402, &hubs.ptrs, &hubs.columns, &narrow).expect("valid CSR");
     shown += &checked("hubs in f32", || factorize(view, approximate));
-    let worker: Vec<u32> = (0..400).flat_map(|w| [w, w]).collect();
-    let firm: Vec<u32> = (0..400).flat_map(|w| [0, 1 + w % 60]).collect();
-    let workers = FactorWidth1::new(400, &worker).expect("valid factor");
-    let firms = FactorWidth1::new(61, &firm).expect("valid factor");
-    let gram = BipartiteFactorWidth2::<f32, _>::new(workers, firms).expect("valid gram");
-    let held = checked("gram with a hub in f32", || {
-        factorize(gram, Config::default())
-    });
-    assert!(
-        held.contains("ends: [RunEnd"),
-        "its elimination holds no runs"
-    );
     for kind in [
         "Dense(",
         "Folded(",
@@ -216,7 +204,7 @@ fn bytes_counts_every_byte_a_factor_holds() {
         "elimination: Some",
         "clamp: Some",
         "inverse_pivots: [0.5",
-        "ends: [RunEnd",
+        "run_ends: [RunEnd",
     ] {
         assert!(shown.contains(kind), "no factor holds {kind}");
     }

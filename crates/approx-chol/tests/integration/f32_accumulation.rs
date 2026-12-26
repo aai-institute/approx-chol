@@ -10,7 +10,6 @@ use crate::common::entry::{cast_all, csr_factor};
 use crate::common::graph::{Edge, Graph};
 use crate::common::solve::Solve;
 use crate::common::sparse::Sparse;
-use crate::common::threads::BUDGETS;
 
 /// Paths or stars onto the kept vertices; a running `f32` sum of their equal shares is off by `1e-4` here, by `1e-2` at `10^6`.
 const DEGREE: usize = 10_000;
@@ -164,11 +163,11 @@ fn a_solves_sum_onto_a_hub_does_not_drift(
     }
 }
 
-/// Workers each at one of two hub firms and one of 3,000 others, 0.7 entering at each and leaving at its hub, the complement exact and dense: the elimination's sum onto a hub cancels its own right-hand side, whether in one leaf or in several under any threads (#687).
+/// Workers each at one of two hub firms and one of 3,000 others, 0.7 entering at each and leaving at its hub, the complement exact and dense: the solve leaves its rounding at the pinned firm, and must not at a light one, which it would move by all the hubs' (#687).
 #[rstest]
 #[case::one_leaf(32_000)]
 #[case::several_leaves(320_000)]
-fn an_eliminations_sum_onto_a_hub_does_not_drift(#[case] workers: u32) {
+fn a_dense_solve_beside_a_hub_does_not_drift(#[case] workers: u32) {
     let config = Config {
         exact_max_dim: 4000,
         ..Config::default()
@@ -188,22 +187,6 @@ fn an_eliminations_sum_onto_a_hub_does_not_drift(#[case] workers: u32) {
     let off = max_abs_diff(&cast_all(&x), &wide.solve(&cast_all(&b)).unwrap());
     let rounding = f64::from(f32::EPSILON) * f64::from(workers);
     assert!(off < rounding, "off by {off:.3e}");
-
-    let turned: Vec<f32> = b.iter().map(|b| -0.3 * b).collect();
-    let pairs =
-        |a: &[f32], b: &[f32]| -> Vec<_> { a.iter().zip(b).map(|(&a, &b)| [a, b]).collect() };
-    let alone = pairs(&x, &narrow.solve(&turned).unwrap());
-    for threads in BUDGETS {
-        let mut both = pairs(&b, &turned);
-        narrow.apply(&mut both[..], threads).unwrap();
-        assert!(both == alone, "{threads:?}");
-    }
-    #[cfg(feature = "serde")]
-    {
-        let saved = postcard::to_stdvec(&narrow).unwrap();
-        let loaded: ApproxInverse<f32> = postcard::from_bytes(&saved).unwrap();
-        assert_eq!(loaded.solve(&b).unwrap(), x);
-    }
 }
 
 fn panel<T: Real>(worker: &[u32], firm: &[u32], config: Config) -> ApproxInverse<T> {

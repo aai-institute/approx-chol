@@ -6,7 +6,6 @@ mod cholesky;
 mod clique_tree;
 mod config;
 mod header;
-mod runs;
 mod schur;
 mod sdd;
 mod sign;
@@ -861,7 +860,6 @@ mod storage {
             assert_eq!(blocks.len(), 2);
             for (k, block) in blocks.iter().enumerate() {
                 assert_eq!(block.elimination.is_some(), eliminates);
-                assert!((block.elimination.iter()).all(|e| e.scratch_cells() > 0));
                 assert!(factor.order.slots(k).gather_cells() > 0);
                 assert!(block.cholesky.scratch_cells() > 0);
             }

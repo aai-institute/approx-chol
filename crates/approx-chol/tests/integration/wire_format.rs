@@ -154,7 +154,7 @@ impl Fixture {
     fn covers(self) -> &'static [&'static str] {
         match self {
             Self::Grounded => &["Dense([", "], None)"],
-            Self::GroundedApproximate => &["Folded(", "len: 0", "] } }, None)"],
+            Self::GroundedApproximate => &["Folded(", "len: 0", "] }, None)"],
             Self::Isolated => &["inverse_pivots: [0.5, 0.25]"],
             Self::Floating => &["n: 2, triangular: Dense(", "], Some("],
             Self::Cover => &["Cover("],
