@@ -491,6 +491,11 @@ fn within_one<T: Real>(terms: impl Iterator<Item = T>) -> bool {
     sum <= 1.0 + 4.0 * (len + 2) as f64 * crate::widen(T::epsilon())
 }
 
+/// The most additions a forward pass's running sum takes in the scalar alone, 128 in `f32`, and more than any factor has in `f64`. Runs of up to 2048 still gave PCG `f64`'s iterations beside a hub of 500,000 neighbors.
+fn longest_run<T: Real>() -> usize {
+    (128.0 * f64::from(f32::EPSILON) / crate::widen(T::epsilon())) as usize
+}
+
 /// One block's key, so no draw depends on thread scheduling or on how other blocks routed.
 #[derive(Clone, Copy, Debug)]
 struct Streams {
@@ -743,8 +748,9 @@ mod storage {
                 let len = block.global_scratch_cells(slots);
                 let solve = |fill: T| {
                     let mut x = b.clone();
-                    let mut cells = vec![std::mem::MaybeUninit::new(fill); len];
-                    let stack = MemStack::new_any(&mut cells);
+                    // One cell in, so an `f32` stack starts where an `f64` may not.
+                    let mut cells = vec![std::mem::MaybeUninit::new(fill); 1 + len];
+                    let stack = MemStack::new_any(&mut cells[1..]);
                     block.solve_global(&factor.order, k, &mut x[..], Threads::All, stack);
                     x.into_iter()
                         .map(|x| widen(x).to_bits())
@@ -844,7 +850,20 @@ mod storage {
         let workers = FactorWidth1::new(u.len(), &worker).expect("valid workers");
         let firms = FactorWidth1::new(n, &firm).expect("valid firms");
         let gram = BipartiteFactorWidth2::<f32>::new(workers, firms).expect("valid gram");
-        for (input, eliminates) in [(graph.into(), false), (gram.into(), true)] {
+        // Each path's first column once more with the opposite sign, its ground.
+        let second_path = worker.len() / 2;
+        let with_grounds = |of: &[u32]| [of, &[of[0], of[second_path]]].concat();
+        let (worker, firm) = (with_grounds(&worker), with_grounds(&firm));
+        let mut signs = vec![-1.0; worker.len() - 2];
+        signs.extend([1.0; 2]);
+        let workers = FactorWidth1::new(u.len(), &worker).expect("valid workers");
+        let firms = FactorWidth1::valued(n, &firm, &signs).expect("valid firms");
+        let grounded = BipartiteFactorWidth2::new(workers, firms).expect("valid gram");
+        for (input, eliminates, floats) in [
+            (graph.into(), false, true),
+            (gram.into(), true, true),
+            (grounded.into(), true, false),
+        ] {
             assert_solves_on_its_own_cells::<f32>(input);
             let exact = configs()[2];
             let factor = factored(input, ScalingPolicy::default(), &exact, Threads::All);
@@ -854,6 +873,7 @@ mod storage {
             assert_eq!(blocks.len(), 2);
             for (k, block) in blocks.iter().enumerate() {
                 assert_eq!(block.elimination.is_some(), eliminates);
+                assert_eq!(block.cholesky.singular(), floats);
                 assert!(factor.order.slots(k).gather_cells() > 0);
                 assert!(block.cholesky.scratch_cells() > 0);
             }

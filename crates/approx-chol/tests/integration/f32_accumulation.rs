@@ -17,6 +17,9 @@ const DEGREE: usize = 10_000;
 /// Far above `f32`'s rounding of one share and one solve, far below a running sum's drift.
 const TOLERANCE: f64 = 2e-6;
 
+/// Past what a ground or link of about one makes of a few roundings of a hub's entry, up to `10⁵`; a hub's drift is off by more than one.
+const WEAKLY_HELD: f64 = 0.1;
+
 /// Not dyadic, as a running `f32` sum of shares of `0.5²/2` would be exact.
 const S: f32 = 0.45;
 
@@ -134,20 +137,24 @@ fn a_solves_sum_onto_a_hub_does_not_drift(
     let wide: ApproxInverse = csr_factor(&graph, config);
     let mut b = vec![1.0f32; degree];
     b.push(-(degree as f32));
-    let x = narrow.solve(&b).unwrap();
-    let off = max_abs_diff(&cast_all(&x), &wide.solve(&cast_all(&b)).unwrap());
     let rounding = f64::from(f32::EPSILON) * degree as f64;
-    assert!(off < rounding, "off by {off:.3e}");
+    assert_solves_as(&narrow, &wide, &b, rounding);
+}
 
-    // Each column bit for bit as alone: `b`, `b` scaled and turned, and one entry.
+/// `narrow` solves `b` within `tolerance` of `wide`, and bit for bit alike on one thread, reloaded, and beside other columns, each of which solves as alone.
+fn assert_solves_as(narrow: &ApproxInverse<f32>, wide: &ApproxInverse, b: &[f32], tolerance: f64) {
+    let x = narrow.solve(b).unwrap();
+    let off = max_abs_diff(&cast_all(&x), &wide.solve(&cast_all(b)).unwrap());
+    assert!(off < tolerance, "off by {off:.3e}");
+    assert_eq!(narrow.solve_at(b, Threads::ONE).unwrap(), x);
     let columns: [Vec<f32>; 3] = [
-        b.clone(),
+        b.to_vec(),
         b.iter().map(|b| -0.7 * b).collect(),
-        (0..=degree)
+        (0..b.len())
             .map(|v| if v == 5 { 3.0 } else { 0.0 })
             .collect(),
     ];
-    let mut rows: Vec<[f32; 3]> = (0..=degree)
+    let mut rows: Vec<[f32; 3]> = (0..b.len())
         .map(|v| std::array::from_fn(|k| columns[k][v]))
         .collect();
     narrow.apply(&mut rows[..], Threads::ONE).unwrap();
@@ -157,9 +164,9 @@ fn a_solves_sum_onto_a_hub_does_not_drift(
     }
     #[cfg(feature = "serde")]
     {
-        let saved = postcard::to_stdvec(&narrow).unwrap();
+        let saved = postcard::to_stdvec(narrow).unwrap();
         let loaded: ApproxInverse<f32> = postcard::from_bytes(&saved).unwrap();
-        assert_eq!(loaded.solve(&b).unwrap(), x);
+        assert_eq!(loaded.solve(b).unwrap(), x);
     }
 }
 
@@ -172,45 +179,88 @@ fn a_solve_beside_a_hub_does_not_drift(
     #[values(1.0, 1.0 / 8192.0)] last: f32,
     #[values(1, 2)] hubs: usize,
 ) {
-    let others = 302 - hubs;
-    let hub = |w: usize| w / others % hubs;
-    let worker: Vec<u32> = (0..2 * workers as u32).map(|k| k / 2).collect();
-    let firm: Vec<u32> = (0..workers)
-        .flat_map(|w| [hub(w) as u32, (hubs + w % others) as u32])
-        .collect();
-    let mut b = vec![0.7f32; workers];
-    b.resize(workers + 302, 0.0);
-    for at in 0..hubs {
-        let staff = (0..workers).filter(|&w| hub(w) == at).count();
-        b[workers + at] = -0.7 * staff as f32;
-    }
-    let x = hub_panel::<f32>(&worker, &firm, last, exact_max_dim)
-        .solve(&b)
-        .unwrap();
-    let wide = hub_panel(&worker, &firm, f64::from(last), exact_max_dim);
-    let off = max_abs_diff(&cast_all(&x), &wide.solve(&cast_all(&b)).unwrap());
-    assert!(off < 1e-3, "off by {off:.3e}");
+    let panel = HubPanel::sharing(workers, hubs);
+    let value = |firm| if firm == 301 { -last } else { -1.0 };
+    let y: Vec<f32> = panel.firm.iter().map(|&firm| value(firm)).collect();
+    panel.solves(&y, exact_max_dim, 1e-3);
 }
 
-/// The panel's factor, firm 301's column valued `last`.
-fn hub_panel<T: Real>(
-    worker: &[u32],
-    firm: &[u32],
-    last: T,
-    exact_max_dim: usize,
-) -> ApproxInverse<T> {
-    let config = Config {
-        exact_max_dim,
-        ..Config::default()
-    };
-    let x = vec![T::one(); worker.len()];
-    let value = |&firm: &u32| if firm == 301 { -last } else { -T::one() };
-    let y: Vec<T> = firm.iter().map(value).collect();
-    let gram = BipartiteFactorWidth2::new(
-        FactorWidth1::valued(worker.len() / 2, worker, &x).unwrap(),
-        FactorWidth1::valued(302, firm, &y).unwrap(),
-    );
-    factorize_with(gram.unwrap(), config, ScalingPolicy::default()).unwrap()
+/// The same workers, one observation repeated with the opposite sign: it grounds its worker and firm, no firm is pinned, and all of the hubs' rounding would leave through that one ground (#689).
+#[rstest]
+fn a_grounded_solve_beside_a_hub_does_not_drift(
+    // One leaf of the elimination, and several.
+    #[values(32_000, 320_000)] workers: usize,
+    #[values(1, 2)] hubs: usize,
+) {
+    let mut panel = HubPanel::sharing(workers, hubs);
+    let mut y = vec![-1.0f32; panel.firm.len()];
+    panel.worker.push(panel.worker[1]);
+    panel.firm.push(panel.firm[1]);
+    y.push(1.0);
+    panel.solves(&y, 400, WEAKLY_HELD);
+}
+
+/// Two panels joined by one worker, each with a hub: the block floats and pins one hub, and what the other's sum drifts crosses that one worker's link (#689).
+#[rstest]
+fn a_solve_across_a_weak_link_does_not_drift(
+    #[values(400, Config::default().exact_max_dim)] exact_max_dim: usize,
+    // One leaf of the elimination, and several.
+    #[values(32_000, 320_000)] workers: usize,
+) {
+    let mut panel = HubPanel::new(workers, |w| {
+        let first = w / (workers / 2) * 151;
+        [first, first + 1 + w % 150]
+    });
+    panel.worker.push(0);
+    panel.firm.push(151 + 1);
+    let y = vec![-1.0; panel.firm.len()];
+    panel.solves(&y, exact_max_dim, WEAKLY_HELD);
+}
+
+/// Workers at two of 302 firms each, and a `b` of 0.7 that enters at each and leaves at its first.
+struct HubPanel {
+    worker: Vec<u32>,
+    firm: Vec<u32>,
+    b: Vec<f32>,
+}
+
+impl HubPanel {
+    fn new(workers: usize, firms: impl Fn(usize) -> [usize; 2]) -> Self {
+        let mut staff = [0; 302];
+        (0..workers).for_each(|w| staff[firms(w)[0]] += 1);
+        let mut b = vec![0.7f32; workers];
+        b.extend(staff.map(|staff| -0.7 * staff as f32));
+        Self {
+            worker: (0..2 * workers as u32).map(|k| k / 2).collect(),
+            firm: (0..workers).flat_map(firms).map(|f| f as u32).collect(),
+            b,
+        }
+    }
+
+    /// Each worker at one of the first `hubs` firms and one of the others.
+    fn sharing(workers: usize, hubs: usize) -> Self {
+        let others = 302 - hubs;
+        Self::new(workers, |w| [w / others % hubs, hubs + w % others])
+    }
+
+    fn factor<T: Real>(&self, y: &[T], exact_max_dim: usize) -> ApproxInverse<T> {
+        let config = Config {
+            exact_max_dim,
+            ..Config::default()
+        };
+        let gram = BipartiteFactorWidth2::new(
+            FactorWidth1::new(self.b.len() - 302, &self.worker).unwrap(),
+            FactorWidth1::valued(302, &self.firm, y).unwrap(),
+        );
+        factorize_with(gram.unwrap(), config, ScalingPolicy::default()).unwrap()
+    }
+
+    /// The `f32` factor's solution within `tolerance` of the `f64` one's, the firms' columns valued `y`.
+    fn solves(&self, y: &[f32], exact_max_dim: usize, tolerance: f64) {
+        let narrow = self.factor(y, exact_max_dim);
+        let wide = self.factor(&cast_all(y), exact_max_dim);
+        assert_solves_as(&narrow, &wide, &self.b, tolerance);
+    }
 }
 
 /// A path whose first edge is far lighter than the rest: a pin at its light end takes the others' rounding through that edge, which moves it by far more than the solution (#691).
