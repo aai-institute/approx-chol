@@ -45,6 +45,7 @@ impl<T: Real, I: Index> Adjacency<T, I> {
     ) -> Result<Partitioned<Self, I>, BuildError> {
         let (a, partition) = match v.n_left() {
             None => {
+                debug_assert!(matches!(onto, Onto::Smaller), "no side to keep");
                 let mut sets = Forest::<I, ()>::new(v.n());
                 let rows = cells::upper::<T, J, I>(v, |i, j| sets.union(i, j))?;
                 let a = Self::General(UpperAdjacency::new(rows));
