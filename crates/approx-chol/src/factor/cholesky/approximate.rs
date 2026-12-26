@@ -6,6 +6,7 @@ mod ordering;
 use rand::rngs::Xoshiro256PlusPlus;
 
 use crate::factor::clique_tree::{absorb, CliqueTreeSampler, Copies, Fill, Multi, Pair, Single};
+use crate::factor::longest_run;
 use crate::factor::sdd::Sdd;
 use crate::factor::sign::Sign;
 #[cfg(feature = "serde")]
@@ -494,9 +495,6 @@ struct RunEnd<I> {
     cell: I,
 }
 
-/// The most additions in one running sum times the scalar's `ε`: more additions than any factor has in `f64`. Runs of up to 2048 still gave PCG `f64`'s iterations beside a hub of 500,000 neighbors.
-const RUN_DRIFT: f64 = 128.0 * f32::EPSILON as f64;
-
 impl<T: Real, I: Index> ApproximateCholesky<T, I> {
     /// Growing to `entries` by doubling measured +1.5-2.5% on grids.
     fn with_capacity(n: usize, entries: usize) -> Self {
@@ -511,7 +509,7 @@ impl<T: Real, I: Index> ApproximateCholesky<T, I> {
 
     /// Fixes where the forward pass over the finished steps ends its running sums, but the `pinned` slot's, which the solve zeroes.
     fn end_runs(&mut self, pinned: Option<usize>) {
-        let most = (RUN_DRIFT / widen(T::epsilon())) as usize;
+        let most = longest_run::<T>();
         // A step adds to a vertex once.
         if self.headers.len() <= most {
             return;

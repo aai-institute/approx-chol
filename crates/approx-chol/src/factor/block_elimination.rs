@@ -1,12 +1,10 @@
 //! A bipartite block's eliminated side as `L`'s first block column, and the solve `M⁻¹x` around `S`'s.
 
-use std::ops::Range;
-
 use inflight::parallel::Chunks;
 
-use super::{within_one, MULTIPLY_ADD_GRAIN_BITS};
+use super::{longest_run, within_one, MULTIPLY_ADD_GRAIN_BITS};
 use crate::storage::Rows;
-use crate::{Batch, Held, Index, MemStack, Real, Threads};
+use crate::{widen, Batch, Held, Index, MemStack, Real, Threads};
 
 /// `M`'s cross block scaled by its inverse pivots, `D_e⁻¹ C`, and `D_e⁻¹`, applied as two products because the block's steps commute.
 #[cfg_attr(
@@ -26,6 +24,9 @@ pub(super) struct BlockElimination<T, I> {
     /// The forward's leaves of eliminated rows, fixed by the shape so its sums are too; [`Threads::per_task`] only groups them.
     #[cfg_attr(feature = "serde", serde(skip))]
     leaves: Box<[usize]>,
+    /// Whether some kept row's sum is longer than [`longest_run`].
+    #[cfg_attr(feature = "serde", serde(skip))]
+    drifts: bool,
 }
 
 impl<T: Copy, I: Copy> Held for BlockElimination<T, I> {
@@ -43,11 +44,12 @@ impl<T: Real, I: Index> BlockElimination<T, I> {
 
     fn scaled(cross: Rows<T, I>, inv_pivot: Box<[T]>) -> Self {
         debug_assert!(rows_within_one(&cross), "a D_e⁻¹C row sums past one");
-        let leaves = leaves(&cross);
+        let (leaves, drifts) = (leaves(&cross), drifts(&cross));
         Self {
             cross,
             inv_pivot,
             leaves,
+            drifts,
         }
     }
 
@@ -64,11 +66,19 @@ impl<T: Real, I: Index> BlockElimination<T, I> {
         self.inv_pivot.len()
     }
 
-    /// Cells the forward takes from a solve's stack, freed before `reduced` runs: one sum per leaf and kept row, none for a single leaf.
-    pub(super) fn scratch_cells(&self) -> usize {
-        match self.leaves.len() - 1 {
-            1 => 0,
-            n_leaves => n_leaves * self.n_kept(),
+    /// Whether the forward sums in `f64`: a grounded `S` divides what a long `f32` sum drifts by its ground (#689), a floating one's heaviest vertex, pinned, takes it.
+    fn widens(&self, floats: bool) -> bool {
+        self.drifts && !floats
+    }
+
+    /// Cells the forward takes from a solve's stack before an `S` that `floats` or not, freed before it is solved: one sum per leaf and kept row, none for a single leaf unless it [`widens`](Self::widens); `f64` sums take room to align them.
+    pub(super) fn scratch_cells(&self, floats: bool) -> usize {
+        let sums = (self.leaves.len() - 1) * self.n_kept();
+        let per_sum = size_of::<f64>() / size_of::<T>();
+        match self.widens(floats) {
+            true => per_sum * sums + per_sum - 1,
+            false if self.leaves.len() == 2 => 0,
+            false => sums,
         }
     }
 
@@ -76,55 +86,85 @@ impl<T: Real, I: Index> BlockElimination<T, I> {
         self.cross.n_cols()
     }
 
-    /// `x ← M⁻¹x` through a stack of at least [`scratch_cells`](Self::scratch_cells), with `reduced` solving `S` in place on the kept half between the two products.
+    /// `x ← M⁻¹x` through a stack of at least [`scratch_cells`](Self::scratch_cells), with `reduced` solving an `S` that `floats` or not in place on the kept half between the two products.
     pub(super) fn solve<V: Batch<T>>(
         &self,
         x: &mut [V],
+        floats: bool,
         threads: Threads,
         stack: &mut MemStack,
         reduced: impl FnOnce(&mut [V], &mut MemStack),
     ) {
         let (eliminated, kept) = x.split_at_mut(self.n_eliminated());
-        self.forward(eliminated, kept, threads, stack);
+        self.forward(eliminated, kept, floats, threads, stack);
         reduced(kept, stack);
         self.backward(eliminated, kept, threads);
     }
 
-    /// A single leaf subtracts `(D_e⁻¹ C)_ek b_e` from each `b_k` in ascending `e`; past it, each leaf sums those terms from zero and each `b_k` adds its leaves' sums in leaf order: the same bits under any threads.
+    /// `b_k ← b_k − Σ_e (D_e⁻¹ C)_ek b_e` in ascending `e`: in place, or by leaf.
     fn forward<V: Batch<T>>(
+        &self,
+        b: &[V],
+        kept: &mut [V],
+        floats: bool,
+        threads: Threads,
+        stack: &mut MemStack,
+    ) {
+        if self.widens(floats) {
+            return self.by_leaf(b, kept, threads, stack, (V::widen, V::narrow, widen));
+        }
+        if self.leaves.len() > 2 {
+            return self.by_leaf(b, kept, threads, stack, (|b| b, |sum| sum, |c| c));
+        }
+        for (e, &b_e) in b.iter().enumerate() {
+            for (k, &c) in self.cross.row(e) {
+                kept[k] = kept[k].sub(b_e.mul(c));
+            }
+        }
+    }
+
+    /// Each leaf sums its terms from zero, and each `b_k` adds its leaves' sums in leaf order: the same bits under any threads. `into`, `back` and `scalar` convert to and from what it sums in.
+    fn by_leaf<V: Batch<T>, S: Real, W: Batch<S>>(
         &self,
         b: &[V],
         kept: &mut [V],
         threads: Threads,
         stack: &mut MemStack,
+        (into, back, scalar): (
+            impl Fn(V) -> W + Sync,
+            impl Fn(W) -> V + Sync,
+            impl Fn(T) -> S + Sync,
+        ),
     ) {
-        let c = &self.cross;
-        let scatter = |rows: Range<usize>, sums: &mut [V]| {
-            for e in rows {
-                for (k, &c) in c.row(e) {
-                    sums[k] = sums[k].sub(b[e].mul(c));
+        let (bounds, n_kept) = (&self.leaves, kept.len());
+        let n_leaves = bounds.len() - 1;
+        let (mut partial, _) = stack.make_with(n_leaves * n_kept, |_| W::zero());
+        let leaf = |l: usize, sums: &mut [W]| {
+            let rows = bounds[l]..bounds[l + 1];
+            for (e, &b_e) in rows.clone().zip(&b[rows]) {
+                let b_e = into(b_e);
+                for (k, &c) in self.cross.row(e) {
+                    sums[k] = sums[k].sub(b_e.mul(scalar(c)));
                 }
             }
         };
-        let (bounds, n_kept) = (&self.leaves, kept.len());
-        let cells = self.scratch_cells();
-        if cells == 0 {
-            scatter(0..b.len(), kept);
-            return;
-        }
-        let n_leaves = bounds.len() - 1;
-        let (mut partial, _) = stack.make_with(cells, |_| V::zero());
-        let leaf = |l: usize, sums: &mut [V]| scatter(bounds[l]..bounds[l + 1], sums);
         threads.for_each_chunk(Chunks::equal(&mut partial, n_leaves), 1, |first, sums| {
             (first..)
                 .zip(sums.into_values().chunks_mut(n_kept))
                 .for_each(|(l, s)| leaf(l, s));
         });
+        // A tile at a time, so each leaf's sums are read in order.
+        const TILE: usize = 32;
         let add = |first: usize, b_ks: &mut [V]| {
-            for sums in partial.chunks(n_kept) {
-                for (b_k, &s) in b_ks.iter_mut().zip(&sums[first..]) {
-                    *b_k = b_k.add(s);
+            for (first, b_ks) in (first..).step_by(TILE).zip(b_ks.chunks_mut(TILE)) {
+                let mut totals = [W::zero(); TILE];
+                (totals.iter_mut().zip(&*b_ks)).for_each(|(total, &b_k)| *total = into(b_k));
+                for sums in partial.chunks(n_kept) {
+                    for (total, &s) in totals.iter_mut().zip(&sums[first..][..b_ks.len()]) {
+                        *total = total.add(s);
+                    }
                 }
+                (b_ks.iter_mut().zip(totals)).for_each(|(b_k, total)| *b_k = back(total));
             }
         };
         threads.for_each_chunk(kept, (1 << LEAF_BITS) / n_leaves + 1, add);
@@ -183,6 +223,21 @@ fn leaves<T: Real, I: Index>(cross: &Rows<T, I>) -> Box<[usize]> {
         bounds.push(n);
     }
     bounds.into()
+}
+
+/// Whether some column has more entries than [`longest_run`]; none has more than there are rows.
+fn drifts<T: Real, I: Index>(cross: &Rows<T, I>) -> bool {
+    let most = longest_run::<T>();
+    if cross.n_rows() <= most {
+        return false;
+    }
+    let mut entries = vec![0usize; cross.n_cols()];
+    (0..cross.n_rows()).any(|e| {
+        cross.row(e).any(|(k, _)| {
+            entries[k] += 1;
+            entries[k] > most
+        })
+    })
 }
 
 /// Each `|D_e⁻¹C|` row sums to at most one: the backward sum cannot overflow where the solution fits.
@@ -298,15 +353,19 @@ mod tests {
             .num_threads(8)
             .build()
             .unwrap();
-        let mut scratch =
-            crate::MemBuffer::new(crate::StackReq::new::<Traced>(elimination.scratch_cells()));
+        let mut scratch = crate::MemBuffer::new(crate::StackReq::new::<Traced>(
+            elimination.scratch_cells(true),
+        ));
         let stack = MemStack::new(&mut scratch);
         let mut x = vec![Traced(1.0); n_eliminated + n_kept];
         let (eliminated, kept) = x.split_at_mut(n_eliminated);
         for n in 1..=8 {
             let threads = Threads::Count(NonZeroUsize::new(n).unwrap());
-            let forward = pool
-                .install(|| workers(n, || elimination.forward(eliminated, kept, threads, stack)));
+            let forward = pool.install(|| {
+                workers(n, || {
+                    elimination.forward(eliminated, kept, true, threads, stack)
+                })
+            });
             let backward =
                 pool.install(|| workers(n, || elimination.backward(eliminated, kept, threads)));
             for used in [forward, backward] {
@@ -314,7 +373,7 @@ mod tests {
             }
         }
         let alone = workers(1, || {
-            elimination.solve(&mut x, Threads::ONE, stack, |_, _| ())
+            elimination.solve(&mut x, true, Threads::ONE, stack, |_, _| ())
         });
         assert_eq!(
             alone,

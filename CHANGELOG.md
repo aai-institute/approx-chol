@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A frustrated block built from columns keeps a weak ground that a column states at a vertex with many entries, as a balanced one does. In `f32`, one of 0.1% of the diagonal was dropped at 10,000 entries. ([#637])
+- An `f32` solve of a grounded bipartite block no longer drifts with a vertex's degree: beside a hub of 32,000 workers and a weak ground, the solution was several times too large. ([#689])
 
 ## [0.11.3] - 2026-12-26
 
@@ -476,4 +477,5 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#654]: https://github.com/aai-institute/approx-chol/issues/654
 [#687]: https://github.com/aai-institute/approx-chol/issues/687
 [#688]: https://github.com/aai-institute/approx-chol/pull/688
+[#689]: https://github.com/aai-institute/approx-chol/issues/689
 [#691]: https://github.com/aai-institute/approx-chol/pull/691
