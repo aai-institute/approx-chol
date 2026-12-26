@@ -1,7 +1,9 @@
 //! Kept vertices joined or grounded through many eliminated ones: nothing is sampled, so an `f32` factor owes the solution to `f32`'s rounding, whatever the degree (#631).
 
 use approx_chol::input::{BipartiteFactorWidth2, FactorWidth1, Input, Laplacian};
-use approx_chol::{ApproxInverse, Config, FrustratedRoute, ScalingPolicy, Threads};
+use approx_chol::{
+    ApproxInverse, Config, FrustratedRoute, Real, ScalingPolicy, SchurMode, Threads,
+};
 use rstest::rstest;
 
 use crate::common::build::factorize_with;
@@ -161,4 +163,43 @@ fn a_solves_sum_onto_a_hub_does_not_drift(
         let loaded: ApproxInverse<f32> = postcard::from_bytes(&saved).unwrap();
         assert_eq!(loaded.solve(&b).unwrap(), x);
     }
+}
+
+/// Workers each at one hub firm and one of 3,000 others, 0.7 entering at each and leaving at the hub, its complement exact and dense: the elimination's sum onto the hub cancels its own right-hand side, whether in one leaf or in several under any threads (#687).
+#[rstest]
+#[case::one_leaf(32_000)]
+#[case::several_leaves(320_000)]
+fn an_eliminations_sum_onto_a_hub_does_not_drift(#[case] workers: u32) {
+    let config = Config {
+        complement: SchurMode::Exact,
+        exact_max_dim: 4000,
+        ..Config::default()
+    };
+    let worker: Vec<u32> = (0..workers).flat_map(|w| [w, w]).collect();
+    let firm: Vec<u32> = (0..workers).flat_map(|w| [0, 1 + w % 3000]).collect();
+    let narrow: ApproxInverse<f32> = panel(&worker, &firm, config);
+    let wide: ApproxInverse = panel(&worker, &firm, config);
+    let mut b = vec![0.7f32; workers as usize];
+    b.push(0.7 * workers as f32);
+    b.resize(workers as usize + 3001, 0.0);
+    let x = narrow.solve(&b).unwrap();
+    let off = max_abs_diff(&cast_all(&x), &wide.solve(&cast_all(&b)).unwrap());
+    let rounding = f64::from(f32::EPSILON) * f64::from(workers);
+    assert!(off < rounding, "off by {off:.3e}");
+
+    let turned: Vec<f32> = b.iter().map(|b| -0.3 * b).collect();
+    let mut both: Vec<[f32; 2]> = b.iter().zip(&turned).map(|(&b, &t)| [b, t]).collect();
+    narrow
+        .apply(&mut both[..], Threads::Count(4.try_into().unwrap()))
+        .unwrap();
+    let turned = narrow.solve(&turned).unwrap();
+    assert!((both.iter().zip(x.iter().zip(&turned))).all(|(both, (&x, &t))| *both == [x, t]));
+}
+
+fn panel<T: Real>(worker: &[u32], firm: &[u32], config: Config) -> ApproxInverse<T> {
+    let n = |ids: &[u32]| ids.iter().max().unwrap() + 1;
+    let workers = FactorWidth1::new(n(worker) as usize, worker).unwrap();
+    let firms = FactorWidth1::new(n(firm) as usize, firm).unwrap();
+    let gram = BipartiteFactorWidth2::new(workers, firms).unwrap();
+    factorize_with(gram, config, ScalingPolicy::default()).unwrap()
 }

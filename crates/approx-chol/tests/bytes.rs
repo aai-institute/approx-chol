@@ -204,7 +204,7 @@ fn bytes_counts_every_byte_a_factor_holds() {
         "elimination: Some",
         "clamp: Some",
         "inverse_pivots: [0.5",
-        "run_ends: [RunEnd",
+        "ends: [RunEnd",
     ] {
         assert!(shown.contains(kind), "no factor holds {kind}");
     }

@@ -77,6 +77,16 @@ impl<T: Real, I: Index> Rows<T, I> {
         self.indices.len()
     }
 
+    /// Every row's columns, in one.
+    pub(crate) fn columns(&self) -> &[I] {
+        &self.indices
+    }
+
+    /// Row `i`'s columns.
+    pub(crate) fn row_columns(&self, i: usize) -> &[I] {
+        &self.indices[self.ptrs[i]..self.ptrs[i + 1]]
+    }
+
     pub(crate) fn row_len(&self, i: usize) -> usize {
         self.ptrs[i + 1] - self.ptrs[i]
     }
