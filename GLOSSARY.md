@@ -196,7 +196,7 @@ Terms for dominance of a rounded $A$ under a computed scaling $d$.
 - **Dropped surplus** $E' \le 0$, but for the raises below, in $A$'s coordinates: on a numerically
   floating balanced component, the surpluses of the reduced matrix, inside the band, are set to $0$. On a balanced
   component scaled by its columns' null vector, each becomes what its columns state and a share of
-  their cycles' misses, squared, which can exceed it. On a balanced component
+  the energy of their cycles' misses, which can exceed it. On a balanced component
   scaled by iteration and not refuted, or clamped unscaled and not numerically singular, what the
   clamp adds to
   $\mathbf{1}^\top \tilde A \mathbf{1}$ of the reduced matrix $\tilde A$ is taken out of its

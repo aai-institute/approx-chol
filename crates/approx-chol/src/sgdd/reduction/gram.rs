@@ -148,9 +148,12 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         };
         self.degrees.take();
         let past = gram.stated(&self);
+        // Columns that cancel others of their cell refute a singular block, unless all state less than `tr M` rounds by.
         let floats = past.is_none()
-            && within_band::<T>(ones, trace)
-            && Surplus::<T, I>::certifies(gram, self.m.vertices());
+            && match Surplus::<T, I>::certifies(gram, self.m.vertices()) {
+                true => within_band::<T>(ones, trace),
+                false => ones <= widen(T::epsilon()) * trace,
+            };
         let grounding = match floats {
             true => Grounding::ungrounded(),
             false => grounding(gram.stated, self.m.vertices()),
@@ -181,6 +184,8 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     let mut frustrated = vec![false; blocks.len()];
     // The relative miss of a column that rounding alone may leave a block on its null vector: `ε` a link of the walk that formed `u`, `3ε` of `T` to store its two factors. On any other a miss is the rows' own.
     let mut rounded = vec![f64::INFINITY; blocks.len()];
+    // Of a miss's energy, each end's: a cycle relaxes it over its edges, at most the block's vertices.
+    let mut share = vec![0.0; blocks.len()];
     for (c, block) in blocks.iter().enumerate() {
         let Settling::Pending(Folded {
             m: block,
@@ -195,6 +200,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
         if let Scaling::NullVector = vector {
             let links = block.vertices().len() as f64;
             rounded[c] = links * f64::EPSILON + 3.0 * widen(T::epsilon());
+            share[c] = 0.5 / links;
         }
         for (slot, vertex) in block.vertices().iter().enumerate() {
             block_of[vertex.index()] = I::from_index(c);
@@ -236,10 +242,10 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                             stated[a] += s_a;
                             stated[b] += s_b;
                         } else if p.abs() > rounded[c] * u_a.abs() {
-                            // The energy of a cycle's miss, at most `ε` of either end's: no ground alone, yet it can outweigh a weak one. The cycle could relax it by up to its length; lost, it would leave `M` without bound too weak.
-                            let half = w(p, p) / 2.0;
-                            stated[a] += half;
-                            stated[b] += half;
+                            // The energy of a cycle's miss, at most `ε` of either end's: no ground alone, yet it can outweigh a weak one.
+                            let energy = w(p, p) * share[c];
+                            stated[a] += energy;
+                            stated[b] += energy;
                         }
                         ones[c] += w(epsilon * p, p);
                         trace[c] += w(epsilon * u_a, u_a) + w(epsilon * u_b, u_b);

@@ -1162,17 +1162,36 @@ fn a_miss_of_a_cycle_is_no_ground(#[values(3e-10, 3e-9)] miss: f64) {
     assert!((x * 1e-10 - 1.0).abs() < 1e-5, "{x:e}");
 }
 
-/// A triangle of weight `1e8` missing by `miss`, with a pendant that alone states a ground, `1e-12`: the miss's energy `1e8·miss²` is more than that and may not be lost. Left out, `x₃` was up to `1e5` times too large; where it is read it can be too small by the cycle's length (#700).
+/// A ring of `n` edges of weight `1e8`, the last missing by `miss`, with a pendant that alone states a ground, `1e-12`: relaxed over the ring, the miss has energy `1e8·miss²/n`, more than that. Lost, it left `x` at the pendant up to `1e5` times too large, and counted unrelaxed `n` times too small (#700).
 #[rstest]
-fn a_miss_beside_a_weaker_ground_keeps_its_energy(#[values(8e-10, 8e-9)] miss: f64) {
+fn a_miss_beside_a_weaker_ground_keeps_its_energy(
+    #[values(3, 100, 1000)] n: u32,
+    #[values(8e-10, 8e-9)] miss: f64,
+) {
     let h = 1e4;
-    let triangle = [(0, 1, h, -h), (1, 2, h, -h), (2, 0, h, -h * (1.0 + miss))];
-    let pendant = [(3, 0, 1.0, -(1.0 + 9.5e-9)), (3, 0, 1e-6, 0.0)];
-    let factor = of_columns(4, triangle.into_iter().chain(pendant));
-    let x = factor.solve(&[0.0, 0.0, 0.0, 1.0]).unwrap()[3];
-    // Relaxed over the cycle, a third of `(h·miss)²`.
-    let ratio = x * ((h * miss).powi(2) / 3.0 + 1e-12);
-    assert!((0.3..1.01).contains(&ratio), "{ratio}");
+    let ring = (0..n).map(|i| {
+        let miss = if i + 1 == n { miss } else { 0.0 };
+        (i, (i + 1) % n, h, -h * (1.0 + miss))
+    });
+    let pendant = [(n, 0, 1.0, -(1.0 + 9.5e-9)), (n, 0, 1e-6, 0.0)];
+    let factor = of_columns(n as usize + 1, ring.chain(pendant));
+    let mut e = vec![0.0; n as usize + 1];
+    e[n as usize] = 1.0;
+    let x = factor.solve(&e).unwrap()[n as usize];
+    let ratio = x * ((h * miss).powi(2) / f64::from(n) + 1e-12);
+    // The ring's `n` edges are taken for the block's `n + 1` vertices.
+    assert!((0.99..1.35).contains(&ratio), "{ratio}");
+}
+
+/// A path scaled by its null vector and a column of `noise` that cancels some of its first edge, far below what the trace rounds by: no ground, not one that answers with a null vector `1/noise²` times the solution, nor one out of range.
+#[rstest]
+fn a_cancelling_column_of_noise_is_no_ground(#[values(1e-9, 1e-15, 1e-160)] noise: f64) {
+    let n = 30u32;
+    let z = |i: u32| 0.5 + (f64::from(i) * 0.618).fract();
+    let path = (1..n).map(|i| (i - 1, i, 1.0 / z(i - 1), -1.0 / z(i)));
+    let columns = path.chain([(0, 1, noise / z(0), noise / z(1))]);
+    let factor = of_columns(n as usize, columns);
+    assert!(only(&factor).floats());
 }
 
 /// A ground `18ε` of its row, on a block `1e-10` short of dominance: rescaled by the null vector, it is kept as it was as given.
