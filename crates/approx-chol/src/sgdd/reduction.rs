@@ -133,22 +133,11 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
                 let (m, abs) =
                     Congruent::scaled(self.vertices, self.entries.off_diagonal, signs, &scales)
                         .map_err(at)?;
-                let diagonal = (self.entries.rows.diagonal.iter().zip(&scales[..]))
-                    .map(|(&a, &f)| f * a * f)
-                    .collect();
+                let diagonal = self.entries.rows.scaled_diagonal(&scales);
                 (m, RowSums { diagonal, abs }, vector)
             }
         };
-        let mut folded = Folded {
-            m,
-            balance,
-            rows,
-            vector,
-            clamped: 0.0,
-            degrees: OnceCell::new(),
-        };
-        folded.clamped =
-            (folded.past_band(folded.rows.deficits())).map_or(0.0, |past| past.fold(0.0, f64::max));
+        let folded = Folded::new(m, balance, rows, vector);
         match folded.vector {
             Scaling::PerronVector { .. } => Ok(Settling::Settled(folded.on_perron_vector()?)),
             Scaling::Identity | Scaling::NullVector => Ok(Settling::Pending(folded)),
@@ -232,7 +221,33 @@ impl<T: Real, I: Index> Surplus<T, I> for RowSurplus {
     }
 }
 
-impl<T: Real, I: Index> Folded<'_, T, I> {
+impl<'p, T: Real, I: Index> Folded<'p, T, I> {
+    fn new(m: Congruent<'p, T, I>, balance: Balance, rows: RowSums<T>, vector: Scaling) -> Self {
+        let mut folded = Self {
+            m,
+            balance,
+            rows,
+            vector,
+            clamped: 0.0,
+            degrees: OnceCell::new(),
+        };
+        folded.clamped =
+            (folded.past_band(folded.rows.deficits())).map_or(0.0, |past| past.fold(0.0, f64::max));
+        folded
+    }
+
+    /// `M` scaled on where that clamps it less and in range, else as it is.
+    fn nearer(self, (scales, vector): scaling::Relaxation<T>) -> Self {
+        let scaled = self.m.rescaled(&scales).map(|(m, abs)| {
+            let diagonal = self.rows.scaled_diagonal(&scales);
+            Self::new(m, self.balance, RowSums { diagonal, abs }, vector)
+        });
+        match scaled {
+            Some(scaled) if scaled.clamped < self.clamped => scaled,
+            _ => self,
+        }
+    }
+
     /// Each row's `excess_i / m_ii` past its band, as [`Scaling::past_band`] reads `M`'s rows.
     fn past_band<'a>(
         &'a self,
@@ -486,6 +501,13 @@ fn out_of_range<I: Index>(vertices: &[I], i: usize) -> BuildError {
 }
 
 impl<T: Real> RowSums<T> {
+    /// Each `f_i a_ii f_i`.
+    fn scaled_diagonal(&self, f: &[T]) -> Vec<T> {
+        (self.diagonal.iter().zip(f))
+            .map(|(&a, &f)| f * a * f)
+            .collect()
+    }
+
     /// Each row's `Σ_j |m_ij| − m_ii`.
     fn deficits(&self) -> impl Iterator<Item = f64> + Clone + '_ {
         (self.diagonal.iter().zip(&self.abs)).map(|(&d, &s)| widen(s) - widen(d))

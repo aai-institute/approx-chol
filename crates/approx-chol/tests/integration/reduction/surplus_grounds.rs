@@ -168,14 +168,14 @@ fn a_gram_clamped_unscaled_keeps_its_stated_ground() {
 
 /// Proportional columns are singular, whatever their squares' rounding leaves the assembled rows.
 #[test]
-fn a_gram_of_proportional_columns_floats_clamped() {
+fn a_gram_of_proportional_columns_floats() {
     let (scale, off) = (3.0 * 2f64.powi(-28), 1.0 - 2f64.powi(-32));
     let mut x = vec![scale; 65];
     x[0] = 1.0;
     let y: Vec<f64> = x.iter().map(|x| -x * off).collect();
     let gram = FactorWidth2::new(2, (&[0u32; 65], &x), (&[1u32; 65], &y)).unwrap();
     let factor = factorize(gram).unwrap();
-    assert_eq!(factor.clamps().len(), 1, "a deficit past rounding");
+    assert!(factor.clamps().is_empty(), "scaled by its null vector");
     assert!(only(&factor).floats());
 }
 

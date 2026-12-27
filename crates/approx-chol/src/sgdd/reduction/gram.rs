@@ -9,7 +9,7 @@ use crate::input::{Column, FactorWidth2};
 use crate::sgdd::block::{Balance, Grounding, IrreducibleBlock};
 use crate::sgdd::decomposition::{assemble_values, Cut, Onto, SymmetricBlock};
 use crate::sgdd::forest::{Forest, Potential};
-use crate::sgdd::scaling::{self, ScalingPolicy};
+use crate::sgdd::scaling::{self, Scaling, ScalingPolicy};
 use crate::sgdd::{Components, Reduced};
 use crate::{narrow, widen, BuildError, Index, Real, Stage};
 
@@ -30,37 +30,48 @@ impl<T: Real, I: Index> Reduced<T, I> {
             (stage.scope()).within(crate::Build::Arrange, |_| assembled.arrange())?;
         stage.check()?;
         components.cut(|components| {
-            // Built by whichever block first fails dominance: a dominant input pays only once a block's band fails.
+            // Built by whichever block first fails dominance, or is clamped within the policy's slack: a dominant input pays only once a block's band fails.
             let nulls = OnceLock::<(Vec<f64>, Vec<I>)>::new();
             let grounded = OnceLock::new();
             // Most `V` ground no block, and a scan that says so costs less than the pass.
-            let may_hide = |folded: &Folded<'_, T, I>| {
-                folded.hides_grounds() && {
-                    let grounded = grounded.get_or_init(|| grounded_vertices(v, components));
-                    (folded.m.vertices().iter()).any(|v| grounded[v.index()])
-                }
+            let grounds = |folded: &Folded<'_, T, I>| {
+                let grounded = grounded.get_or_init(|| grounded_vertices(v, components));
+                (folded.m.vertices().iter()).any(|v| grounded[v.index()])
+            };
+            // Scales from a component's null vector, where `V` proves one.
+            let null = |vertices: &[I], diagonal: &[T]| {
+                // Serial: a rayon task stolen inside `get_or_init` could re-enter it.
+                let (u, _) = nulls.get_or_init(|| null_vectors(v, components));
+                // `NaN` where a component has no certificate.
+                let u = (vertices.iter()).map(|v| u[v.index()]);
+                (u.clone().all(f64::is_finite))
+                    .then_some(u)
+                    .and_then(|u| scaling::null_scaling(u, diagonal))
             };
             let live = |vertices, entries| SymmetricBlock { vertices, entries };
             let signed = cuts.extract_then(components, stage, live, |a, stage| {
-                // `V` proves a scaling exists.
                 a.reduce(policy, |a| {
-                    // Serial: a rayon task stolen inside `get_or_init` could re-enter it.
-                    let (u, _) = nulls.get_or_init(|| null_vectors(v, components));
-                    // `NaN` where a component has no certificate.
-                    let u = (a.vertices.iter()).map(|v| u[v.index()]);
-                    let relax = || scaling::relax(a, policy, stage);
-                    (u.clone().all(f64::is_finite))
-                        .then_some(u)
-                        .and_then(|u| scaling::null_scaling(u, &a.entries.rows.diagonal))
-                        .map_or_else(relax, Ok)
+                    null(a.vertices, &a.entries.rows.diagonal)
+                        .map_or_else(|| scaling::relax(a, policy, stage), Ok)
                 })
                 .and_then(|block| match block {
                     Settling::Pending(folded)
-                        if folded.balance == Balance::Frustrated && !may_hide(&folded) =>
+                        if folded.balance == Balance::Frustrated
+                            && !(folded.hides_grounds() && grounds(&folded)) =>
                     {
                         folded.frustrated(&RowSurplus).map(Settling::Settled)
                     }
                     Settling::Pending(mut folded) => {
+                        // Singular, yet clamped as it was within the policy's slack (#296).
+                        if folded.balance == Balance::Balanced
+                            && matches!(folded.vector, Scaling::Identity)
+                            && folded.clamped > 0.0
+                            && !grounds(&folded)
+                        {
+                            if let Some(scales) = null(folded.m.vertices(), &folded.rows.diagonal) {
+                                folded = folded.nearer(scales);
+                            }
+                        }
                         // Across the pass over `V`: its degrees are counted again once it settles, not held.
                         folded.degrees.take();
                         Ok(Settling::Pending(folded))
