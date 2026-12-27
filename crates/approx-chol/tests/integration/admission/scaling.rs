@@ -1122,3 +1122,55 @@ fn a_singular_gram_with_a_light_row_floats() {
     let gram = FactorWidth2::new(3, (&[0u32, 1], &x), (&[1u32, 2], &y)).unwrap();
     assert!(only(&factorize(gram).unwrap()).floats());
 }
+
+/// A ring of 14 whose columns' ends differ by `1e-9`, but for column 7's, which leaves the cycle off by `13e-9` or less: `V` still has a null vector, and that miss lands on one edge's rows. The pendant keeps the ground's own vertex out of it. However the block is scaled, the ground alone holds it up: `x₀ = 1/ground` (#296).
+#[rstest]
+#[case::nearer_as_given(1e-10)]
+#[case::past_the_slack(6e-9)]
+fn a_near_null_vector_leaves_a_stated_ground_its_weight(
+    #[case] closing: f64,
+    #[values(1e-10, 1e-12)] ground: f64,
+) {
+    let n = 14u32;
+    let ring = (0..n).map(|i| {
+        let x = if i == 7 { 1.0 + closing } else { 1.0 };
+        (i, (i + 1) % n, x, -1.0 - 1e-9)
+    });
+    let rest = [(0, n, 1.0, -1.0), (0, 1, ground.sqrt(), 0.0)];
+    let x = first_response(n as usize + 1, ring.chain(rest));
+    assert!((x * ground - 1.0).abs() < 1e-3, "{:e}", x * ground);
+}
+
+/// `x₀` of `A x = e₀` for the Gram of `columns` on `n` vertices.
+fn first_response(n: usize, columns: impl Iterator<Item = (u32, u32, f64, f64)>) -> f64 {
+    let (a, b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = columns.collect();
+    let gram = FactorWidth2::new(n, (&a, &x), (&b, &y)).unwrap();
+    let mut e = vec![0.0; n];
+    e[0] = 1.0;
+    factorize(gram).expect("in range").solve(&e).unwrap()[0]
+}
+
+/// Rows short by `5e-11`, beside couplings whose null vector spans 300 decades, or takes one edge below the range: neither is worth leaving it (#296).
+#[test]
+fn a_null_vector_out_of_range_scales_no_nearly_dominant_block() {
+    let chain = (0..100).map(|i| (i, i + 1, 1.0, -1e-3));
+    let tail = [
+        (100, 0, 1.0, 0.0),
+        (0, 101, 1.0, -1.0),
+        (101, 102, 1.0, -1.0 - 1e-10),
+    ];
+    let x = first_response(103, chain.chain(tail));
+    assert!((x - 1.0).abs() < 1e-3, "{x:e}");
+
+    let (weak, light) = (2f64.powi(-480), 2f64.powi(-10));
+    let edges = [
+        (0, 1, 1.0, -1.0 - 1e-10),
+        (1, 2, light, -light.powi(3)),
+        (0, 3, weak, -weak),
+        (2, 0, 1.0, 0.0),
+        (3, 0, 1.0, 0.0),
+    ];
+    // The ground at 2 seen through `(2⁻¹⁰, −2⁻³⁰)`.
+    let x = first_response(4, edges.into_iter());
+    assert!((x * light * light - 1.0).abs() < 1e-3, "{x:e}");
+}

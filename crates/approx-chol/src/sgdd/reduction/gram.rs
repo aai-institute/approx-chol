@@ -42,9 +42,10 @@ impl<T: Real, I: Index> Reduced<T, I> {
             };
             let live = SymmetricBlock::new;
             let signed = cuts.extract_then(components, stage, live, |a, stage| {
-                // `V` may prove a null vector, which scales `A_c` exactly: the policy's slack is only for a block without one.
+                // `V` may have a null vector, which scales `A_c`; within the policy's slack only where that is nearer dominance, as a cycle's miss, up to `√ε`, lands on one edge's rows.
                 a.reduce(|a| {
-                    if a.dominates(policy) && a.rounds_to_dominant() {
+                    let dominant = a.dominates(policy);
+                    if dominant && a.rounds_to_dominant() {
                         return Ok(None);
                     }
                     // Serial: a rayon task stolen inside `get_or_init` could re-enter it.
@@ -54,6 +55,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
                     (u.clone().all(f64::is_finite))
                         .then_some(u)
                         .and_then(|u| scaling::null_scaling(u, &a.entries.rows.diagonal))
+                        .filter(|(scales, _)| !dominant || a.gains_by(scales))
                         .map_or_else(|| a.relax(policy, stage), |scaled| Ok(Some(scaled)))
                 })
                 .and_then(|block| match block {

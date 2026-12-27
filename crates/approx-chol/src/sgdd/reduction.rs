@@ -19,7 +19,7 @@ use inflight::Halt;
 use crate::diagonal_in_range;
 use crate::input::{BipartiteFactorWidth2, Canonical, FactorWidth2, Input, Lowered, Side};
 use crate::storage::OffDiagonal;
-use crate::{argmax, narrow, widen, BuildError, Index, Real, Stage};
+use crate::{argmax, in_range, narrow, widen, BuildError, Index, Real, Stage};
 
 impl<T: Real, I: Index> Reduced<T, I> {
     /// The view's irreducible blocks, each reduced; `policy` scales those not already dominant.
@@ -113,6 +113,32 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
             }),
         );
         past.is_none_or(|mut past| past.all(|past| past == 0.0))
+    }
+
+    /// Whether the rows scaled by `f` fall short of dominance by less than as given, every value well in range.
+    fn gains_by(&self, f: &[T]) -> bool {
+        let RowSums { diagonal, abs } = &self.entries.rows;
+        let mut sums = vec![0.0; f.len()];
+        for (i, row) in self.entries.off_diagonal.upper_rows() {
+            for (j, &a) in row {
+                let m = widen(f[i]) * widen(a.abs()) * widen(f[j]);
+                if !in_range(narrow::<T>(m)) {
+                    return false;
+                }
+                sums[i] += m;
+                sums[j] += m;
+            }
+        }
+        let (mut scaled, mut given) = (0.0f64, 0.0f64);
+        for (((&d, &abs), &f), &sum) in diagonal.iter().zip(abs).zip(f).zip(&sums) {
+            let m = widen(f) * widen(d) * widen(f);
+            if !(FAR_BELOW..=1.0 / FAR_BELOW).contains(&m) {
+                return false;
+            }
+            scaled = scaled.max(sum / m - 1.0);
+            given = given.max(widen(abs) / widen(d) - 1.0);
+        }
+        scaled < given
     }
 
     /// Scales from a Perron vector, `None` where `policy` takes the rows as they are.
@@ -292,7 +318,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         })
     }
 
-    /// The float-or-ground rule of a block whose rows or null vector prove it dominant. A row's surplus is rounding within its band, [`Scaling::past_band`]: a residue `(M1)_i` at its `k_i` entries, less the block's reported clamp, whose twin it may be, and its own tracked rounding; a stated ground at none, and only where its residue is positive. `M` floats in the singular band with no stated ground and no residue past its band, or on a certificate; grounded, it keeps the rows past their band, or every residue when none is, as a balanced block needs a ground. Unscaled, clamped and past the singular band, it keeps what [`relieved`](relief::relieved) leaves instead: a light row's deficit is no share of a heavy row's ground (#627).
+    /// The float-or-ground rule of a block whose rows or null vector prove it dominant. A row's surplus is rounding within its band, [`Scaling::past_band`]: a residue `(M1)_i` at its `k_i` entries, less the block's reported clamp, whose twin it may be, and its own tracked rounding; a stated ground at none, and only where its residue is positive. `M` floats in the singular band with no stated ground and no residue past its band, or on a certificate; grounded, it keeps the rows past their band, or every residue when none is, as a balanced block needs a ground. Clamped and past the singular band, it keeps what [`relieved`](relief::relieved) leaves instead: a light row's deficit is no share of a heavy row's ground (#627).
     fn settle<S: Surplus<T, I>>(
         mut self,
         (ones, trace): (f64, f64),
@@ -347,9 +373,9 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             });
             return Err(out_of_range(self.m.vertices(), row));
         }
-        // Unscaled, `y = 1` is `M`'s positive vector: past the singular band `1ᵀM1` is no rounding, and what the clamps add comes out of the surplus as energy, unless that takes a ground out of range.
+        // `y = 1` is `M`'s positive vector: past the singular band `1ᵀM1` is no rounding, and what the clamps add comes out of the surplus as energy, unless that takes a ground out of range.
         let relieved = match grounding.surplus() {
-            Some(surplus) if residues_float && self.clamped > 0.0 && !in_band => {
+            Some(surplus) if clamped > 0.0 && !in_band => {
                 let relieved = relief::relieved(surplus, &self.rows, self.m.off_diagonal(), ones);
                 let grounds = rows_where(relieved.len(), relieved.iter().map(|&s| s > T::zero()));
                 (grounds.as_deref()).and_then(|g| Grounding::of(relieved).kept(Some(g)).ok())
@@ -524,6 +550,9 @@ fn row_surplus<T: Real>(RowSums { diagonal, abs }: &RowSums<T>) -> Grounding<T> 
             .collect(),
     )
 }
+
+/// `2⁻⁵¹²`: a diagonal entry from here to its inverse leaves its row's grounds in range.
+const FAR_BELOW: f64 = f64::from_bits((1023 - 512) << 52);
 
 /// The least `1ᵀM̃1`, relative to `tr M`, the relief leaves a block on a Perron vector whose surplus has it, or `T`'s `ε` where that is more: under it rounding in a solve outweighs the ground. In `f64` PCG stalled at `64ε` and at no power of two measured from `512ε` to `32768ε`, this `4096ε`; in `f32` it stalled at `0`, not at `ε/4`, and from `4ε` on the floor held grounds the clamps' energy should have left (#623).
 const GROUND_FLOOR: f64 = f64::EPSILON * 4096.0;
