@@ -58,11 +58,11 @@ pub enum FrustratedRoute {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CoverSurplus {
-    /// To a ground vertex both sheets share; inside `Auto`'s twist band its common mode `1/s` swamps `z`, and PCG stalls where `Auto` converges.
+    /// To a ground vertex both sheets share; far inside `Auto`'s twist band, at a surplus near `ε²` of the trace, its common mode `1/s` swamps `z`, and PCG stalls where `Auto` converges.
     GroundVertex,
     /// As an edge `k⁺ — k⁻` per vertex, a quarter of its copies' surplus, which acts on `[z; −z]` as the grounds do: the cover stays singular, its common mode never in `z`. Both copies of a vertex ground alike, a sampled complement's too, its stars' ground shares exact (#437), so the edge is exact.
     SurplusEdges,
-    /// Surplus edges inside the twist band, `Σs ≤ 5ε (Σs + Σ|a_ij|)` over the cover's surplus `s` and off-diagonal `a`, a sampled complement's as formed exactly, so it is decided before sampling, where a ground vertex's common mode would swamp `z`; else the ground vertex.
+    /// Surplus edges inside the twist band, `Σs ≤ 5ε (Σs + Σ|a_ij|)` over the cover's surplus `s` and off-diagonal `a`, a sampled complement's as formed exactly, so it is decided before sampling; else the ground vertex.
     #[default]
     Auto,
 }
