@@ -134,7 +134,7 @@ fn grounding<T: Real, I: Index>(by_vertex: &[f64], vertices: &[I]) -> Grounding<
 }
 
 impl<T: Real, I: Index> Folded<'_, T, I> {
-    /// `M` on its null vector, along which a column that couples has only the energy of its cycle's miss: `1ᵀM1` is that and what the others state, sums of squares with no rounding to tell from a ground. The rows' residues are not read: a miss puts a surplus and a deficit there far past its energy. `M` floats in the singular band where no stated ground is past the rounding of its row's diagonal.
+    /// `M` on its null vector, along which a column that couples has only the energy of its cycle's miss: `1ᵀM1` is that and what the others state, sums of squares with no rounding to tell from a ground. The rows' residues are not read: a miss puts a surplus and a deficit there far past its energy. `M` floats on a certificate, in the singular band where no stated ground is past the rounding of its row's diagonal.
     fn on_null_vector(
         mut self,
         (ones, trace): (f64, f64),
@@ -148,7 +148,10 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         };
         self.degrees.take();
         let past = gram.stated(&self);
-        let grounding = match past.is_none() && within_band::<T>(ones, trace) {
+        let floats = past.is_none()
+            && within_band::<T>(ones, trace)
+            && Surplus::<T, I>::certifies(gram, self.m.vertices());
+        let grounding = match floats {
             true => Grounding::ungrounded(),
             false => grounding(gram.stated, self.m.vertices()),
         };
@@ -288,7 +291,7 @@ fn null_roundings<T: Real, J: PrimInt, I: Index>(
     u.iter().map(|u| u.rounding).collect()
 }
 
-/// Per vertex, a `|u|` with `|v_a| u_a = |v_b| u_b` on its component's coupling columns, `NaN` where none is, and the sorted lowest vertices of the components that have one: one union-find pass. Signs are not compared, so only a balanced block may read it: folded, it is null on `u` but for the columns that cancel others of their cell, which state a ground. A cycle off by more than `√ε` relative dooms its component.
+/// Per vertex, a `u` with `|v_a u_a| = |v_b u_b|` on its component's coupling columns, `NaN` where none is, and the sorted lowest vertices of the components where every column is orthogonal to it, signs too: one union-find pass; a cycle off by more than `√ε` relative dooms its component. Folded, a balanced block is null on `|u|` but for the columns that cancel others of their cell, whose signs disagree: each states a ground, so `|u|` scales the block but proves it no singular one.
 fn null_vectors<P, T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     components: &Components<I, T>,
@@ -305,7 +308,7 @@ where
     let lowest: Vec<Option<I>> = (0..coupled)
         .map(|k| components.component(k).iter().min().copied())
         .collect();
-    let mut alive = coupled;
+    let (mut alive, mut cancels) = (coupled, vec![false; coupled]);
     let tolerance = widen(T::epsilon()).sqrt();
     let mut forest = Forest::<I, P>::new(n);
     v.for_each_column::<I>(
@@ -317,12 +320,18 @@ where
             let Some(c) = coupling(&column, &component) else {
                 return;
             };
-            let [num, den] = [column.v_a, column.v_b].map(|v| P::from(widen(v.abs())));
+            let (num, den) = (P::from(-widen(column.v_a)), P::from(widen(column.v_b)));
             let k: P = Ratio { num, den }.into();
             let (a, b) = (column.a.index(), column.b.index());
-            if !doomed[c] && !join(&mut forest, a, b, k, tolerance) {
-                doomed[c] = true;
-                alive -= 1;
+            if doomed[c] {
+                return;
+            }
+            match join(&mut forest, a, b, k, tolerance) {
+                Some(signs_agree) => cancels[c] |= !signs_agree,
+                None => {
+                    doomed[c] = true;
+                    alive -= 1;
+                }
             }
         },
     );
@@ -332,8 +341,8 @@ where
             false => forest.find(i).1,
         })
         .collect();
-    let mut certified: Vec<I> = (lowest.into_iter().zip(doomed))
-        .filter_map(|(lowest, doomed)| lowest.filter(|_| !doomed))
+    let mut certified: Vec<I> = (lowest.into_iter().zip(doomed.iter().zip(&cancels)))
+        .filter_map(|(lowest, (&doomed, &cancels))| lowest.filter(|_| !doomed && !cancels))
         .collect();
     certified.sort_unstable();
     (u, certified)
@@ -388,7 +397,8 @@ pub(in crate::sgdd) struct Ratio<P> {
 impl<P: Into<f64>> Ratio<P> {
     fn agrees(self, tolerance: f64) -> bool {
         let (num, den): (f64, f64) = (self.num.into(), self.den.into());
-        (num - den).abs() <= tolerance * num.abs().max(den.abs())
+        let (num, den) = (num.abs(), den.abs());
+        (num - den).abs() <= tolerance * num.max(den)
     }
 }
 
@@ -464,8 +474,14 @@ impl Potential for Tracked {
     }
 }
 
-/// Joins `u_b = k·u_a` in a forest whose potentials are `u_child / u_parent`; `false` on a cycle missing by more than `tolerance`, relative, or compared outside `f64`'s normal range, or a link leaving the finite nonzero one.
-fn join<I: Index, P>(forest: &mut Forest<I, P>, a: usize, b: usize, k: P, tolerance: f64) -> bool
+/// Joins `u_b = k·u_a` in a forest whose potentials are `u_child / u_parent`: whether the signs of a cycle agree too, `None` on one whose magnitudes miss by more than `tolerance`, relative, or compared outside `f64`'s normal range, or a link leaving the finite nonzero one.
+fn join<I: Index, P>(
+    forest: &mut Forest<I, P>,
+    a: usize,
+    b: usize,
+    k: P,
+    tolerance: f64,
+) -> Option<bool>
 where
     P: Potential<Link = Ratio<P>> + Into<f64>,
 {
@@ -476,11 +492,13 @@ where
     if ra == rb {
         // Else `∞ ≤ tolerance·∞` or `0 ≤ 0` would pass, or a subnormal short of digits. An exact cycle met there is refused too, so past 300 decades the column order can decide.
         let normal = |x: P| x.into().is_normal();
-        return [k, xa, num, xb].into_iter().all(normal) && ratio.agrees(tolerance);
+        let signs_agree = (num.into() > 0.0) == (xb.into() > 0.0);
+        return ([k, xa, num, xb].into_iter().all(normal) && ratio.agrees(tolerance))
+            .then_some(signs_agree);
     }
     let (_, stored) = forest.link(ra, rb, ratio);
     let stored: f64 = stored.into();
-    stored.is_finite() && stored != 0.0
+    (stored.is_finite() && stored != 0.0).then_some(true)
 }
 
 #[cfg(test)]
@@ -492,7 +510,7 @@ mod tests {
         let mut forest = Forest::<u32, f64>::new(4);
         (links.iter()).all(|&(a, b, num, den)| {
             let tolerance = f64::EPSILON.sqrt();
-            join(&mut forest, a, b, Ratio { num, den }.into(), tolerance)
+            join(&mut forest, a, b, Ratio { num, den }.into(), tolerance).is_some()
         })
     }
 

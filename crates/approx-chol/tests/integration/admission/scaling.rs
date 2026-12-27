@@ -1213,6 +1213,25 @@ fn weak_grounds_on_every_row_ground_a_null_scaled_block() {
     }
 }
 
+/// A path whose first edge a column of `7ε` cancels in part, each ground within its row's rounding, beside a miss of `4ε`: its signs refute a singular block, so it stays grounded, as given or `scaled` by its null vector.
+#[rstest]
+fn a_cancelling_column_floats_no_block(#[values(false, true)] scaled: bool) {
+    let n = 10u32;
+    let z = |i: u32| if scaled { f64::from(1 << (i % 4)) } else { 1.0 };
+    let first = -(1.0 - 4.0 * f64::EPSILON);
+    let path = (1..n).map(|i| (i - 1, i, 1.0, if i == 1 { first } else { -1.0 }));
+    let weak = (7.0 * f64::EPSILON).sqrt();
+    let columns = path.chain([(0, 1, weak, weak)]);
+    let factor = of_columns(
+        n as usize,
+        columns.map(|(a, b, x, y)| (a, b, x / z(a), y / z(b))),
+    );
+    let mut e = vec![0.0; n as usize];
+    e[0] = 1.0;
+    let x = factor.solve(&e).unwrap()[0] * 28.0 * f64::EPSILON;
+    assert!((0.5..2.0).contains(&x), "{x}");
+}
+
 /// Unscaled, a coupling column's own surplus is real: where its deficit cancels a stated ground, the row has none, balanced or `frustrated`.
 #[rstest]
 fn a_stated_ground_a_coupling_cancels_grounds_no_unscaled_row(

@@ -174,7 +174,7 @@ trait Surplus<T: Real, I: Index> {
     fn stated(&self, _: &Folded<'_, T, I>) -> Option<Box<[bool]>> {
         None
     }
-    /// Whether every cycle of the block on `vertices` closes within `√ε`, asked last, as it may run a pass over `V`; not by default.
+    /// Whether every cycle of the block on `vertices` closes within `√ε`, signs too, asked last, as it may run a pass over `V`; not by default.
     fn certifies(&self, _: &[I]) -> bool {
         false
     }
