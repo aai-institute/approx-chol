@@ -1,17 +1,16 @@
 use std::cell::LazyCell;
-use std::ops::Deref;
 use std::sync::OnceLock;
 
 use num_traits::PrimInt;
 
-use super::{out_of_range, within_band, Folded, RowSurplus, Settling, Surplus};
+use super::{within_band, Folded, RowSurplus, Settling, Surplus};
 use crate::input::{Column, FactorWidth2};
 use crate::sgdd::block::{Balance, Grounding, IrreducibleBlock};
 use crate::sgdd::decomposition::{assemble_values, Cut, Onto, SymmetricBlock};
 use crate::sgdd::forest::{Forest, Potential};
 use crate::sgdd::scaling::{self, Scaling, ScalingPolicy};
 use crate::sgdd::{Components, Reduced};
-use crate::{narrow, widen, BuildError, Index, Real, Stage};
+use crate::{in_range, narrow, widen, BuildError, Index, Real, Stage};
 
 impl<T: Real, I: Index> Reduced<T, I> {
     /// `V` with values: scaled by its null vectors on demand, folded blocks dropping their rows for a pass over `V` that decides floating, and the grounds a frustrated one's rows may hide.
@@ -95,7 +94,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
 struct GramSurplus<'a, I, F> {
     /// Each row's `(M1)_i`.
     surplus: &'a [f64],
-    /// Each row's ground stated by columns that do not couple: one-ended, or, in a balanced block, cancelling others of their cell.
+    /// Each row's ground stated by columns that do not couple: one-ended, or, in a balanced block, cancelling others of their cell; on a null vector also half the energy of each cycle's miss.
     stated: &'a [f64],
     /// Sorted lowest vertices of certified components, built on first use.
     certified: &'a LazyCell<Vec<I>, F>,
@@ -109,14 +108,25 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
         (folded.m.vertices().iter()).map(|v| self.surplus[v.index()])
     }
 
-    fn stated(&self, folded: &Folded<'_, T, I>) -> Option<Box<[bool]>> {
+    fn stated(&self, folded: &Folded<'_, T, I>) -> Option<Vec<T>> {
         let stated = (folded.m.vertices().iter()).map(|v| self.stated[v.index()]);
         let diagonal = folded.rows.diagonal.iter().map(|&d| widen(d));
-        // A stated ground sums without cancellation: the band of no entry.
-        let mut past =
-            (folded.vector).past_band(widen(T::epsilon()), stated.clone(), diagonal, (0, |_| 0))?;
-        // One past it proves the block grounded, and then each is data, however heavy its row.
-        (past.any(|ratio| ratio > 0.0)).then(|| stated.map(|s| s > 0.0).collect())
+        // Sums without cancellation: the band of no entry, whatever scales the block.
+        let past = Scaling::Identity.past_band(
+            widen(T::epsilon()),
+            stated.clone(),
+            diagonal,
+            (0, |_| 0),
+        )?;
+        let mut grounded = false;
+        let grounds = (stated.zip(past))
+            .map(|(ground, past)| {
+                grounded |= past > 0.0;
+                // Below the range floor only a ground past rounding is an error, the caller's.
+                (Some(narrow(ground)).filter(|&s| past > 0.0 || in_range(s))).unwrap_or(T::zero())
+            })
+            .collect();
+        grounded.then_some(grounds)
     }
 
     fn certifies(&self, vertices: &[I]) -> bool {
@@ -125,21 +135,23 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
 
     // Every rounded surplus ≤ 0 leaves nothing to ground: out of band, only past degree ~2·10⁸ (#299).
     fn grounds(&self, folded: &Folded<'_, T, I>) -> Grounding<T> {
-        Grounding::of(
-            (folded.m.vertices().iter())
-                .map(|v| narrow(self.surplus[v.index()].max(0.0)))
-                .collect(),
-        )
+        grounding(self.surplus, folded.m.vertices())
     }
 }
 
+/// The grounds of the block on `vertices`, each entry of `by_vertex` clamped at zero.
+fn grounding<T: Real, I: Index>(by_vertex: &[f64], vertices: &[I]) -> Grounding<T> {
+    let at = |v: &I| narrow(by_vertex[v.index()].max(0.0));
+    Grounding::of(vertices.iter().map(at).collect())
+}
+
 impl<T: Real, I: Index> Folded<'_, T, I> {
-    /// `M` on its null vector, along which no column that couples has energy past rounding: `M1` is what the others state, sums of squares, so each is a ground whatever its row's band, and the residues beside them are the cycles' misses and `u`'s rounding, whose deficits the clamp takes. It floats in the singular band where no row's stated ground is past the rounding of its diagonal.
-    fn on_null_vector<F: FnOnce() -> Vec<I>>(
+    /// `M` on its null vector, along which a column that couples has only the energy of its cycle's miss: `1ᵀM1` is that and what the others state, sums of squares with no rounding to tell from a ground. The rows' residues are not read: a miss puts a surplus and a deficit there far past its energy. `M` floats in the singular band where no stated ground is past the rounding of its row's diagonal.
+    fn on_null_vector(
         mut self,
         (ones, trace): (f64, f64),
-        gram: &GramSurplus<'_, I, F>,
-        rho: &dyn Deref<Target = Vec<f64>>,
+        gram: &GramSurplus<'_, I, impl FnOnce() -> Vec<I>>,
+        rho: &LazyCell<Vec<f64>, impl FnOnce() -> Vec<f64>>,
     ) -> Result<IrreducibleBlock<T, I>, BuildError> {
         // `u`'s rounding, ~1e-14 on a 10⁵ ring, moves no row past a wider `ε`'s band.
         let clamped = match self.clamped > 0.0 && widen(T::epsilon()) == f64::EPSILON {
@@ -147,15 +159,10 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             false => self.clamped,
         };
         self.degrees.take();
-        let grounding = match gram.stated(&self).is_none() && within_band::<T>(ones, trace) {
-            true => Grounding::ungrounded(),
-            false => Grounding::of(
-                (self.m.vertices().iter())
-                    .map(|v| narrow(gram.stated[v.index()]))
-                    .collect(),
-            ),
+        let grounding = match gram.stated(&self) {
+            None if within_band::<T>(ones, trace) => Grounding::ungrounded(),
+            stated => self.grounded(grounding(gram.stated, self.m.vertices()), None, stated)?,
         };
-        let grounding = (grounding.kept(None)).map_err(|i| out_of_range(self.m.vertices(), i))?;
         Ok((self.m).block(Balance::Balanced, grounding, self.vector, clamped))
     }
 }
@@ -165,7 +172,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     settling: Cut<'p, I, T, Settling<'p, T, I>>,
     certified: &LazyCell<Vec<I>, impl FnOnce() -> Vec<I>>,
-    rho: &dyn Deref<Target = Vec<f64>>,
+    rho: &LazyCell<Vec<f64>, impl FnOnce() -> Vec<f64>>,
     stage: Stage<'_>,
 ) -> Result<Cut<'p, I, T, IrreducibleBlock<T, I>>, BuildError> {
     let blocks = settling.blocks();
@@ -174,14 +181,23 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     let n = if folds { v.n() } else { 0 };
     let (mut block_of, mut factor) = (vec![I::max_value(); n], vec![0.0; n]);
     let mut frustrated = vec![false; blocks.len()];
+    // The relative miss of a column that rounding alone may leave a block on its null vector: `ε` a link of the walk that formed `u`, `3ε` of `T` to store its two factors. On any other a miss is the rows' own.
+    let mut rounded = vec![f64::INFINITY; blocks.len()];
     for (c, block) in blocks.iter().enumerate() {
         let Settling::Pending(Folded {
-            m: block, balance, ..
+            m: block,
+            balance,
+            vector,
+            ..
         }) = block
         else {
             continue;
         };
         frustrated[c] = *balance == Balance::Frustrated;
+        if let Scaling::NullVector = vector {
+            let links = block.vertices().len() as f64;
+            rounded[c] = links * f64::EPSILON + 3.0 * widen(T::epsilon());
+        }
         for (slot, vertex) in block.vertices().iter().enumerate() {
             block_of[vertex.index()] = I::from_index(c);
             factor[vertex.index()] = widen(block.factor(slot));
@@ -221,6 +237,11 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                         if (u_a > 0.0) == (u_b > 0.0) {
                             stated[a] += s_a;
                             stated[b] += s_b;
+                        } else if p.abs() > rounded[c] * u_a.abs() {
+                            // The energy of a cycle's miss, at most `ε` of either end's: no ground alone, yet it can outweigh a weak one.
+                            let half = w(p, p) / 2.0;
+                            stated[a] += half;
+                            stated[b] += half;
                         }
                         ones[c] += w(epsilon * p, p);
                         trace[c] += w(epsilon * u_a, u_a) + w(epsilon * u_b, u_b);

@@ -163,7 +163,7 @@ fn a_stated_ground_past_its_band_grounds_where_the_same_residue_is_rounding() {
     assert_eq!(floats(Entry::Csr, 27.0), [true]);
 }
 
-/// A path of columns `(1.3, −2.7)`, `(2.7, −1.3)` alternating, not dominant unscaled, so scaled by its null vector, plus a one-ended column stating `ratio · a_44` on vertex 4, `a_44 = 2·1.3²` before it: its band is the null vector's of no summed term, `3ε + 16ε`.
+/// A path of columns `(1.3, −2.7)`, `(2.7, −1.3)` alternating, not dominant unscaled, so scaled by its null vector, plus a one-ended column stating `ratio · a_44` on vertex 4, `a_44 = 2·1.3²` before it: a sum of squares, so its band is the `16ε` of no entry, whatever scales the block.
 fn scaled_gram_floats(ratio: f64) -> Vec<bool> {
     let n = 9u32;
     let (mut a, mut b): (Vec<u32>, Vec<u32>) = (0..n - 1).map(|i| (i, i + 1)).unzip();
@@ -178,11 +178,11 @@ fn scaled_gram_floats(ratio: f64) -> Vec<bool> {
 }
 
 #[test]
-fn a_scaled_grams_stated_ground_is_rounding_within_its_scalings_band() {
+fn a_scaled_grams_stated_ground_is_rounding_within_the_band_of_no_entry() {
     let epsilon = f64::EPSILON;
     assert_eq!(scaled_gram_floats(0.0), [true]);
-    assert_eq!(scaled_gram_floats(18.0 * epsilon), [true]);
-    assert_eq!(scaled_gram_floats(20.0 * epsilon), [false]);
+    assert_eq!(scaled_gram_floats(15.0 * epsilon), [true]);
+    assert_eq!(scaled_gram_floats(17.0 * epsilon), [false]);
 }
 
 /// A star of 24 leaves short of dominance by `20ε` each, its leaves joined pairwise, and a stated ground of `17ε·d_0` on its centre: past its band, but on a row whose residue is a deficit, so not a ground; the block grounds on its residues.

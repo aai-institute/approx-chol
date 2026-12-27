@@ -468,7 +468,7 @@ fn a_frustrated_hub_keeps_its_stated_ground(#[values(false, true)] bipartite: bo
     }
 }
 
-/// A hub joined to every leaf, each leaf to another, and a column of `ratio` against the first edge: it cancels some of it, which grounds the hub and the leaf by as much. The hub's residue is within the band of its entries, yet without its ground `x₀` is twice as large, as given (#695) or `scaled` by a null vector (#698).
+/// A hub joined to every leaf, each leaf to another, and a column of `ratio` against the first edge: it cancels some of it, which grounds the hub and the leaf by as much. The hub's residue is within the band of its entries, yet without its ground `x₀` is twice as large, as given (#695) or `scaled` by a null vector (#698). `_one` picks the scalar.
 #[rstest]
 #[case::f64(30_000, 1e-8, 1.0f64)]
 #[case::f32(1000, 1e-2, 1.0f32)]
