@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::marker::PhantomData;
 use std::ops::Range;
 
@@ -460,6 +461,18 @@ pub(super) struct SymmetricBlock<'p, T, I> {
     /// In `A`'s numbering, in local order.
     pub(super) vertices: &'p [I],
     pub(super) entries: Entries<T, I>,
+    /// Each row's entry count, counted once a band first needs it.
+    pub(super) degrees: OnceCell<Vec<usize>>,
+}
+
+impl<'p, T, I> SymmetricBlock<'p, T, I> {
+    pub(super) fn new(vertices: &'p [I], entries: Entries<T, I>) -> Self {
+        Self {
+            vertices,
+            entries,
+            degrees: OnceCell::new(),
+        }
+    }
 }
 
 /// A block's entries off its diagonal, with its rows' diagonal and `Σ_j |a_ij|`.

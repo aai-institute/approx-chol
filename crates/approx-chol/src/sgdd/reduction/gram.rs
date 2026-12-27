@@ -30,7 +30,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
             (stage.scope()).within(crate::Build::Arrange, |_| assembled.arrange())?;
         stage.check()?;
         components.cut(|components| {
-            // Built by whichever block first fails dominance: a dominant input pays only once a block's band fails.
+            // Built by whichever block first falls short of dominance: a dominant input pays only once a block's band fails.
             let nulls = OnceLock::<(Vec<f64>, Vec<I>)>::new();
             let grounded = OnceLock::new();
             // Most `V` ground no block, and a scan that says so costs less than the pass.
@@ -40,19 +40,21 @@ impl<T: Real, I: Index> Reduced<T, I> {
                     (folded.m.vertices().iter()).any(|v| grounded[v.index()])
                 }
             };
-            let live = |vertices, entries| SymmetricBlock { vertices, entries };
+            let live = SymmetricBlock::new;
             let signed = cuts.extract_then(components, stage, live, |a, stage| {
-                // `V` proves a scaling exists.
-                a.reduce(policy, |a| {
+                // `V` may prove a null vector, which scales `A_c` exactly: the policy's slack is only for a block without one.
+                a.reduce(|a| {
+                    if a.dominates(policy) && a.rounds_to_dominant() {
+                        return Ok(None);
+                    }
                     // Serial: a rayon task stolen inside `get_or_init` could re-enter it.
                     let (u, _) = nulls.get_or_init(|| null_vectors(v, components));
                     // `NaN` where a component has no certificate.
                     let u = (a.vertices.iter()).map(|v| u[v.index()]);
-                    let relax = || scaling::relax(a, policy, stage);
                     (u.clone().all(f64::is_finite))
                         .then_some(u)
                         .and_then(|u| scaling::null_scaling(u, &a.entries.rows.diagonal))
-                        .map_or_else(relax, Ok)
+                        .map_or_else(|| a.relax(policy, stage), |scaled| Ok(Some(scaled)))
                 })
                 .and_then(|block| match block {
                     Settling::Pending(folded)

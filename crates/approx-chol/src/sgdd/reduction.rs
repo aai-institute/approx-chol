@@ -77,9 +77,8 @@ impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
     /// Scales and signs each block's `A_c`, closing its surplus from the same rows.
     fn reduce(self, policy: &ScalingPolicy, stage: Stage<'_>) -> Result<Reduced<T, I>, BuildError> {
         self.reduced(stage, |vertices, entries, stage| {
-            let a = SymmetricBlock { vertices, entries };
-            let relax = |a: &SymmetricBlock<'_, T, I>| scaling::relax(a, policy, stage);
-            let block = match a.reduce(policy, relax)? {
+            let a = SymmetricBlock::new(vertices, entries);
+            let block = match a.reduce(|a| a.relax(policy, stage))? {
                 Settling::Pending(folded) => match folded.balance {
                     Balance::Balanced => {
                         let band = folded.band();
@@ -95,28 +94,53 @@ impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
 }
 
 impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
-    /// `M = F A_c F` with `F = S R`, formed once with its rows, which decide the clamp; `relax` runs only past the row test, and a frustrated `A_c` takes `S = I`. A block on a Perron vector grounds on `M`'s rows at once.
+    /// Whether `policy` takes every row as dominant.
+    fn dominates(&self, policy: &ScalingPolicy) -> bool {
+        let RowSums { diagonal, abs } = &self.entries.rows;
+        (diagonal.iter().zip(abs)).all(|(&d, &s)| policy.dominates(d, s))
+    }
+
+    /// Whether no row falls short of dominance by more than it rounds.
+    fn rounds_to_dominant(&self) -> bool {
+        let RowSums { diagonal, .. } = &self.entries.rows;
+        let max_k = diagonal.len().saturating_sub(1);
+        let past = Scaling::Identity.past_band(
+            widen(T::epsilon()),
+            self.entries.rows.deficits(),
+            diagonal.iter().map(|&d| widen(d)),
+            (max_k, |i| {
+                (self.degrees).get_or_init(|| self.entries.off_diagonal.degrees())[i]
+            }),
+        );
+        past.is_none_or(|mut past| past.all(|past| past == 0.0))
+    }
+
+    /// Scales from a Perron vector, `None` where `policy` takes the rows as they are.
+    fn relax(
+        &self,
+        policy: &ScalingPolicy,
+        stage: Stage<'_>,
+    ) -> Result<Option<scaling::Relaxation<T>>, Halt<usize>> {
+        match self.dominates(policy) {
+            true => Ok(None),
+            false => scaling::relax(self, policy, stage).map(Some),
+        }
+    }
+
+    /// `M = F A_c F` with `F = S R`, formed once with its rows, which decide the clamp; `relax` gives `R`, `None` for `I`, and a frustrated `A_c` takes `S = I`. A block on a Perron vector grounds on `M`'s rows at once.
     fn reduce(
         self,
-        policy: &ScalingPolicy,
-        relax: impl FnOnce(&Self) -> Result<scaling::Relaxation<T>, Halt<usize>>,
+        relax: impl FnOnce(&Self) -> Result<Option<scaling::Relaxation<T>>, Halt<usize>>,
     ) -> Result<Settling<'p, T, I>, BuildError> {
         let at = |i| out_of_range(self.vertices, i);
-        let RowSums { diagonal, abs } = &self.entries.rows;
+        let abs = &self.entries.rows.abs;
         if let Some(i) = abs.iter().position(|&s| !diagonal_in_range(s)) {
             return Err(at(i));
         }
-        let relaxation = match diagonal
-            .iter()
-            .zip(abs)
-            .all(|(&d, &s)| policy.dominates(d, s))
-        {
-            true => None,
-            false => Some(relax(&self).map_err(|halt| match halt {
-                Halt::Interruption(reason) => reason.into(),
-                Halt::Own(i) => at(i),
-            })?),
-        };
+        let relaxation = relax(&self).map_err(|halt| match halt {
+            Halt::Interruption(reason) => reason.into(),
+            Halt::Own(i) => at(i),
+        })?;
         let folding = folding_signs(&self.entries.off_diagonal);
         let balance = match folding {
             Some(_) => Balance::Balanced,
@@ -145,7 +169,7 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
             rows,
             vector,
             clamped: 0.0,
-            degrees: OnceCell::new(),
+            degrees: self.degrees,
         };
         folded.clamped =
             (folded.past_band(folded.rows.deficits())).map_or(0.0, |past| past.fold(0.0, f64::max));
@@ -170,7 +194,7 @@ struct Folded<'p, T, I> {
     vector: Scaling,
     /// The worst `(Σ_j|m_ij| − m_ii)/m_ii` clamped past its row's band.
     clamped: f64,
-    /// Each row's entry count, counted once a band first needs it.
+    /// [`SymmetricBlock::degrees`].
     degrees: OnceCell<Vec<usize>>,
 }
 
@@ -575,21 +599,19 @@ mod tests {
         let csr =
             CsrRef::new(leaves as usize + 1, &row_ptrs, &columns, &values).expect("valid shape");
         let policy = ScalingPolicy::default();
-        let unscaled =
-            |_: &SymmetricBlock<'_, f64, u32>| -> Result<scaling::Relaxation<f64>, Halt<usize>> {
-                panic!("dominant within the slack, so nothing scales")
-            };
         let partitioned = of_csr::<f64, u32, u32>(Canonical::of(csr.0));
         let summands = crate::stage::unheard_stage(Threads::All, leaves as usize + 1, |stage| {
-            partitioned.reduced(stage, |vertices, entries, _| {
-                match (SymmetricBlock { vertices, entries }).reduce(&policy, unscaled)? {
-                    Settling::Pending(Folded {
-                        vector: Scaling::Identity,
-                        clamped,
-                        ..
-                    }) => Ok(clamped),
-                    _ => Ok(f64::NAN),
-                }
+            partitioned.reduced(stage, |vertices, entries, stage| match SymmetricBlock::new(
+                vertices, entries,
+            )
+            .reduce(|a| a.relax(&policy, stage))?
+            {
+                Settling::Pending(Folded {
+                    vector: Scaling::Identity,
+                    clamped,
+                    ..
+                }) => Ok(clamped),
+                _ => Ok(f64::NAN),
             })
         })
         .expect("admitted");

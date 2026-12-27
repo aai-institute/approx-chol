@@ -1077,3 +1077,48 @@ fn a_ground_near_rounding_outlasts_the_scaling<T: Real>(#[case] r: f64, #[case] 
         assert!((x - exact).abs() <= 1e-3, "{x} for {exact}");
     }
 }
+
+/// A singular ring from its columns, null on a smooth `z`: rows short of dominance by `short`, well under the slack a CSR's rows get, and still scaled by `z`, as `V` proves it. Taken as they are they clamp, the solution off by 4e-4 at `9e-10` (#296).
+#[rstest]
+fn a_gram_barely_short_of_dominance_solves_as_the_singular_block_it_is(
+    #[values(1e-12, 1e-10, 9e-10)] short: f64,
+) {
+    let n = 1000u32;
+    // `z = 1 + 16 h s²(1 − s)²`, whose curvature `32 h` leaves a row short by `16 h/n²`.
+    let h = short * f64::from(n * n) / 16.0;
+    let z = |i: u32| {
+        let s = f64::from(i % n) / f64::from(n);
+        1.0 + 16.0 * h * (s * (1.0 - s)).powi(2)
+    };
+    let (a, b): (Vec<u32>, Vec<u32>) = (0..n).map(|i| (i, (i + 1) % n)).unzip();
+    let (x, y): (Vec<f64>, Vec<f64>) = (0..n).map(|i| (1.0 / z(i), -1.0 / z(i + 1))).unzip();
+    let gram = FactorWidth2::new(n as usize, (&a, &x), (&b, &y)).unwrap();
+    let factor = factorize(gram).unwrap();
+    assert!(only(&factor).clamp().is_none(), "scaled by `z`");
+    assert!(only(&factor).floats());
+
+    // Both off `z`, the solve's by the projection a floating block makes.
+    let off_null = |v: Vec<f64>| -> Vec<f64> {
+        let dot = |f: &dyn Fn(usize) -> f64| (0..n).map(|i| f(i as usize) * z(i)).sum::<f64>();
+        let share = dot(&|i| v[i]) / dot(&|i| z(i as u32));
+        (0..n).map(|i| v[i as usize] - share * z(i)).collect()
+    };
+    let want = off_null((0..n).map(|i| f64::from(i.abs_diff(n / 2))).collect());
+    let mut rhs = vec![0.0; n as usize];
+    for (i, j) in (0..n as usize).map(|i| (i, (i + 1) % n as usize)) {
+        let product = x[i] * want[i] + y[i] * want[j];
+        rhs[i] += x[i] * product;
+        rhs[j] += y[i] * product;
+    }
+    let got = off_null(factor.solve(&rhs).unwrap());
+    let off = (got.iter().zip(&want)).fold(0.0f64, |off, (g, w)| off.max((g - w).abs()));
+    assert!(off <= 1e-10 * f64::from(n), "{off:e}");
+}
+
+/// Two columns on a path of three, singular: row 1 is short by `2⁻³³`, and row 0's own surplus is far past rounding (#296).
+#[test]
+fn a_singular_gram_with_a_light_row_floats() {
+    let (x, y) = ([2f64.powi(-13), 1.0], [-(2f64.powi(-20)), -1.0]);
+    let gram = FactorWidth2::new(3, (&[0u32, 1], &x), (&[1u32, 2], &y)).unwrap();
+    assert!(only(&factorize(gram).unwrap()).floats());
+}
