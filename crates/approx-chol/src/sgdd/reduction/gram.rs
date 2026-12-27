@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 
 use num_traits::PrimInt;
 
-use super::{within_band, Folded, RowSurplus, Settling, Surplus};
+use super::{out_of_range, rows_where, within_band, Folded, RowSurplus, Settling, Surplus};
 use crate::input::{Column, FactorWidth2};
 use crate::sgdd::block::{Balance, Grounding, IrreducibleBlock};
 use crate::sgdd::decomposition::{assemble_values, Cut, Onto, SymmetricBlock};
@@ -108,25 +108,13 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
         (folded.m.vertices().iter()).map(|v| self.surplus[v.index()])
     }
 
-    fn stated(&self, folded: &Folded<'_, T, I>) -> Option<Vec<T>> {
+    fn stated(&self, folded: &Folded<'_, T, I>) -> Option<Box<[bool]>> {
         let stated = (folded.m.vertices().iter()).map(|v| self.stated[v.index()]);
         let diagonal = folded.rows.diagonal.iter().map(|&d| widen(d));
-        // Sums without cancellation: the band of no entry, whatever scales the block.
-        let past = Scaling::Identity.past_band(
-            widen(T::epsilon()),
-            stated.clone(),
-            diagonal,
-            (0, |_| 0),
-        )?;
-        let mut grounded = false;
-        let grounds = (stated.zip(past))
-            .map(|(ground, past)| {
-                grounded |= past > 0.0;
-                // Below the range floor only a ground past rounding is an error, the caller's.
-                (Some(narrow(ground)).filter(|&s| past > 0.0 || in_range(s))).unwrap_or(T::zero())
-            })
-            .collect();
-        grounded.then_some(grounds)
+        // A stated ground sums without cancellation: the band of no entry, whatever scales the block.
+        let past =
+            Scaling::Identity.past_band(widen(T::epsilon()), stated, diagonal, (0, |_| 0))?;
+        rows_where(folded.rows.diagonal.len(), past.map(|ratio| ratio > 0.0))
     }
 
     fn certifies(&self, vertices: &[I]) -> bool {
@@ -159,10 +147,17 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             false => self.clamped,
         };
         self.degrees.take();
-        let grounding = match gram.stated(&self) {
-            None if within_band::<T>(ones, trace) => Grounding::ungrounded(),
-            stated => self.grounded(grounding(gram.stated, self.m.vertices()), None, stated)?,
+        let past = gram.stated(&self);
+        let grounding = match past.is_none() && within_band::<T>(ones, trace) {
+            true => Grounding::ungrounded(),
+            false => grounding(gram.stated, self.m.vertices()),
         };
+        // Below the range floor a ground past rounding is an error, any other is dropped.
+        let lost = |i: usize| !grounding.edge(i).is_none_or(in_range);
+        if let Some(i) = past.and_then(|past| (0..past.len()).position(|i| past[i] && lost(i))) {
+            return Err(out_of_range(self.m.vertices(), i));
+        }
+        let grounding = (grounding.kept(None)).map_err(|i| out_of_range(self.m.vertices(), i))?;
         Ok((self.m).block(Balance::Balanced, grounding, self.vector, clamped))
     }
 }
@@ -238,7 +233,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                             stated[a] += s_a;
                             stated[b] += s_b;
                         } else if p.abs() > rounded[c] * u_a.abs() {
-                            // The energy of a cycle's miss, at most `ε` of either end's: no ground alone, yet it can outweigh a weak one.
+                            // The energy of a cycle's miss, at most `ε` of either end's: no ground alone, yet it can outweigh a weak one. The cycle could relax it by up to its length; lost, it would leave `M` without bound too weak.
                             let half = w(p, p) / 2.0;
                             stated[a] += half;
                             stated[b] += half;

@@ -1213,9 +1213,28 @@ fn weak_grounds_on_every_row_ground_a_null_scaled_block() {
     }
 }
 
-/// Unscaled, a row within its band is grounded by what its columns state: not by its residue, here `8ε` of a heavy entry beside a ground of `1e-20`, and not at all below the range floor.
+/// Unscaled, a coupling column's own surplus is real: where its deficit cancels a stated ground, the row has none, balanced or `frustrated`.
+#[rstest]
+fn a_stated_ground_a_coupling_cancels_grounds_no_unscaled_row(
+    #[values(false, true)] frustrated: bool,
+) {
+    let cancelled = [(0, 1, 1.0, -2.0), (0, 1, 1.0, 0.0)];
+    let triangle = [(1, 2, 1.0, 1.0), (2, 3, 1.0, 1.0), (1, 3, 1.0, 1.0)];
+    // Leaves, so that a row's band may hide a stated ground; they add nothing to `x₀`.
+    let leaves = (4..24).map(|leaf| (1, leaf, 1.0, -1.0));
+    let beside = triangle.into_iter().chain(leaves).filter(|_| frustrated);
+    let factor = of_columns(24, cancelled.into_iter().chain(beside));
+    let mut e = [0.0; 24];
+    e[0] = 1.0;
+    let x = factor.solve(&e).unwrap()[0];
+    // `a₀₀ = 2`, `a₀₁ = −2`, and what the triangle leaves of `a₁₁`: `4`, or `4 + 4/3`.
+    let a = if frustrated { 4.0 + 4.0 / 3.0 } else { 4.0 };
+    assert!((x * (2.0 - 4.0 / a) - 1.0).abs() < 1e-12, "{x}");
+}
+
+/// Unscaled, a row of rounding beside a ground past it is no ground: not by its residue, here `8ε` of a heavy entry beside a ground of `1e-20`, and not below the range floor.
 #[test]
-fn a_row_of_rounding_beside_a_ground_keeps_what_it_states() {
+fn a_row_of_rounding_beside_a_ground_grounds_nothing() {
     let residue = [
         (0, 1, 1.0, -1.0),
         (1, 2, 1e5, -1e5 * (1.0 - 8.0 * f64::EPSILON)),
