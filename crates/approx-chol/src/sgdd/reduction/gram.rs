@@ -30,7 +30,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
             (stage.scope()).within(crate::Build::Arrange, |_| assembled.arrange())?;
         stage.check()?;
         components.cut(|components| {
-            // Built by whichever block first fails dominance: a dominant input pays only once a block's band fails.
+            // Built by whichever block first fails dominance, or is clamped within the policy's slack: a dominant input pays only once a block's band fails.
             let nulls = OnceLock::<(Vec<f64>, Vec<I>)>::new();
             let grounded = OnceLock::new();
             // Most `V` ground no block, and a scan that says so costs less than the pass.
