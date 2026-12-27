@@ -213,6 +213,22 @@ impl<'p, T: Real, I: Index> Congruent<'p, T, I> {
         Ok((m, abs))
     }
 
+    /// `R M R` with its `Σ_j |m_ij|`, `None` where a scaled entry leaves the range.
+    pub(super) fn rescaled(&self, scales: &[T]) -> Option<(Self, Vec<T>)> {
+        let (off_diagonal, abs) = (self.off_diagonal.clone())
+            .scaled_abs_row_sums(scales)
+            .ok()?;
+        let factors = (scales.iter().enumerate())
+            .map(|(i, &scale)| self.congruence.factor(i) * scale)
+            .collect();
+        let m = Self {
+            vertices: self.vertices,
+            congruence: Congruence::Scaled(ScaledFactors::new(factors)),
+            off_diagonal,
+        };
+        Some((m, abs))
+    }
+
     /// An incidence Gram, assembled switched across a bipartition.
     pub(super) fn incidence(vertices: &'p [I], off_diagonal: OffDiagonal<T, I>) -> Self {
         let congruence = match &off_diagonal {

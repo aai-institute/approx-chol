@@ -37,7 +37,7 @@ impl ScalingPolicy {
         })
     }
 
-    /// The relative dominance violation a scaling may leave a row; never below rounding. A preconditioner needs no tighter one than the default; a direct solve does, as one with a near singular block can miss much of its right-hand side. Steps grow like `1/√tolerance`; where few reach it, the scaling goes on toward `1e-11` for at most twice as many and 16 more. A block whose rows are short by no more than `1e-9`, or a smaller tolerance, is clamped without a scaling, unless its input's columns have a null vector that serves it better.
+    /// The relative dominance violation a scaling may leave a row; never below rounding. A preconditioner needs no tighter one than the default; a direct solve does, as one with a near singular block can miss much of its right-hand side. Steps grow like `1/√tolerance`; where few reach it, the scaling goes on toward `1e-11` for at most twice as many and 16 more. A block whose rows are short by no more than `1e-9`, or a smaller tolerance, is clamped without a scaling, unless its input's columns prove it singular.
     pub fn tolerance(&self) -> f64 {
         self.tolerance
     }
@@ -130,7 +130,7 @@ impl ScalingPolicy {
     }
 }
 
-/// How far short of dominance a row may fall and its block still go unscaled, whatever the tolerance: assembly rounding, as a hub's row sum leaves it. A block of columns is scaled by their null vector instead where that leaves its rows less short, for one pass over them (#296). Past it the deficit is the block's own, and [`relax`] scales it.
+/// How far short of dominance a row may fall and its block still go unscaled, whatever the tolerance: assembly rounding, as a hub's row sum leaves it. Past it the deficit is the block's own, and [`relax`] scales it.
 const ROW_SLACK: f64 = 1e-9;
 
 /// Scales `R = μ/√a_ii`, positive once [`positive`] admits them, making `R|A|R` weakly dominant (Daitch, Spielman, arXiv:0803.0988 §4), and what `μ` is.

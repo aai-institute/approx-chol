@@ -117,7 +117,7 @@ class ScalingPolicy:
     ``tolerance`` is the relative dominance violation, in ``[0, 1)``, the scaling
     may leave a row; rounding is always tolerated, and a block short by no more
     than ``1e-9``, or a smaller ``tolerance``, is clamped without a scaling, unless
-    its input's columns have a null vector that serves it better. ``max_iterations`` is the
+    its input's columns prove it singular. ``max_iterations`` is the
     scaling budget a block may spend; past it the block is factored on the best
     scales found and reported unsettled. The defaults suit a preconditioner; a
     direct solver needs a tight ``tolerance``, such as ``1e-13``, as one solve

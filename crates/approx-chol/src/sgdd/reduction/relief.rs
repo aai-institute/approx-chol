@@ -1,4 +1,4 @@
-//! Which surpluses pay for the clamps of a balanced block, scaled to its Perron or null vector or within the row slack of dominance.
+//! Which surpluses pay for the clamps of a balanced block, scaled to its Perron vector or within the row slack of dominance.
 
 use std::cmp::Reverse;
 

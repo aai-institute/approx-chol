@@ -19,7 +19,7 @@ use inflight::Halt;
 use crate::diagonal_in_range;
 use crate::input::{BipartiteFactorWidth2, Canonical, FactorWidth2, Input, Lowered, Side};
 use crate::storage::OffDiagonal;
-use crate::{argmax, in_range, narrow, widen, BuildError, Index, Real, Stage};
+use crate::{argmax, narrow, widen, BuildError, Index, Real, Stage};
 
 impl<T: Real, I: Index> Reduced<T, I> {
     /// The view's irreducible blocks, each reduced; `policy` scales those not already dominant.
@@ -77,8 +77,9 @@ impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
     /// Scales and signs each block's `A_c`, closing its surplus from the same rows.
     fn reduce(self, policy: &ScalingPolicy, stage: Stage<'_>) -> Result<Reduced<T, I>, BuildError> {
         self.reduced(stage, |vertices, entries, stage| {
-            let a = SymmetricBlock::new(vertices, entries);
-            let block = match a.reduce(|a| a.relax(policy, stage))? {
+            let a = SymmetricBlock { vertices, entries };
+            let relax = |a: &SymmetricBlock<'_, T, I>| scaling::relax(a, policy, stage);
+            let block = match a.reduce(policy, relax)? {
                 Settling::Pending(folded) => match folded.balance {
                     Balance::Balanced => {
                         let band = folded.band();
@@ -94,79 +95,28 @@ impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
 }
 
 impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
-    /// Whether `policy` takes every row as dominant.
-    fn dominates(&self, policy: &ScalingPolicy) -> bool {
-        let RowSums { diagonal, abs } = &self.entries.rows;
-        (diagonal.iter().zip(abs)).all(|(&d, &s)| policy.dominates(d, s))
-    }
-
-    /// Whether no row falls short of dominance by more than it rounds.
-    fn rounds_to_dominant(&self) -> bool {
-        let RowSums { diagonal, .. } = &self.entries.rows;
-        let max_k = diagonal.len().saturating_sub(1);
-        let past = Scaling::Identity.past_band(
-            widen(T::epsilon()),
-            self.entries.rows.deficits(),
-            diagonal.iter().map(|&d| widen(d)),
-            (max_k, |i| {
-                (self.degrees).get_or_init(|| self.entries.off_diagonal.degrees())[i]
-            }),
-        );
-        past.is_none_or(|mut past| past.all(|past| past == 0.0))
-    }
-
-    /// Whether the rows scaled by `f` fall short of dominance by less than as given, every value well in range.
-    fn gains_by(&self, f: &[T]) -> bool {
-        let RowSums { diagonal, abs } = &self.entries.rows;
-        let mut sums = vec![0.0; f.len()];
-        for (i, row) in self.entries.off_diagonal.upper_rows() {
-            for (j, &a) in row {
-                let m = widen(f[i]) * widen(a.abs()) * widen(f[j]);
-                if !in_range(narrow::<T>(m)) {
-                    return false;
-                }
-                sums[i] += m;
-                sums[j] += m;
-            }
-        }
-        let (mut scaled, mut given) = (0.0f64, 0.0f64);
-        for (((&d, &abs), &f), &sum) in diagonal.iter().zip(abs).zip(f).zip(&sums) {
-            let m = widen(f) * widen(d) * widen(f);
-            if !(FAR_BELOW..=1.0 / FAR_BELOW).contains(&m) {
-                return false;
-            }
-            scaled = scaled.max(sum / m - 1.0);
-            given = given.max(widen(abs) / widen(d) - 1.0);
-        }
-        scaled < given
-    }
-
-    /// Scales from a Perron vector, `None` where `policy` takes the rows as they are.
-    fn relax(
-        &self,
-        policy: &ScalingPolicy,
-        stage: Stage<'_>,
-    ) -> Result<Option<scaling::Relaxation<T>>, Halt<usize>> {
-        match self.dominates(policy) {
-            true => Ok(None),
-            false => scaling::relax(self, policy, stage).map(Some),
-        }
-    }
-
-    /// `M = F A_c F` with `F = S R`, formed once with its rows, which decide the clamp; `relax` gives `R`, `None` for `I`, and a frustrated `A_c` takes `S = I`. A block on a Perron vector grounds on `M`'s rows at once.
+    /// `M = F A_c F` with `F = S R`, formed once with its rows, which decide the clamp; `relax` runs only past the row test, and a frustrated `A_c` takes `S = I`. A block on a Perron vector grounds on `M`'s rows at once.
     fn reduce(
         self,
-        relax: impl FnOnce(&Self) -> Result<Option<scaling::Relaxation<T>>, Halt<usize>>,
+        policy: &ScalingPolicy,
+        relax: impl FnOnce(&Self) -> Result<scaling::Relaxation<T>, Halt<usize>>,
     ) -> Result<Settling<'p, T, I>, BuildError> {
         let at = |i| out_of_range(self.vertices, i);
-        let abs = &self.entries.rows.abs;
+        let RowSums { diagonal, abs } = &self.entries.rows;
         if let Some(i) = abs.iter().position(|&s| !diagonal_in_range(s)) {
             return Err(at(i));
         }
-        let relaxation = relax(&self).map_err(|halt| match halt {
-            Halt::Interruption(reason) => reason.into(),
-            Halt::Own(i) => at(i),
-        })?;
+        let relaxation = match diagonal
+            .iter()
+            .zip(abs)
+            .all(|(&d, &s)| policy.dominates(d, s))
+        {
+            true => None,
+            false => Some(relax(&self).map_err(|halt| match halt {
+                Halt::Interruption(reason) => reason.into(),
+                Halt::Own(i) => at(i),
+            })?),
+        };
         let folding = folding_signs(&self.entries.off_diagonal);
         let balance = match folding {
             Some(_) => Balance::Balanced,
@@ -183,22 +133,11 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
                 let (m, abs) =
                     Congruent::scaled(self.vertices, self.entries.off_diagonal, signs, &scales)
                         .map_err(at)?;
-                let diagonal = (self.entries.rows.diagonal.iter().zip(&scales[..]))
-                    .map(|(&a, &f)| f * a * f)
-                    .collect();
+                let diagonal = self.entries.rows.scaled_diagonal(&scales);
                 (m, RowSums { diagonal, abs }, vector)
             }
         };
-        let mut folded = Folded {
-            m,
-            balance,
-            rows,
-            vector,
-            clamped: 0.0,
-            degrees: self.degrees,
-        };
-        folded.clamped =
-            (folded.past_band(folded.rows.deficits())).map_or(0.0, |past| past.fold(0.0, f64::max));
+        let folded = Folded::new(m, balance, rows, vector);
         match folded.vector {
             Scaling::PerronVector { .. } => Ok(Settling::Settled(folded.on_perron_vector()?)),
             Scaling::Identity | Scaling::NullVector => Ok(Settling::Pending(folded)),
@@ -220,7 +159,7 @@ struct Folded<'p, T, I> {
     vector: Scaling,
     /// The worst `(Σ_j|m_ij| − m_ii)/m_ii` clamped past its row's band.
     clamped: f64,
-    /// [`SymmetricBlock::degrees`].
+    /// Each row's entry count, counted once a band first needs it.
     degrees: OnceCell<Vec<usize>>,
 }
 
@@ -282,7 +221,33 @@ impl<T: Real, I: Index> Surplus<T, I> for RowSurplus {
     }
 }
 
-impl<T: Real, I: Index> Folded<'_, T, I> {
+impl<'p, T: Real, I: Index> Folded<'p, T, I> {
+    fn new(m: Congruent<'p, T, I>, balance: Balance, rows: RowSums<T>, vector: Scaling) -> Self {
+        let mut folded = Self {
+            m,
+            balance,
+            rows,
+            vector,
+            clamped: 0.0,
+            degrees: OnceCell::new(),
+        };
+        folded.clamped =
+            (folded.past_band(folded.rows.deficits())).map_or(0.0, |past| past.fold(0.0, f64::max));
+        folded
+    }
+
+    /// `M` scaled on where that clamps it less and in range, else as it is.
+    fn nearer(self, (scales, vector): scaling::Relaxation<T>) -> Self {
+        let scaled = self.m.rescaled(&scales).map(|(m, abs)| {
+            let diagonal = self.rows.scaled_diagonal(&scales);
+            Self::new(m, self.balance, RowSums { diagonal, abs }, vector)
+        });
+        match scaled {
+            Some(scaled) if scaled.clamped < self.clamped => scaled,
+            _ => self,
+        }
+    }
+
     /// Each row's `excess_i / m_ii` past its band, as [`Scaling::past_band`] reads `M`'s rows.
     fn past_band<'a>(
         &'a self,
@@ -318,7 +283,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         })
     }
 
-    /// The float-or-ground rule of a block whose rows or null vector prove it dominant. A row's surplus is rounding within its band, [`Scaling::past_band`]: a residue `(M1)_i` at its `k_i` entries, less the block's reported clamp, whose twin it may be, and its own tracked rounding; a stated ground at none, and only where its residue is positive. `M` floats in the singular band with no stated ground and no residue past its band, or on a certificate; grounded, it keeps the rows past their band, or every residue when none is, as a balanced block needs a ground. Clamped and past the singular band, it keeps what [`relieved`](relief::relieved) leaves instead: a light row's deficit is no share of a heavy row's ground (#627).
+    /// The float-or-ground rule of a block whose rows or null vector prove it dominant. A row's surplus is rounding within its band, [`Scaling::past_band`]: a residue `(M1)_i` at its `k_i` entries, less the block's reported clamp, whose twin it may be, and its own tracked rounding; a stated ground at none, and only where its residue is positive. `M` floats in the singular band with no stated ground and no residue past its band, or on a certificate; grounded, it keeps the rows past their band, or every residue when none is, as a balanced block needs a ground. Unscaled, clamped and past the singular band, it keeps what [`relieved`](relief::relieved) leaves instead: a light row's deficit is no share of a heavy row's ground (#627).
     fn settle<S: Surplus<T, I>>(
         mut self,
         (ones, trace): (f64, f64),
@@ -373,9 +338,9 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             });
             return Err(out_of_range(self.m.vertices(), row));
         }
-        // `y = 1` is `M`'s positive vector: past the singular band `1ᵀM1` is no rounding, and what the clamps add comes out of the surplus as energy, unless that takes a ground out of range.
+        // Unscaled, `y = 1` is `M`'s positive vector: past the singular band `1ᵀM1` is no rounding, and what the clamps add comes out of the surplus as energy, unless that takes a ground out of range.
         let relieved = match grounding.surplus() {
-            Some(surplus) if clamped > 0.0 && !in_band => {
+            Some(surplus) if residues_float && self.clamped > 0.0 && !in_band => {
                 let relieved = relief::relieved(surplus, &self.rows, self.m.off_diagonal(), ones);
                 let grounds = rows_where(relieved.len(), relieved.iter().map(|&s| s > T::zero()));
                 (grounds.as_deref()).and_then(|g| Grounding::of(relieved).kept(Some(g)).ok())
@@ -536,6 +501,13 @@ fn out_of_range<I: Index>(vertices: &[I], i: usize) -> BuildError {
 }
 
 impl<T: Real> RowSums<T> {
+    /// Each `f_i a_ii f_i`.
+    fn scaled_diagonal(&self, f: &[T]) -> Vec<T> {
+        (self.diagonal.iter().zip(f))
+            .map(|(&a, &f)| f * a * f)
+            .collect()
+    }
+
     /// Each row's `Σ_j |m_ij| − m_ii`.
     fn deficits(&self) -> impl Iterator<Item = f64> + Clone + '_ {
         (self.diagonal.iter().zip(&self.abs)).map(|(&d, &s)| widen(s) - widen(d))
@@ -550,9 +522,6 @@ fn row_surplus<T: Real>(RowSums { diagonal, abs }: &RowSums<T>) -> Grounding<T> 
             .collect(),
     )
 }
-
-/// `2⁻⁵¹²`: a diagonal entry from here to its inverse leaves its row's grounds in range.
-const FAR_BELOW: f64 = f64::from_bits((1023 - 512) << 52);
 
 /// The least `1ᵀM̃1`, relative to `tr M`, the relief leaves a block on a Perron vector whose surplus has it, or `T`'s `ε` where that is more: under it rounding in a solve outweighs the ground. In `f64` PCG stalled at `64ε` and at no power of two measured from `512ε` to `32768ε`, this `4096ε`; in `f32` it stalled at `0`, not at `ε/4`, and from `4ε` on the floor held grounds the clamps' energy should have left (#623).
 const GROUND_FLOOR: f64 = f64::EPSILON * 4096.0;
@@ -628,19 +597,21 @@ mod tests {
         let csr =
             CsrRef::new(leaves as usize + 1, &row_ptrs, &columns, &values).expect("valid shape");
         let policy = ScalingPolicy::default();
+        let unscaled =
+            |_: &SymmetricBlock<'_, f64, u32>| -> Result<scaling::Relaxation<f64>, Halt<usize>> {
+                panic!("dominant within the slack, so nothing scales")
+            };
         let partitioned = of_csr::<f64, u32, u32>(Canonical::of(csr.0));
         let summands = crate::stage::unheard_stage(Threads::All, leaves as usize + 1, |stage| {
-            partitioned.reduced(stage, |vertices, entries, stage| match SymmetricBlock::new(
-                vertices, entries,
-            )
-            .reduce(|a| a.relax(&policy, stage))?
-            {
-                Settling::Pending(Folded {
-                    vector: Scaling::Identity,
-                    clamped,
-                    ..
-                }) => Ok(clamped),
-                _ => Ok(f64::NAN),
+            partitioned.reduced(stage, |vertices, entries, _| {
+                match (SymmetricBlock { vertices, entries }).reduce(&policy, unscaled)? {
+                    Settling::Pending(Folded {
+                        vector: Scaling::Identity,
+                        clamped,
+                        ..
+                    }) => Ok(clamped),
+                    _ => Ok(f64::NAN),
+                }
             })
         })
         .expect("admitted");

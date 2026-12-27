@@ -15,7 +15,7 @@ use crate::common::gram::dense_csr;
 use crate::common::graph::{Edge, Graph};
 use crate::common::lcg::Lcg;
 use crate::common::pcg::{pcg_iterations, relative_residual};
-use crate::common::scaling::congruent;
+use crate::common::scaling::{congruent, ScaledColumns};
 use crate::common::solve::Solve;
 
 use super::{reduce, reduce_with};
@@ -1078,99 +1078,80 @@ fn a_ground_near_rounding_outlasts_the_scaling<T: Real>(#[case] r: f64, #[case] 
     }
 }
 
-/// A singular ring from its columns, null on a smooth `z`: rows short of dominance by `short`, well under the slack a CSR's rows get, and still scaled by `z`, as `V` proves it. Taken as they are they clamp, the solution off by 4e-4 at `9e-10` (#296).
+/// A singular ring from its columns, null on a smooth `z`: rows short of dominance by `short`, within the slack a CSR's rows get, and still scaled by `z`, as `V` proves it. As given it clamps, off by 4e-4 at `9e-10` (#296).
 #[rstest]
 fn a_gram_barely_short_of_dominance_solves_as_the_singular_block_it_is(
     #[values(1e-12, 1e-10, 9e-10)] short: f64,
 ) {
-    let n = 1000u32;
+    let n = 1000;
     // `z = 1 + 16 h s²(1 − s)²`, whose curvature `32 h` leaves a row short by `16 h/n²`.
-    let h = short * f64::from(n * n) / 16.0;
-    let z = |i: u32| {
-        let s = f64::from(i % n) / f64::from(n);
-        1.0 + 16.0 * h * (s * (1.0 - s)).powi(2)
-    };
-    let (a, b): (Vec<u32>, Vec<u32>) = (0..n).map(|i| (i, (i + 1) % n)).unzip();
-    let (x, y): (Vec<f64>, Vec<f64>) = (0..n).map(|i| (1.0 / z(i), -1.0 / z(i + 1))).unzip();
-    let gram = FactorWidth2::new(n as usize, (&a, &x), (&b, &y)).unwrap();
-    let factor = factorize(gram).unwrap();
+    let h = short * (n * n) as f64 / 16.0;
+    let s = |i: usize| i as f64 / n as f64;
+    let d: Vec<f64> = (0..n)
+        .map(|i| 1.0 / (1.0 + 16.0 * h * (s(i) * (1.0 - s(i))).powi(2)))
+        .collect();
+    let edges = (0..n).map(|i| Edge::negative(i, (i + 1) % n, 1.0));
+    let graph = Graph::new(n, edges.collect());
+    let factor = factorize(ScaledColumns::new(&graph, &d).view()).unwrap();
     assert!(only(&factor).clamp().is_none(), "scaled by `z`");
     assert!(only(&factor).floats());
 
-    // Both off `z`, the solve's by the projection a floating block makes.
-    let off_null = |v: Vec<f64>| -> Vec<f64> {
-        let dot = |f: &dyn Fn(usize) -> f64| (0..n).map(|i| f(i as usize) * z(i)).sum::<f64>();
-        let share = dot(&|i| v[i]) / dot(&|i| z(i as u32));
-        (0..n).map(|i| v[i as usize] - share * z(i)).collect()
-    };
-    let want = off_null((0..n).map(|i| f64::from(i.abs_diff(n / 2))).collect());
-    let mut rhs = vec![0.0; n as usize];
-    for (i, j) in (0..n as usize).map(|i| (i, (i + 1) % n as usize)) {
-        let product = x[i] * want[i] + y[i] * want[j];
-        rhs[i] += x[i] * product;
-        rhs[j] += y[i] * product;
-    }
-    let got = off_null(factor.solve(&rhs).unwrap());
-    let off = (got.iter().zip(&want)).fold(0.0f64, |off, (g, w)| off.max((g - w).abs()));
-    assert!(off <= 1e-10 * f64::from(n), "{off:e}");
+    // `D L D x = D L w` at `x = z w`, up to a multiple of `z`.
+    let w: Vec<f64> = (0..n).map(|i| i.abs_diff(n / 2) as f64).collect();
+    let rhs: Vec<f64> = (graph.apply(&w).iter().zip(&d))
+        .map(|(b, d)| b * d)
+        .collect();
+    let x = factor.solve(&rhs).unwrap();
+    let off = (0..n).map(|i| x[i] * d[i] - w[i]);
+    let (low, high) = off.fold((f64::MAX, f64::MIN), |(l, h), e| (l.min(e), h.max(e)));
+    assert!(high - low <= 1e-10 * n as f64, "{:e}", high - low);
 }
 
 /// Two columns on a path of three, singular: row 1 is short by `2⁻³³`, and row 0's own surplus is far past rounding (#296).
 #[test]
 fn a_singular_gram_with_a_light_row_floats() {
-    let (x, y) = ([2f64.powi(-13), 1.0], [-(2f64.powi(-20)), -1.0]);
-    let gram = FactorWidth2::new(3, (&[0u32, 1], &x), (&[1u32, 2], &y)).unwrap();
-    assert!(only(&factorize(gram).unwrap()).floats());
+    let (light, far) = (2f64.powi(-13), 2f64.powi(-20));
+    let factor = of_columns(3, [(0, 1, light, -far), (1, 2, 1.0, -1.0)].into_iter());
+    assert!(only(&factor).floats());
 }
 
-/// A ring of 14 whose columns' ends differ by `1e-9`, but for column 7's, which leaves the cycle off by `13e-9` or less: `V` still has a null vector, and that miss lands on one edge's rows. The pendant keeps the ground's own vertex out of it. However the block is scaled, the ground alone holds it up: `x₀ = 1/ground` (#296).
-#[rstest]
-#[case::nearer_as_given(1e-10)]
-#[case::past_the_slack(6e-9)]
-fn a_near_null_vector_leaves_a_stated_ground_its_weight(
-    #[case] closing: f64,
-    #[values(1e-10, 1e-12)] ground: f64,
-) {
-    let n = 14u32;
-    let ring = (0..n).map(|i| {
-        let x = if i == 7 { 1.0 + closing } else { 1.0 };
-        (i, (i + 1) % n, x, -1.0 - 1e-9)
-    });
-    let rest = [(0, n, 1.0, -1.0), (0, 1, ground.sqrt(), 0.0)];
-    let x = first_response(n as usize + 1, ring.chain(rest));
-    assert!((x * ground - 1.0).abs() < 1e-3, "{:e}", x * ground);
-}
-
-/// `x₀` of `A x = e₀` for the Gram of `columns` on `n` vertices.
-fn first_response(n: usize, columns: impl Iterator<Item = (u32, u32, f64, f64)>) -> f64 {
-    let (a, b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = columns.collect();
-    let gram = FactorWidth2::new(n, (&a, &x), (&b, &y)).unwrap();
-    let mut e = vec![0.0; n];
-    e[0] = 1.0;
-    factorize(gram).expect("in range").solve(&e).unwrap()[0]
-}
-
-/// Rows short by `5e-11`, beside couplings whose null vector spans 300 decades, or takes one edge below the range: neither is worth leaving it (#296).
+/// A path whose vertices lighten by `2⁻²⁰` in the null vector and as much in their diagonal, behind a row short by `5e-11`: scaled, entries would leave the range, so the block stays as given (#296).
 #[test]
-fn a_null_vector_out_of_range_scales_no_nearly_dominant_block() {
-    let chain = (0..100).map(|i| (i, i + 1, 1.0, -1e-3));
-    let tail = [
-        (100, 0, 1.0, 0.0),
-        (0, 101, 1.0, -1.0),
-        (101, 102, 1.0, -1.0 - 1e-10),
-    ];
-    let x = first_response(103, chain.chain(tail));
-    assert!((x - 1.0).abs() < 1e-3, "{x:e}");
+fn a_null_vector_out_of_range_is_left() {
+    let lighter = (0..33).map(|i| {
+        let value = 2f64.powi(-10 * (i as i32 + 1));
+        (i + 1, i, value, -value * 2f64.powi(-20))
+    });
+    let factor = of_columns(35, lighter.chain([(0, 34, 1.0, -1.0 - 1e-10)]));
+    assert!(only(&factor).clamp().is_some());
+}
 
-    let (weak, light) = (2f64.powi(-480), 2f64.powi(-10));
-    let edges = [
-        (0, 1, 1.0, -1.0 - 1e-10),
-        (1, 2, light, -light.powi(3)),
-        (0, 3, weak, -weak),
-        (2, 0, 1.0, 0.0),
-        (3, 0, 1.0, 0.0),
-    ];
-    // The ground at 2 seen through `(2⁻¹⁰, −2⁻³⁰)`.
-    let x = first_response(4, edges.into_iter());
-    assert!((x * light * light - 1.0).abs() < 1e-3, "{x:e}");
+/// A ring whose columns' ends differ by `1e-9` each, but for one's by `1e-10` more: rows short by `5e-11`, and a cycle off by `7e-9`, which `V`'s null vector would leave on one edge's rows, so the block stays as given (#296).
+#[test]
+fn a_null_vector_farther_from_dominance_is_left() {
+    let ring = (0..14).map(|i| {
+        let x = if i == 7 { 1.0 + 1e-10 } else { 1.0 };
+        (i, (i + 1) % 14, x, -1.0 - 1e-9)
+    });
+    let factor = of_columns(14, ring);
+    assert!(only(&factor).floats());
+    let clamp = only(&factor).clamp().expect("clamped").violation;
+    assert!(clamp < 1e-10, "{clamp:e}");
+}
+
+/// A block with a stated ground is not singular and stays as given: scaled, the ground on row 2, `4e-16` of its diagonal, would read as rounding beside row 0's, and `x₀` be millions of times too large (#296).
+#[test]
+fn a_grounded_block_short_of_dominance_stays_as_given() {
+    let (z, heavy) = (1.0 + 1e-10, 1e5);
+    let coupling = [(0, 1, 1.0, -1.0 / z), (1, 2, heavy / z, -heavy)];
+    let grounds = [(2, 0, 2e-3, 0.0), (0, 1, 1e-6, 0.0)];
+    let factor = of_columns(3, coupling.into_iter().chain(grounds));
+    let x = factor.solve(&[1.0, 0.0, 0.0]).unwrap()[0];
+    assert!((x * 4e-6 - 1.0).abs() < 1e-2, "{x:e}");
+}
+
+/// The factor of the Gram of `columns` on `n` vertices.
+fn of_columns(n: usize, columns: impl Iterator<Item = (u32, u32, f64, f64)>) -> ApproxInverse {
+    let (a, b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = columns.collect();
+    factorize(FactorWidth2::new(n, (&a, &x), (&b, &y)).unwrap()).expect("in range")
 }
