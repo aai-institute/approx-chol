@@ -37,7 +37,7 @@ impl ScalingPolicy {
         })
     }
 
-    /// The relative dominance violation a scaling may leave a row; never below rounding. A preconditioner needs no tighter one than the default; a direct solve does, as one with a near singular block can miss much of its right-hand side. Steps grow like `1/√tolerance`; where few reach it, the scaling goes on toward `1e-11` for at most twice as many and 16 more. A block whose rows are short by rounding, or by no more than `1e-9` and the tolerance, is clamped without a scaling, unless its input's columns have a null vector, and no ground, that clamps it less.
+    /// The relative dominance violation a scaling may leave a row; never below rounding. A preconditioner needs no tighter one than the default; a direct solve does, as one with a near singular block can miss much of its right-hand side. Steps grow like `1/√tolerance`; where few reach it, the scaling goes on toward `1e-11` for at most twice as many and 16 more. A block whose rows are short by rounding, or by no more than `1e-9` and the tolerance, is clamped without a scaling, unless its input's columns have a null vector that clamps it less.
     pub fn tolerance(&self) -> f64 {
         self.tolerance
     }
@@ -112,7 +112,7 @@ impl std::fmt::Display for ScalingOutcome {
 pub enum ScaleVector {
     /// `R = I`: the component is dominant by its rows, so no scaling runs.
     Identity,
-    /// `|u|` of a certified null vector; no iteration runs.
+    /// `|u|` of a certified null vector of the columns that couple, whatever ground others state; no iteration runs.
     NullVector,
     /// A Perron vector iterated until it certifies the policy's tolerance. The component is grounded, a singular one too, so its factor projects no null vector out; it floats only where no row is dominant.
     #[non_exhaustive]
@@ -130,7 +130,7 @@ impl ScalingPolicy {
     }
 }
 
-/// How far short of dominance a row may fall and its block still go unscaled, whatever the tolerance, unless its columns prove it singular (#296): assembly rounding, as a hub's row sum leaves it. Past it the deficit is the block's own, and [`relax`] scales it.
+/// How far short of dominance a row may fall and its block still go unscaled, whatever the tolerance, unless its columns have a null vector (#296): assembly rounding, as a hub's row sum leaves it. Past it the deficit is the block's own, and [`relax`] scales it.
 const ROW_SLACK: f64 = 1e-9;
 
 /// Scales `R = μ/√a_ii`, positive once [`positive`] admits them, making `R|A|R` weakly dominant (Daitch, Spielman, arXiv:0803.0988 §4), and what `μ` is.

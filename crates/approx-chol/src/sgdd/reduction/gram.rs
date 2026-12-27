@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use num_traits::PrimInt;
 
-use super::{rows_where, Folded, NullRounding, RowSurplus, Settling, Surplus};
+use super::{out_of_range, within_band, Folded, RowSurplus, Settling, Surplus};
 use crate::input::{Column, FactorWidth2};
 use crate::sgdd::block::{Balance, Grounding, IrreducibleBlock};
 use crate::sgdd::decomposition::{assemble_values, Cut, Onto, SymmetricBlock};
@@ -38,8 +38,11 @@ impl<T: Real, I: Index> Reduced<T, I> {
                 let grounded = grounded.get_or_init(|| grounded_vertices(v, components));
                 (folded.m.vertices().iter()).any(|v| grounded[v.index()])
             };
-            // Scales from a component's null vector, where `V` proves one.
-            let null = |vertices: &[I], diagonal: &[T]| {
+            // Scales from a balanced component's null vector, where `V` proves one.
+            let null = |balance, vertices: &[I], diagonal: &[T]| {
+                if balance == Balance::Frustrated {
+                    return None;
+                }
                 // Serial: a rayon task stolen inside `get_or_init` could re-enter it.
                 let (u, _) = nulls.get_or_init(|| null_vectors(v, components));
                 // `NaN` where a component has no certificate.
@@ -50,33 +53,30 @@ impl<T: Real, I: Index> Reduced<T, I> {
             };
             let live = |vertices, entries| SymmetricBlock { vertices, entries };
             let signed = cuts.extract_then(components, stage, live, |a, stage| {
-                a.reduce(policy, |a| {
-                    null(a.vertices, &a.entries.rows.diagonal)
+                a.reduce(policy, |a, balance| {
+                    null(balance, a.vertices, &a.entries.rows.diagonal)
                         .map_or_else(|| scaling::relax(a, policy, stage), Ok)
                 })
-                .and_then(|block| match block {
-                    Settling::Pending(folded)
-                        if folded.balance == Balance::Frustrated
-                            && !(folded.hides_grounds() && grounds(&folded)) =>
-                    {
-                        folded.frustrated(&RowSurplus).map(Settling::Settled)
-                    }
-                    Settling::Pending(mut folded) => {
-                        // Singular, yet clamped as it was within the policy's slack (#296).
-                        if folded.balance == Balance::Balanced
-                            && matches!(folded.vector, Scaling::Identity)
-                            && folded.clamped > 0.0
-                            && !grounds(&folded)
+                .and_then(|block| {
+                    let Settling::Pending(mut folded) = block else {
+                        return Ok(block);
+                    };
+                    // Clamped as it was within the policy's slack, where its null vector may scale it exactly (#296).
+                    if matches!(folded.vector, Scaling::Identity) && folded.clamped > 0.0 {
+                        if let Some(scales) =
+                            null(folded.balance, folded.m.vertices(), &folded.rows.diagonal)
                         {
-                            if let Some(scales) = null(folded.m.vertices(), &folded.rows.diagonal) {
-                                folded = folded.nearer(scales);
-                            }
+                            folded = folded.nearer(scales);
                         }
-                        // Across the pass over `V`: its degrees are counted again once it settles, not held.
-                        folded.degrees.take();
-                        Ok(Settling::Pending(folded))
                     }
-                    settled => Ok(settled),
+                    if folded.balance == Balance::Frustrated
+                        && !(folded.hides_grounds() && grounds(&folded))
+                    {
+                        return folded.frustrated(&RowSurplus).map(Settling::Settled);
+                    }
+                    // Across the pass over `V`: its degrees are counted again once it settles, not held.
+                    folded.degrees.take();
+                    Ok(Settling::Pending(folded))
                 })
             })?;
             drop(grounded);
@@ -99,8 +99,6 @@ struct GramSurplus<'a, I, F> {
     stated: &'a [f64],
     /// Sorted lowest vertices of certified components, built on first use.
     certified: &'a LazyCell<Vec<I>, F>,
-    /// Each vertex's `ρ` in its null vector `u = u*(1 + ρ)`, built on first use.
-    rho: &'a dyn Deref<Target = Vec<f64>>,
 }
 
 impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_, I, F> {
@@ -115,19 +113,14 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
         let stated = (folded.m.vertices().iter()).map(|v| self.stated[v.index()]);
         let diagonal = folded.rows.diagonal.iter().map(|&d| widen(d));
         // A stated ground sums without cancellation: the band of no entry.
-        let past = (folded.vector).past_band(widen(T::epsilon()), stated, diagonal, (0, |_| 0))?;
-        rows_where(folded.rows.diagonal.len(), past.map(|ratio| ratio > 0.0))
+        let mut past =
+            (folded.vector).past_band(widen(T::epsilon()), stated.clone(), diagonal, (0, |_| 0))?;
+        // One past it proves the block grounded, and then each is data, however heavy its row.
+        (past.any(|ratio| ratio > 0.0)).then(|| stated.map(|s| s > 0.0).collect())
     }
 
-    // A Gram's grounds are stated or break a cycle: a scaled block floats only on its certificate.
-    fn certifier(&self) -> Option<impl Fn(&[I]) -> bool + '_> {
-        Some(|vertices: &[I]| {
-            (vertices.iter().min()).is_some_and(|v| self.certified.binary_search(v).is_ok())
-        })
-    }
-
-    fn rounding(&self, folded: &Folded<'_, T, I>) -> Option<NullRounding> {
-        Some(folded.null_rounding(self.rho))
+    fn certifies(&self, vertices: &[I]) -> bool {
+        (vertices.iter().min()).is_some_and(|v| self.certified.binary_search(v).is_ok())
     }
 
     // Every rounded surplus ≤ 0 leaves nothing to ground: out of band, only past degree ~2·10⁸ (#299).
@@ -140,7 +133,34 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
     }
 }
 
-/// Each block in turn, the pending ones on one pass over `V`'s columns, which none takes when none is pending: a balanced one by [`Folded::settle`], a frustrated one by [`Folded::frustrated`]. `stage` may stop it before that pass and before a settle, as [`Stage::block`](crate::Stage::block) checks, and counts each folded block once it settles.
+impl<T: Real, I: Index> Folded<'_, T, I> {
+    /// `M` on its null vector, along which no column that couples has energy past rounding: `M1` is what the others state, sums of squares, so each is a ground whatever its row's band, and the residues beside them are the cycles' misses and `u`'s rounding, whose deficits the clamp takes. It floats in the singular band where no row's stated ground is past the rounding of its diagonal.
+    fn on_null_vector<F: FnOnce() -> Vec<I>>(
+        mut self,
+        (ones, trace): (f64, f64),
+        gram: &GramSurplus<'_, I, F>,
+        rho: &dyn Deref<Target = Vec<f64>>,
+    ) -> Result<IrreducibleBlock<T, I>, BuildError> {
+        // `u`'s rounding, ~1e-14 on a 10⁵ ring, moves no row past a wider `ε`'s band.
+        let clamped = match self.clamped > 0.0 && widen(T::epsilon()) == f64::EPSILON {
+            true => self.clamped_past_rounding(rho),
+            false => self.clamped,
+        };
+        self.degrees.take();
+        let grounding = match gram.stated(&self).is_none() && within_band::<T>(ones, trace) {
+            true => Grounding::ungrounded(),
+            false => Grounding::of(
+                (self.m.vertices().iter())
+                    .map(|v| narrow(gram.stated[v.index()]))
+                    .collect(),
+            ),
+        };
+        let grounding = (grounding.kept(None)).map_err(|i| out_of_range(self.m.vertices(), i))?;
+        Ok((self.m).block(Balance::Balanced, grounding, self.vector, clamped))
+    }
+}
+
+/// Each block in turn, the pending ones on one pass over `V`'s columns, which none takes when none is pending: a balanced one by [`Folded::settle`], or [`Folded::on_null_vector`] where that scales it, a frustrated one by [`Folded::frustrated`]. `stage` may stop it before that pass and before a settle, as [`Stage::block`](crate::Stage::block) checks, and counts each folded block once it settles.
 fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     settling: Cut<'p, I, T, Settling<'p, T, I>>,
@@ -228,15 +248,16 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
         surplus: &surplus,
         stated: &stated,
         certified,
-        rho,
     };
     settling.try_map(|c, block| match block {
-        Settling::Pending(folded) => {
-            stage.block(folded.m.vertices().len(), |_| match folded.balance {
-                Balance::Balanced => folded.settle((ones[c], trace[c]), &gram),
-                Balance::Frustrated => folded.frustrated(&gram),
-            })
-        }
+        Settling::Pending(folded) => stage.block(folded.m.vertices().len(), |_| {
+            let band = (ones[c], trace[c]);
+            match (folded.balance, folded.vector) {
+                (Balance::Balanced, Scaling::NullVector) => folded.on_null_vector(band, &gram, rho),
+                (Balance::Balanced, _) => folded.settle(band, &gram),
+                (Balance::Frustrated, _) => folded.frustrated(&gram),
+            }
+        }),
         Settling::Settled(block) => Ok(block),
     })
 }
@@ -251,7 +272,7 @@ fn null_roundings<T: Real, J: PrimInt, I: Index>(
     u.iter().map(|u| u.rounding).collect()
 }
 
-/// Per vertex, a `u` orthogonal to its component's coupling columns, `NaN` where none is, and the sorted lowest vertices of the components that have one: one union-find pass; a cycle off by more than `√ε` relative dooms its component.
+/// Per vertex, a `|u|` with `|v_a| u_a = |v_b| u_b` on its component's coupling columns, `NaN` where none is, and the sorted lowest vertices of the components that have one: one union-find pass. Signs are not compared, so only a balanced block may read it: folded, it is null on `u` but for the columns that cancel others of their cell, which state a ground. A cycle off by more than `√ε` relative dooms its component.
 fn null_vectors<P, T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     components: &Components<I, T>,
@@ -280,7 +301,7 @@ where
             let Some(c) = coupling(&column, &component) else {
                 return;
             };
-            let (num, den) = (P::from(-widen(column.v_a)), P::from(widen(column.v_b)));
+            let [num, den] = [column.v_a, column.v_b].map(|v| P::from(widen(v.abs())));
             let k: P = Ratio { num, den }.into();
             let (a, b) = (column.a.index(), column.b.index());
             if !doomed[c] && !join(&mut forest, a, b, k, tolerance) {

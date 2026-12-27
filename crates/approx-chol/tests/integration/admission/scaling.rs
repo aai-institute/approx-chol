@@ -745,7 +745,7 @@ fn a_null_vector_rounding_lost_below_range_keeps_its_report() {
     assert!(clamp.violation > miss / 4.0, "{clamp:?}");
 }
 
-/// What [`a_ground_is_kept_only_past_its_tracked_band`] hangs on the 3000-ring of seed 0.
+/// What [`a_null_scaled_block_grounds_on_what_its_columns_state`] hangs on the 3000-ring of seed 0.
 #[derive(Debug)]
 enum Beside {
     /// A triangle `t, t + 1, t + 2` with `u = 1`, bridged to the ring's vertex 1500 with weight `bridge²` at `t`, a ground `64ε` stated at `t + 1` and its closing column `(t + 2, t)` missing by `66ε`.
@@ -756,16 +756,15 @@ enum Beside {
     Pendant,
 }
 
-/// The 3000-ring of seed 0, whose `u` rounding clamps row `0` by `~25ε` unreported (#210), its twin a surplus at `2999` that the tracked rounding explains, not a ground; a row whose shift is unknown keeps the flat clamp. A triangle's closing column missing by `66ε` leaves a ground `~33ε` of row `t + 2`, past its `21ε` band but within it less the flat clamp, twinned with a deficit at `t`: a heavy bridge keeps that deficit within `t`'s band, so the ground is kept; a light one reports it, and its twin goes with it (#513). `e_s` at the stated row `s` responds by `u_s²/Σ_i g_i u_i²` over the kept grounds `g`.
+/// The 3000-ring of seed 0, whose `u` rounding clamps row `0` by `~25ε` unreported (#210), its twin a surplus at `2999` that is no ground; nor is one whose rounding is unknown. A triangle's closing column missing by `66ε` leaves a surplus `~33ε` of row `t + 2`, past its band, twinned with a deficit at `t`: along `u` the miss has energy `(66ε)²`, so it is no ground either, whether a light bridge reports the deficit or a heavy one hides it (#513). `e_s` at the stated row `s` responds by `u_s²/Σ_i g_i u_i²` over the stated grounds `g`.
 #[rstest]
-#[case::beside_rounding(Beside::Triangle { bridge: 30.0 }, false, true)]
-#[case::twin_of_a_reported_deficit(Beside::Triangle { bridge: 0.1 }, true, false)]
-#[case::rounding_twin_explained(Beside::Stated, false, false)]
-#[case::rounding_twin_beside_an_unknown_shift(Beside::Pendant, false, false)]
-fn a_ground_is_kept_only_past_its_tracked_band(
+#[case::beside_rounding(Beside::Triangle { bridge: 30.0 }, false)]
+#[case::twin_of_a_reported_deficit(Beside::Triangle { bridge: 0.1 }, true)]
+#[case::rounding_twin_explained(Beside::Stated, false)]
+#[case::rounding_twin_beside_an_unknown_shift(Beside::Pendant, false)]
+fn a_null_scaled_block_grounds_on_what_its_columns_state(
     #[case] beside: Beside,
     #[case] reported: bool,
-    #[case] kept: bool,
 ) {
     let n = 3000;
     let mut lcg = Lcg(0);
@@ -820,8 +819,7 @@ fn a_ground_is_kept_only_past_its_tracked_band(
     let mut e = vec![0.0; u.len()];
     e[s] = 1.0;
     let response = factor.solve(&e).expect("solves")[s];
-    let grounds = if kept { stated + miss } else { stated };
-    let ratio = response * grounds;
+    let ratio = response * stated;
     assert!((ratio - 1.0).abs() < 0.05, "{ratio}");
 }
 
@@ -1139,15 +1137,29 @@ fn a_null_vector_farther_from_dominance_is_left() {
     assert!(clamp < 1e-10, "{clamp:e}");
 }
 
-/// A block with a stated ground is not singular and stays as given: scaled, the ground on row 2, `4e-16` of its diagonal, would read as rounding beside row 0's, and `x₀` be millions of times too large (#296).
-#[test]
-fn a_grounded_block_short_of_dominance_stays_as_given() {
-    let (z, heavy) = (1.0 + 1e-10, 1e5);
+/// Two stated grounds, one `4e-16` of its row's diagonal: scaled by the null vector, within the policy's slack or past it, the block keeps both. Read against its own row it was rounding, and `x₀` millions of times too large (#700).
+#[rstest]
+fn a_null_scaled_block_keeps_a_ground_on_a_heavy_row(#[values(1e-10, 1e-8, 1e-2)] short: f64) {
+    let (z, heavy) = (1.0 + short, 1e5);
     let coupling = [(0, 1, 1.0, -1.0 / z), (1, 2, heavy / z, -heavy)];
     let grounds = [(2, 0, 2e-3, 0.0), (0, 1, 1e-6, 0.0)];
     let factor = of_columns(3, coupling.into_iter().chain(grounds));
+    assert!(only(&factor).clamp().is_none(), "scaled");
     let x = factor.solve(&[1.0, 0.0, 0.0]).unwrap()[0];
-    assert!((x * 4e-6 - 1.0).abs() < 1e-2, "{x:e}");
+    assert!((x * 4e-6 - 1.0).abs() < 1e-5, "{x:e}");
+}
+
+/// A triangle whose heavy edge misses closing by `miss`, beside a ground of `1e-10`: the miss leaves its rows a surplus and a deficit `1e6·miss`, neither a ground, as its energy along the null vector is `1e6·miss²` (#700).
+#[rstest]
+fn a_miss_of_a_cycle_is_no_ground(#[values(3e-10, 3e-9)] miss: f64) {
+    let edges = [
+        (1, 2, 1e3, -1e3 * (1.0 + miss)),
+        (0, 1, 1.0, -1.0),
+        (0, 2, 1.0, -1.0),
+    ];
+    let factor = of_columns(3, edges.into_iter().chain([(0, 1, 1e-5, 0.0)]));
+    let x = factor.solve(&[1.0, 0.0, 0.0]).unwrap()[0];
+    assert!((x * 1e-10 - 1.0).abs() < 1e-5, "{x:e}");
 }
 
 /// The factor of the Gram of `columns` on `n` vertices.

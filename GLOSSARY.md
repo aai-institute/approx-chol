@@ -193,7 +193,8 @@ Terms for dominance of a rounded $A$ under a computed scaling $d$.
   computed $d$. It does not prove singularity; a balanced component that is numerically floating is
   treated as floating, unless a scaling found by iteration made it so: that one is grounded.
 - **Dropped surplus** $E' \le 0$, but for the one raise below, in $A$'s coordinates: on a numerically
-  floating balanced component, the surpluses of the reduced matrix, inside the band, are set to $0$. On a balanced component
+  floating balanced component, the surpluses of the reduced matrix, inside the band, are set to $0$. On a balanced
+  component scaled by its columns' null vector, so are those no column states. On a balanced component
   scaled by iteration and not refuted, or clamped unscaled and not numerically singular, what the
   clamp adds to
   $\mathbf{1}^\top \tilde A \mathbf{1}$ of the reduced matrix $\tilde A$ is taken out of its
