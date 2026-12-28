@@ -287,7 +287,7 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         };
         let grounding = match (relieved, real) {
             (Some(relieved), _) => relieved,
-            (None, Some(real)) => self.judged(surplus, None, Some(&real))?,
+            (None, Some(real)) => self.judged(surplus, None, Some(&real), self.whole(surplus))?,
             (None, None) => Grounding::ungrounded(),
         };
         let grounding = match grounding.is_grounded() {
@@ -327,27 +327,29 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         (surplus.rest(self).enumerate()).map(|(i, rest)| surplus.stated(self, i) + rest)
     }
 
-    /// Each row's stated ground, and its rest unless that is rounding: a surplus on a row not `past` its band, or a deficit within that of no entry. A scaled block's rest is the scaling's residue, which hides the grounds: none of it counts.
+    /// Each row's ground in an unscaled block: `whole` where it is `past` its band, else what is stated, less a deficit past the band of no entry.
     fn judged<S: Surplus<T, I>>(
         &self,
         surplus: &S,
         stated: Option<&[bool]>,
         past: Option<&[bool]>,
+        whole: impl Iterator<Item = f64>,
     ) -> Result<Grounding<T>, BuildError> {
         let band = RATIO_BAND * widen(T::epsilon()) * widen(T::epsilon());
-        let unscaled = matches!(self.vector, Scaling::Identity);
         let past = |i: usize| past.is_some_and(|past| past[i]);
-        let judged: Vec<f64> = (surplus.rest(self).zip(&self.rows.diagonal).enumerate())
-            .map(|(i, (rest, &d))| {
-                let real = unscaled && (past(i) || rest < -band * widen(d));
-                surplus.stated(self, i) + if real { rest } else { 0.0 }
+        let rows = surplus.rest(self).zip(whole).zip(&self.rows.diagonal);
+        let judged: Vec<f64> = (rows.enumerate())
+            .map(|(i, ((rest, whole), &d))| match past(i) {
+                true => whole,
+                false if rest < -band * widen(d) => surplus.stated(self, i) + rest,
+                false => surplus.stated(self, i),
             })
             .collect();
         let real = |i: usize| past(i) || stated.is_some_and(|stated| stated[i]);
         self.grounding(&judged, real)
     }
 
-    /// The ground each row's `surplus` is, none below zero. Below the range floor (#163) a `real` one is an error, any other dropped; dropping all is an error at the first.
+    /// The ground each row's `surplus` is, none below zero. Below the range floor (#163) a `real` one is an error, any other dropped; dropping all of a balanced block's is an error at the first, as it needs one.
     fn grounding(
         &self,
         surplus: &[f64],
@@ -367,7 +369,9 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
             grounds.push(if kept { ground } else { T::zero() });
         }
         match (Grounding::of(grounds), dropped) {
-            (grounding, Some(i)) if !grounding.is_grounded() => {
+            (grounding, Some(i))
+                if self.balance == Balance::Balanced && !grounding.is_grounded() =>
+            {
                 Err(out_of_range(self.m.vertices(), i))
             }
             (grounding, _) => Ok(grounding),
@@ -422,18 +426,21 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         (self.past_band(excess)).is_some_and(|mut past| past.all(|ratio| ratio > 0.0))
     }
 
-    /// A frustrated `M`, definite without a ground, keeping what is [`judged`](Self::judged) real and none of its rounding, on a row of many entries too (#637).
+    /// An unscaled frustrated `M`, definite without a ground, keeping what is [`judged`](Self::judged) real and none of its rounding, on a row of many entries too (#637). Past its band a row tells its ground, as columns do not say what they cancel of others of their cell.
     fn frustrated<S: Surplus<T, I>>(
         mut self,
         surplus: &S,
     ) -> Result<IrreducibleBlock<T, I>, BuildError> {
         let past = self.ground_rows(RowSurplus.rest(&self));
-        self.degrees.take();
         let states = |i| surplus.stated(&self, i) > 0.0;
         let grounding = match past.is_some() || (0..self.rows.diagonal.len()).any(states) {
-            true => self.judged(surplus, self.stated(surplus).as_deref(), past.as_deref())?,
+            true => {
+                let (stated, rows) = (self.stated(surplus), RowSurplus.rest(&self));
+                self.judged(surplus, stated.as_deref(), past.as_deref(), rows)?
+            }
             false => Grounding::ungrounded(),
         };
+        self.degrees.take();
         Ok((self.m).block(Balance::Frustrated, grounding, self.vector, self.clamped))
     }
 

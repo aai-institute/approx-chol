@@ -453,14 +453,23 @@ fn short_cycle_miss_in_a_large_block_is_reported(#[case] miss: f64, #[case] repo
 
 /// A hub joined to 1000 leaves, a ground stated at it of `ratio` of its row, and two leaves joined with the opposite sign, weaker still: the row's residue is within the band of its 1000 entries, yet without the ground `x₀` is thousands of times too large (#637).
 #[rstest]
-fn a_frustrated_hub_keeps_its_stated_ground(#[values(false, true)] bipartite: bool) {
-    fn solves<T: Real>(ratio: f64, bipartite: bool) {
+fn a_frustrated_hub_keeps_its_stated_ground(
+    #[values(false, true)] bipartite: bool,
+    #[values(false, true)] uneven: bool,
+) {
+    fn solves<T: Real>(ratio: f64, bipartite: bool, uneven: bool) {
         let leaves = 1000u32;
         let ground = ratio * f64::from(leaves);
         let weak = T::from((1e-4 * ground).sqrt()).unwrap();
         let (one, zero) = (T::one(), T::zero());
         // Hub and one leaf left, the other leaves right; the two left ends share a right leaf with a positive cycle.
-        let star = (0..leaves).map(|right| (0, right, one, -one));
+        // Uneven, the hub's diagonal and row sum round 190 ulps apart, as they add in opposite orders.
+        let spoke = |right: u32| match uneven {
+            true => T::from(if right < leaves / 2 { 0.9 } else { 1.1 }).unwrap(),
+            false => one,
+        };
+        let star = (0..leaves).rev();
+        let star = star.map(|right| (0, right, spoke(right), -spoke(right)));
         let (a, mut b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = star
             .chain([
                 (0, 0, T::from(ground.sqrt()).unwrap(), zero),
@@ -488,8 +497,8 @@ fn a_frustrated_hub_keeps_its_stated_ground(#[values(false, true)] bipartite: bo
         assert!((x - 1.0).abs() < 1e-3, "{ratio:e}: {x}");
     }
     for ulps in [20.0, 900.0, 1100.0] {
-        solves::<f64>(ulps * f64::EPSILON, bipartite);
-        solves::<f32>(ulps * f64::from(f32::EPSILON), bipartite);
+        solves::<f64>(ulps * f64::EPSILON, bipartite, uneven);
+        solves::<f32>(ulps * f64::from(f32::EPSILON), bipartite, uneven);
     }
 }
 
@@ -567,6 +576,43 @@ fn a_scaled_frustrated_block_keeps_its_stated_ground<T: Real>(#[case] _one: T) {
     // Over the ground's own response: the cycle's miss, spread over its three edges, adds `16ε/3` to its `40ε`.
     let off = x.to_f64().unwrap() * ground / z[0].powi(2);
     assert!((off * (1.0 + 16.0 / 120.0) - 1.0).abs() < 0.05, "{off}");
+}
+
+/// A ground of half its row, stated only by a column that cancels others of its cell, on a light triangle beside one `1e14` as heavy: scaled by iteration and frustrated, the block's `1ᵀM1` is far below its trace's rounding floor, but the row tells the ground.
+#[test]
+fn a_scaled_frustrated_block_keeps_a_ground_past_its_rows_rounding() {
+    let z = [0.6, 1.7, 0.9, 1.4, 0.7, 1.9];
+    let columns = [
+        (0, 1, 1e7, -1e7),
+        (1, 2, 1e7, -1e7),
+        (0, 2, 1e7, -1e7 * (1.0 + 1e-7)),
+        (3, 4, 1.0, -1.0),
+        (4, 5, 1.0, -1.0),
+        (3, 5, 1.0, -1.0),
+        (2, 3, 1.0, -1.0),
+        (0, 4, 1e-3, 1e-3),
+        (4, 5, 0.7, 0.7),
+    ];
+    let (a, b, x, y): (Vec<u32>, Vec<u32>, Vec<f64>, Vec<f64>) = (columns.into_iter())
+        .map(|(i, j, x, y)| (i, j, x / z[i as usize], y / z[j as usize]))
+        .collect();
+    let gram = FactorWidth2::new(6, (&a, &x), (&b, &y)).unwrap();
+    let mut e = [0.0; 6];
+    e[4] = 1.0;
+    let x: f64 = factorize(gram).unwrap().solve(&e).unwrap()[4];
+    // From rationals.
+    let exact = 0.30620799399394916;
+    assert!((x / exact - 1.0).abs() < 1e-2, "{x} against {exact}");
+}
+
+/// Definite without a ground, a frustrated block drops one below the range floor.
+#[test]
+fn a_frustrated_block_drops_a_ground_below_the_range() {
+    let (a, b) = ([0u32, 1, 0, 0], [1u32, 2, 2, 1]);
+    let (x, y) = ([1.0f32, 1.0, 1.0, 1e-17], [1.0f32, 1.0, 1.0, 0.0]);
+    let gram = FactorWidth2::new(3, (&a, &x), (&b, &y)).unwrap();
+    let x = factorize(gram).unwrap().solve(&[2.0, 2.0, 2.0]).unwrap();
+    assert!(x.iter().all(|x| (x - 0.5).abs() < 1e-5), "{x:?}");
 }
 
 /// Two ways to state a ground that a frustrated block's rows do not tell from rounding, with no zero in `V`, or with few entries a row: two columns that cancel across to an isolated vertex, and a ground beside a row clamped by more.

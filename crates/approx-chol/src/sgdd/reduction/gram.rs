@@ -108,7 +108,7 @@ enum Settling<'p, T, I> {
 
 /// Summed from `V`'s columns, by vertex, with the components whose cycles `V` certifies.
 struct GramSurplus<'a, I, F> {
-    /// By columns that do not couple: one-ended, or cancelling others of their cell; in a scaled frustrated block, by each column's energy too.
+    /// By columns that do not couple: one-ended, or cancelling others of their cell; in a scaled frustrated block, half of each other's energy too.
     stated: &'a [f64],
     /// By those that couple.
     rest: &'a [f64],
@@ -121,21 +121,17 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
         self.stated[folded.m.vertices()[i].index()]
     }
 
-    /// Unfolded, a frustrated block's columns do not say what they couple, so its rows do.
     fn rest<'a>(&'a self, folded: &'a Folded<'_, T, I>) -> impl Iterator<Item = f64> + Clone + 'a {
-        let frustrated = folded.balance == Balance::Frustrated;
-        (folded.m.vertices().iter().zip(RowSurplus.rest(folded))).map(move |(v, row)| {
-            match frustrated {
-                true => row - self.stated[v.index()],
-                false => self.rest[v.index()],
-            }
-        })
+        (folded.m.vertices().iter()).map(|v| self.rest[v.index()])
     }
 
     fn certifies(&self, vertices: &[I]) -> bool {
         (vertices.iter().min()).is_some_and(|v| self.certified.binary_search(v).is_ok())
     }
 }
+
+/// The most of its diagonal a row's rest is as the scaling's residue. Of 6,000 random frustrated blocks with a light part beside one up to `1e14` as heavy, main solved 4,742 to 1%: from `3e-5`, the policy's tolerance, to this none but one of them is lost, at `1e-2` 83 are, as at no bound 412 (#712).
+const RESIDUE: f64 = 1e-3;
 
 impl<T: Real, I: Index> Folded<'_, T, I> {
     /// `M` on its null vector, along which a column that couples has only the energy of its cycle's miss, a share `ε` of its own at most: `M1` is what the others state, sums of squares with no rounding to tell from a ground. The rows' residues are not read: a miss puts a surplus and a deficit there far past its energy. `M` floats on a certificate, in the singular band where no stated ground is past the rounding of its row's diagonal.
@@ -160,13 +156,38 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
             };
         let grounding = match floats {
             true => Grounding::ungrounded(),
-            false => self.judged(gram, past.as_deref(), None)?,
+            false => {
+                let stated: Vec<f64> = (0..self.rows.diagonal.len())
+                    .map(|i| gram.stated(&self, i))
+                    .collect();
+                self.grounding(&stated, |i| past.as_ref().is_some_and(|past| past[i]))?
+            }
         };
         Ok((self.m).block(Balance::Balanced, grounding, self.vector, clamped))
     }
+
+    /// A frustrated `M`, definite without a ground, on a Perron vector: what its columns state, with the rest where some row's is no [`RESIDUE`], as a vector that makes a light part dominant need not balance it, and what only the rows tell past their band, a ground that columns state by cancelling others of their cell.
+    fn frustrated_on_perron_vector(
+        self,
+        gram: &GramSurplus<'_, I, impl FnOnce() -> Vec<I>>,
+    ) -> Result<IrreducibleBlock<T, I>, BuildError> {
+        let residue = (gram.rest(&self).zip(&self.rows.diagonal))
+            .all(|(rest, &d)| rest.abs() <= RESIDUE * widen(T::epsilon()) * widen(d));
+        let told = (RowSurplus.rest(&self).zip(self.whole(gram))).map(|(row, whole)| row - whole);
+        let past = self.ground_rows(told.clone());
+        let grounds: Vec<f64> = (gram.rest(&self).zip(told).enumerate())
+            .map(|(i, (rest, told))| {
+                let past = past.as_ref().is_some_and(|past| past[i]);
+                let kept = |keep: bool, part: f64| if keep { part } else { 0.0 };
+                gram.stated(&self, i) + kept(!residue, rest) + kept(past, told)
+            })
+            .collect();
+        let grounding = self.grounding(&grounds, |_| false)?;
+        Ok((self.m).block(Balance::Frustrated, grounding, self.vector, self.clamped))
+    }
 }
 
-/// Each block in turn, the pending ones on one pass over `V`'s columns, which none takes when none is pending: a balanced one by [`Folded::settle`], or [`Folded::on_null_vector`] or [`Folded::on_perron_vector`] where that scales it, a frustrated one by [`Folded::frustrated`]. `stage` may stop it before that pass and before a settle, as [`Stage::block`](crate::Stage::block) checks, and counts each folded block once it settles.
+/// Each block in turn, the pending ones on one pass over `V`'s columns, which none takes when none is pending: a balanced one by [`Folded::settle`], or [`Folded::on_null_vector`] or [`Folded::on_perron_vector`] where that scales it, a frustrated one by [`Folded::frustrated`], or [`Folded::frustrated_on_perron_vector`] where that scales it. `stage` may stop it before that pass and before a settle, as [`Stage::block`](crate::Stage::block) checks, and counts each folded block once it settles.
 fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     settling: Cut<'p, I, T, Settling<'p, T, I>>,
@@ -211,24 +232,28 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                         let Settling::Pending(folded) = &blocks[c] else {
                             return;
                         };
-                        if folded.balance == Balance::Frustrated {
-                            // Its rows tell the rest. Scaled, their residue hides a column's energy, which its ends share. Unfolded, columns couple with either sign: the ground that one against its cell's states is dropped (#698).
-                            if !matches!(folded.vector, Scaling::Identity) {
-                                let p = u_a.abs() - u_b.abs();
-                                let share = w(epsilon * p, p) / 2.0;
-                                stated[a] += share;
-                                stated[b] += share;
-                            }
-                            return;
-                        }
+                        let frustrated = folded.balance == Balance::Frustrated;
+                        // Unfolded, a frustrated block's columns couple with either sign: only its rows tell the ground that one against its cell's states (#698).
+                        let u_b = match frustrated && (u_a > 0.0) == (u_b > 0.0) {
+                            true => -u_b,
+                            false => u_b,
+                        };
                         let p = u_a + u_b;
+                        let (mut s_a, mut s_b) = (w(epsilon * u_a, p), w(epsilon * u_b, p));
+                        // Scaled too, the ends share the column's energy, and the rest is what the scaling moves from one to the other.
+                        if frustrated && !matches!(folded.vector, Scaling::Identity) {
+                            let share = w(epsilon * p, p) / 2.0;
+                            stated[a] += share;
+                            stated[b] += share;
+                            (s_a, s_b) = (s_a - share, s_b - share);
+                        }
                         // Folded ends couple with opposite signs: with one sign, a column cancels others of its cell and states a ground at both (#695).
                         let sums = match (u_a > 0.0) == (u_b > 0.0) {
                             true => &mut stated,
                             false => &mut rest,
                         };
-                        sums[a] += w(epsilon * u_a, p);
-                        sums[b] += w(epsilon * u_b, p);
+                        sums[a] += s_a;
+                        sums[b] += s_b;
                         energies[c].ones += w(epsilon * p, p);
                         energies[c].trace += w(epsilon * u_a, u_a) + w(epsilon * u_b, u_b);
                     }
@@ -269,7 +294,8 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                     folded.on_perron_vector(energy, Some(&gram))
                 }
                 (Balance::Balanced, _) => folded.settle(energy, &gram),
-                (Balance::Frustrated, _) => folded.frustrated(&gram),
+                (Balance::Frustrated, Scaling::Identity) => folded.frustrated(&gram),
+                (Balance::Frustrated, _) => folded.frustrated_on_perron_vector(&gram),
             }
         }),
         Settling::Settled(block) => Ok(block),
