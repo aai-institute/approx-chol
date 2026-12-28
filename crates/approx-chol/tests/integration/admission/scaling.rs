@@ -794,7 +794,7 @@ fn a_null_scaled_block_grounds_on_what_its_columns_state(
             // `t`'s diagonal is `2 + bridge²`.
             x[n + 3] *= bridge / u[m];
             y[n + 3] *= bridge / u[m];
-            // `32ε` of its row, past the `19ε` band of no entry.
+            // `32ε` of its row, past the `16ε` band of no entry.
             (t + 1, 64.0 * f64::EPSILON)
         }
         Beside::Stated | Beside::Pendant => {
@@ -823,7 +823,7 @@ fn a_null_scaled_block_grounds_on_what_its_columns_state(
     assert!((ratio - 1.0).abs() < 0.05, "{ratio}");
 }
 
-/// A ring of `n` with `u` log-uniform over `2^24` from `u_0 = 1`, edge `(0, 1)` weighed `2^40` and `(n − 2, n − 1)` `2^-40`, and a ground `40ε` of its row stated at `n/2`. No row past its band less the flat clamp, so no clamp, and before #524 no replay: a light row whose surplus is only `u`'s rounding, its twin deficit hidden behind the heavy edge, was kept as a second ground beside the stated one, and `e_s` responded by `0.74`, `0.003` and `2e-8` of `1/g_s`. 5 of 400 seeds hit at `n = 1000`, 22 at `3000`.
+/// A ring of `n` with `u` log-uniform over `2^24` from `u_0 = 1`, edge `(0, 1)` weighed `2^40` and `(n − 2, n − 1)` `2^-40`, and a ground `40ε` of its row stated at `n/2`. No row is past its band, so none is clamped. Before #524 a light row whose surplus is only `u`'s rounding, its twin deficit hidden behind the heavy edge, was kept as a second ground beside the stated one, and `e_s` responded by `0.74`, `0.003` and `2e-8` of `1/g_s`. 5 of 400 seeds hit at `n = 1000`, 22 at `3000`.
 #[rstest]
 #[case::slightly(126)]
 #[case::far(63)]
