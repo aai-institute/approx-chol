@@ -15,7 +15,7 @@ use crate::common::gram::dense_csr;
 use crate::common::graph::{Edge, Graph};
 use crate::common::lcg::Lcg;
 use crate::common::pcg::{pcg_iterations, relative_residual};
-use crate::common::scaling::{congruent, tight, ScaledColumns};
+use crate::common::scaling::{congruent, ScaledColumns};
 use crate::common::solve::Solve;
 
 use super::{reduce, reduce_with};
@@ -456,6 +456,36 @@ fn a_ground_at_rounding_does_not_stall_pcg() {
     }
 }
 
+/// The same of a Gram whose one cycle misses by `1e-6`, weights over eight decades: its columns sum the miss's energy, far below rounding, and no column states a ground.
+#[test]
+fn a_miss_below_rounding_does_not_stall_pcg() {
+    let (n, edges) = wheel(3999);
+    let mut lcg = Lcg(1);
+    let z: Vec<f64> = (0..n).map(|_| 0.5 + lcg.unit()).collect();
+    let mut v: Vec<_> = (edges.iter())
+        .map(|&(i, j)| {
+            let w = 10f64.powf(4.0 * lcg.unit() - 2.0);
+            (i as u32, j as u32, w / z[i], -w / z[j])
+        })
+        .collect();
+    v.last_mut().unwrap().3 *= 1.0 + 1e-6;
+    let (a, b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = v.iter().copied().collect();
+    let gram = FactorWidth2::new(n, (&a, &x), (&b, &y)).unwrap();
+    let factor = factorize_with(gram, Config::default(), tight()).expect("admitted");
+    let times = |x: &[f64]| {
+        let mut out = vec![0.0; n];
+        for &(i, j, p, q) in &v {
+            let s = p * x[i as usize] + q * x[j as usize];
+            out[i as usize] += p * s;
+            out[j as usize] += q * s;
+        }
+        out
+    };
+    let b = times(&(0..n).map(|_| lcg.unit() - 0.3).collect::<Vec<_>>());
+    let iterations = pcg_iterations(times, |r| factor.solve(r).unwrap(), &b, 1e-10, 200);
+    assert!(iterations.is_some_and(|it| it <= 30), "{iterations:?}");
+}
+
 /// `A x` of a CSR.
 fn times<I: PrimInt>(row_ptrs: &[I], columns: &[I], values: &[f64], x: &[f64]) -> Vec<f64> {
     let at = |i: I| i.to_usize().expect("an index");
@@ -464,6 +494,11 @@ fn times<I: PrimInt>(row_ptrs: &[I], columns: &[I], values: &[f64], x: &[f64]) -
         row.map(|k| values[k] * x[at(columns[k])]).sum()
     };
     row_ptrs.windows(2).map(row).collect()
+}
+
+/// A scaling run until its rows sit at rounding.
+fn tight() -> ScalingPolicy {
+    ScalingPolicy::new(1e-13, 100_000).expect("valid")
 }
 
 /// A `k × k` `D L D` grid with its edges raised by `1 + η`, so `ρ(N) = 1 + η`.

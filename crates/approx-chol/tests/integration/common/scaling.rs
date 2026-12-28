@@ -9,11 +9,6 @@ pub fn exhausted() -> ScalingPolicy {
     ScalingPolicy::new(0.0, 0).expect("a valid policy")
 }
 
-/// A scaling run until its rows sit at rounding.
-pub fn tight() -> ScalingPolicy {
-    ScalingPolicy::new(1e-13, 100_000).expect("valid")
-}
-
 /// `graph`'s `A` as `D A D` in CSR, both triangles, `D` drawn from `lcg` over `decades`.
 pub fn dld<T: Real>(
     graph: &Graph,
