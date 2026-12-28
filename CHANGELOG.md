@@ -7,16 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.5] - 2026-12-28
+
 ### Fixed
 
-- Frustrated blocks with many columns a cell, such as a slope over few firms and years, build about as fast as in 0.11.3 again, up to about twice as long where rows balance to rounding. In 0.11.4, 10 million columns on a million cells took 13 times as long.
-- A ground that a column states on a heavy row, within `16ε` of its diagonal, is kept wherever its block does not float. It was dropped as rounding, and a direct solve could be off by any factor. ([#704])
-- A block built from columns and scaled by iteration keeps a weak ground too. Since 0.11.0 it was raised to a share of the whole block's diagonal, so a direct solve could be far too small, more so on large blocks and at a tight tolerance as well. ([#709])
+- Frustrated blocks with many columns a cell build about as fast as in 0.11.3 again, at worst in twice the time. 0.11.4 took up to 13 times as long.
+- Blocks built from columns keep more of the weak grounds that were dropped or raised as rounding: on heavy rows, and in blocks scaled by iteration. A direct solve could be off by any factor, and still can in `f32`, in scaled frustrated blocks, or behind a coupling weaker than the ground. ([#704], [#709])
 
 ### Changed
 
-- For that speed, a frustrated block again drops a weak ground stated only by a repeated observation of opposite sign, at a vertex with many entries. A direct solve can be off by any factor, as in 0.11.3. ([#698])
-- An `Sddm` keeps all the surplus of a component that does not float. Entries within `16ε` of their row's diagonal were dropped as rounding: if yours come from a subtraction, set those to zero. ([#704])
+- For that speed, a frustrated block again drops a weak ground stated only by a repeated observation of opposite sign, at a vertex with many entries, as in 0.11.3. ([#698])
+- An `Sddm` keeps every surplus of a component that does not float, however small. If yours come from a subtraction, set those within `16ε` of the diagonal to zero. ([#704])
 
 ## [0.11.4] - 2026-12-28
 
@@ -354,7 +355,8 @@ Upgrading from 0.7: [MIGRATING.md](MIGRATING.md).
 
 Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust, with Python bindings and optional serde.
 
-[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.4...HEAD
+[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.5...HEAD
+[0.11.5]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.5
 [0.11.4]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.4
 [0.11.3]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.3
 [0.11.2]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.2
