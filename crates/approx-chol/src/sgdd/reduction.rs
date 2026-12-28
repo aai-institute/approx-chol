@@ -79,31 +79,24 @@ impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
         self.reduced(stage, |vertices, entries, stage| {
             let a = SymmetricBlock { vertices, entries };
             let relax = |a: &SymmetricBlock<'_, T, I>, _| scaling::relax(a, policy, stage);
-            let block = match a.reduce(policy, relax)? {
-                Settling::Pending(folded) => match folded.balance {
-                    Balance::Balanced => {
-                        let band = folded.band();
-                        match folded.vector {
-                            Scaling::PerronVector { .. } => folded.on_perron_vector(band, false)?,
-                            _ => folded.settle(band, &RowSurplus)?,
-                        }
-                    }
-                    Balance::Frustrated => folded.frustrated(&RowSurplus)?,
-                },
-                Settling::Settled(block) => block,
-            };
-            Ok(block)
+            let folded = a.reduce(policy, relax)?;
+            let band = folded.band();
+            match (folded.vector, folded.balance) {
+                (Scaling::PerronVector { .. }, _) => folded.on_perron_vector(band, &RowSurplus),
+                (_, Balance::Balanced) => folded.settle(band, &RowSurplus),
+                (_, Balance::Frustrated) => folded.frustrated(&RowSurplus),
+            }
         })
     }
 }
 
 impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
-    /// `M = F A_c F` with `F = S R`, formed once with its rows, which decide the clamp; `relax` runs only past the row test, and a frustrated `A_c` takes `S = I`. A block on a Perron vector grounds on `M`'s rows at once.
+    /// `M = F A_c F` with `F = S R`, formed once with its rows, which decide the clamp; `relax` runs only past the row test, and a frustrated `A_c` takes `S = I`.
     fn reduce(
         self,
         policy: &ScalingPolicy,
         relax: impl FnOnce(&Self, Balance) -> Result<scaling::Relaxation<T>, Halt<usize>>,
-    ) -> Result<Settling<'p, T, I>, BuildError> {
+    ) -> Result<Folded<'p, T, I>, BuildError> {
         let at = |i| out_of_range(self.vertices, i);
         let RowSums { diagonal, abs } = &self.entries.rows;
         if let Some(i) = abs.iter().position(|&s| !diagonal_in_range(s)) {
@@ -140,29 +133,7 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
                 (m, RowSums { diagonal, abs }, vector)
             }
         };
-        let folded = Folded::new(m, balance, rows, vector);
-        match folded.vector {
-            Scaling::PerronVector { .. } => {
-                let band = folded.band();
-                match folded.relieves() && band.0 < ground_floor::<T>() * band.1 {
-                    true => Ok(Settling::Pending(folded)),
-                    false => Ok(Settling::Settled(folded.on_perron_vector(band, false)?)),
-                }
-            }
-            Scaling::Identity | Scaling::NullVector => Ok(Settling::Pending(folded)),
-        }
-    }
-}
-
-/// A reduced block, its surplus still to be decided, a Gram's from `V`, or settled.
-enum Settling<'p, T, I> {
-    Pending(Folded<'p, T, I>),
-    Settled(IrreducibleBlock<T, I>),
-}
-
-impl<T, I> Settling<'_, T, I> {
-    fn is_frustrated(&self) -> bool {
-        matches!(self, Self::Pending(folded) if folded.balance == Balance::Frustrated)
+        Ok(Folded::new(m, balance, rows, vector))
     }
 }
 
@@ -192,6 +163,10 @@ trait Surplus<T: Real, I: Index> {
     /// Row `i`'s ground stated by columns, whatever its band, less a deficit past rounding that other columns leave it; none by default.
     fn states(&self, _: &Folded<'_, T, I>, _: usize) -> f64 {
         0.0
+    }
+    /// Whether the block's `1ᵀM1` is summed as squares, so right however small; not by default.
+    fn squares(&self) -> bool {
+        false
     }
     /// Whether every cycle of the block on `vertices` closes within `√ε`, signs too, asked last, as it may run a pass over `V`; not by default.
     fn certifies(&self, _: &[I]) -> bool {
@@ -348,13 +323,18 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
 
     /// `M` on a Perron vector, whose rows miss balance by up to the policy's tolerance either way. Its deficits clamp, which adds their energy along `1`: where it [`relieves`](Self::relieves), [`relieved`](relief::relieved) takes it out of the surplus down to `1ᵀM1`, so the factored matrix keeps that, a ground's or none, without `y` settling which; else it keeps its whole surplus.
     ///
-    /// `exact` says that `1ᵀM1` is `V`'s, a sum of squares, and past rounding. `M`'s rows give it only to rounding, so theirs is held to [`GROUND_FLOOR`], and settled in the singular band, where a ground may be rounding's or real and `M`'s entries do not say, every row takes the scaling's `ground` instead, which does not stall PCG on a singular `M` (#645) and costs it a few steps on another, whose range a floating factor would lose. `M` floats only where no row has a surplus: clamped, it is a Laplacian.
-    fn on_perron_vector(
+    /// A `1ᵀM1` summed as [`squares`](Surplus::squares) counts as it is, but for the singular band, where, as on a null vector, only a stated ground tells it from rounding. `M`'s rows give it only to rounding, so theirs is held to [`GROUND_FLOOR`], and settled in the singular band, where a ground may be rounding's or real and `M`'s entries do not say, every row takes the scaling's `ground` instead, which does not stall PCG on a singular `M` (#645) and costs it a few steps on another, whose range a floating factor would lose. `M` floats only where no row has a surplus: clamped, it is a Laplacian.
+    fn on_perron_vector<S: Surplus<T, I>>(
         self,
         (ones, trace): (f64, f64),
-        exact: bool,
+        surplus: &S,
     ) -> Result<IrreducibleBlock<T, I>, BuildError> {
-        let held = row_surplus(&self.rows);
+        let in_band = within_band::<T>(ones, trace);
+        let exact = surplus.squares() && (!in_band || surplus.stated(&self).is_some());
+        let held = match exact {
+            true => surplus.grounds(&self),
+            false => row_surplus(&self.rows),
+        };
         // Without a step the rows are `A`'s own, and none with a surplus is no ground; a step may have rounded one away.
         let settled = match self.vector {
             Scaling::PerronVector {
@@ -362,25 +342,20 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
             } if held.is_grounded() || iterations > 0 => ground,
             _ => 0.0,
         };
-        let of_diagonal = |share: f64| {
-            let diagonal = self.rows.diagonal.iter();
-            Grounding::of(diagonal.map(|&d| narrow(share * widen(d))).collect())
-        };
         let grounding = match held.surplus() {
             _ if !self.relieves() => held,
-            _ if !exact && settled > 0.0 && within_band::<T>(ones, trace) => of_diagonal(settled),
-            Some(surplus) => {
-                let floor = if exact { 0.0 } else { ground_floor::<T>() };
-                let m = self.m.off_diagonal();
-                Grounding::of(relief::relieved(
-                    surplus,
-                    &self.rows,
-                    m,
-                    ones.max(floor * trace),
-                ))
+            _ if !exact && settled > 0.0 && in_band => {
+                let diagonal = self.rows.diagonal.iter();
+                Grounding::of(diagonal.map(|&d| narrow(settled * widen(d))).collect())
             }
-            // The rows rounded away what the columns state.
-            None if exact => of_diagonal(ones / trace),
+            Some(surplus) => {
+                let least = match exact {
+                    true => ones,
+                    false => ones.max(ground_floor::<T>() * trace),
+                };
+                let m = self.m.off_diagonal();
+                Grounding::of(relief::relieved(surplus, &self.rows, m, least))
+            }
             None => held,
         };
         let grounding = (grounding.kept(None)).map_err(|i| out_of_range(self.m.vertices(), i))?;
@@ -595,14 +570,11 @@ mod tests {
         let partitioned = of_csr::<f64, u32, u32>(Canonical::of(csr.0));
         let summands = crate::stage::unheard_stage(Threads::All, leaves as usize + 1, |stage| {
             partitioned.reduced(stage, |vertices, entries, _| {
-                match (SymmetricBlock { vertices, entries }).reduce(&policy, unscaled)? {
-                    Settling::Pending(Folded {
-                        vector: Scaling::Identity,
-                        clamped,
-                        ..
-                    }) => Ok(clamped),
-                    _ => Ok(f64::NAN),
-                }
+                let folded = (SymmetricBlock { vertices, entries }).reduce(&policy, unscaled)?;
+                Ok(match folded.vector {
+                    Scaling::Identity => folded.clamped,
+                    _ => f64::NAN,
+                })
             })
         })
         .expect("admitted");

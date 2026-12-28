@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 
 use num_traits::PrimInt;
 
-use super::{out_of_range, rows_where, within_band, Folded, RowSurplus, Settling, Surplus};
+use super::{ground_floor, out_of_range, rows_where, within_band, Folded, RowSurplus, Surplus};
 use crate::input::{Column, FactorWidth2};
 use crate::sgdd::block::{Balance, Grounding, IrreducibleBlock};
 use crate::sgdd::decomposition::{assemble_values, Cut, Onto, SymmetricBlock};
@@ -57,10 +57,15 @@ impl<T: Real, I: Index> Reduced<T, I> {
                     null(balance, a.vertices, &a.entries.rows.diagonal)
                         .map_or_else(|| scaling::relax(a, policy, stage), Ok)
                 })
-                .and_then(|block| {
-                    let Settling::Pending(mut folded) = block else {
-                        return Ok(block);
-                    };
+                .and_then(|mut folded| {
+                    // On a Perron vector only a block under the floor asks the columns.
+                    if matches!(folded.vector, Scaling::PerronVector { .. }) {
+                        let band = folded.band();
+                        if !folded.relieves() || band.0 >= ground_floor::<T>() * band.1 {
+                            let settled = folded.on_perron_vector(band, &RowSurplus);
+                            return settled.map(Settling::Settled);
+                        }
+                    }
                     // Clamped as it was within the policy's slack, where its null vector may scale it exactly (#296).
                     if matches!(folded.vector, Scaling::Identity) && folded.clamped > 0.0 {
                         if let Some(scales) =
@@ -92,6 +97,18 @@ impl<T: Real, I: Index> Reduced<T, I> {
         })
     }
 }
+/// A reduced block, its surplus still to be decided, from `V`, or settled.
+enum Settling<'p, T, I> {
+    Pending(Folded<'p, T, I>),
+    Settled(IrreducibleBlock<T, I>),
+}
+
+impl<T, I> Settling<'_, T, I> {
+    fn is_frustrated(&self) -> bool {
+        matches!(self, Self::Pending(folded) if folded.balance == Balance::Frustrated)
+    }
+}
+
 /// Summed from `V`'s columns, with the grounds they state and the components whose cycles `V` certifies.
 struct GramSurplus<'a, I, F> {
     /// Each row's `(M1)_i`.
@@ -128,6 +145,10 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
             true => stated,
             false => surplus.clamp(0.0, stated),
         }
+    }
+
+    fn squares(&self) -> bool {
+        true
     }
 
     fn certifies(&self, vertices: &[I]) -> bool {
@@ -271,9 +292,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
             match (folded.balance, folded.vector) {
                 (Balance::Balanced, Scaling::NullVector) => folded.on_null_vector(band, &gram, rho),
                 (Balance::Balanced, Scaling::PerronVector { .. }) => {
-                    // As on a null vector: in the singular band only a stated ground past rounding is one.
-                    let exact = !within_band::<T>(band.0, band.1) || gram.stated(&folded).is_some();
-                    folded.on_perron_vector(band, exact)
+                    folded.on_perron_vector(band, &gram)
                 }
                 (Balance::Balanced, _) => folded.settle(band, &gram),
                 (Balance::Frustrated, _) => folded.frustrated(&gram),

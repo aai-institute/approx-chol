@@ -15,7 +15,7 @@ use crate::common::gram::dense_csr;
 use crate::common::graph::{Edge, Graph};
 use crate::common::lcg::Lcg;
 use crate::common::pcg::{pcg_iterations, relative_residual};
-use crate::common::scaling::{congruent, ScaledColumns};
+use crate::common::scaling::{congruent, tight, ScaledColumns};
 use crate::common::solve::Solve;
 
 use super::{reduce, reduce_with};
@@ -464,11 +464,6 @@ fn times<I: PrimInt>(row_ptrs: &[I], columns: &[I], values: &[f64], x: &[f64]) -
         row.map(|k| values[k] * x[at(columns[k])]).sum()
     };
     row_ptrs.windows(2).map(row).collect()
-}
-
-/// A scaling run until its rows sit at rounding.
-fn tight() -> ScalingPolicy {
-    ScalingPolicy::new(1e-13, 100_000).expect("valid")
 }
 
 /// A `k × k` `D L D` grid with its edges raised by `1 + η`, so `ρ(N) = 1 + η`.

@@ -2,11 +2,12 @@
 
 use crate::common::build::factorize_with;
 use approx_chol::input::FactorWidth2;
-use approx_chol::{ApproxInverse, Config, ScalingPolicy, Threads};
+use approx_chol::{ApproxInverse, Config, Threads};
 use rstest::rstest;
 
 use crate::common::lcg::Lcg;
 use crate::common::pcg::pcg_iterations;
+use crate::common::scaling::tight;
 use crate::common::solve::Solve;
 
 /// How the block that holds the ground is scaled and signed.
@@ -33,6 +34,14 @@ enum Column {
 /// 1e-13 of the hub's row: past its band of no entry, far within that of its 10⁴.
 const GROUND: f64 = 1e-9;
 
+/// The factor of the Gram of `columns` for a direct solve.
+fn factor(n: usize, columns: &[(u32, u32, f64, f64)]) -> ApproxInverse {
+    let (a, b): (Vec<_>, Vec<_>) = columns.iter().map(|c| (c.0, c.1)).unzip();
+    let (x, y): (Vec<_>, Vec<_>) = columns.iter().map(|c| (c.2, c.3)).unzip();
+    let gram = FactorWidth2::new(n, (&a, &x), (&b, &y)).unwrap();
+    factorize_with(gram, Config::default(), tight()).unwrap()
+}
+
 /// `x_hub` of `A x = e_hub` over its exact value, on a hub of 10⁴ leaves joined in pairs.
 fn hub(path: Path, column: Column) -> f64 {
     let leaves = 10_000u32;
@@ -53,16 +62,9 @@ fn hub(path: Path, column: Column) -> f64 {
     if path == Path::Frustrated {
         v.push(edge(2, 3, (GROUND * 1e-4).sqrt(), 1.0));
     }
-    let (a, b): (Vec<_>, Vec<_>) = v.iter().map(|c| (c.0, c.1)).unzip();
-    let (x, y): (Vec<_>, Vec<_>) = v.iter().map(|c| (c.2, c.3)).unzip();
-    let n = leaves as usize + 1;
-    let gram = FactorWidth2::new(n, (&a, &x), (&b, &y)).unwrap();
-    let tight = ScalingPolicy::new(1e-13, 100_000).unwrap();
-    let factor: ApproxInverse = factorize_with(gram, Config::default(), tight).unwrap();
-    let mut e = vec![0.0; n];
+    let mut e = vec![0.0; leaves as usize + 1];
     e[0] = 1.0;
-    factor.apply(&mut e[..], Threads::ONE).unwrap();
-    e[0] * GROUND / z(0).powi(2)
+    factor(e.len(), &v).solve_at(&e, Threads::ONE).unwrap()[0] * GROUND / z(0).powi(2)
 }
 
 #[rstest]
@@ -101,11 +103,7 @@ fn a_miss_below_rounding_does_not_stall_pcg() {
             })
             .collect();
         v.last_mut().unwrap().3 *= 1.0 + 1e-6;
-        let (a, b): (Vec<_>, Vec<_>) = v.iter().map(|c| (c.0, c.1)).unzip();
-        let (x, y): (Vec<_>, Vec<_>) = v.iter().map(|c| (c.2, c.3)).unzip();
-        let gram = FactorWidth2::new(n as usize, (&a, &x), (&b, &y)).unwrap();
-        let tight = ScalingPolicy::new(1e-13, 100_000).unwrap();
-        let factor: ApproxInverse = factorize_with(gram, Config::default(), tight).unwrap();
+        let factor = factor(n as usize, &v);
         let times = |x: &[f64]| {
             let mut out = vec![0.0; x.len()];
             for &(i, j, p, q) in &v {
