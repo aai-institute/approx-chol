@@ -439,7 +439,7 @@ fn short_cycle_miss_in_a_large_block_is_reported(#[case] miss: f64, #[case] repo
     assert_eq!(any, reported);
 }
 
-/// A hub joined to 1000 leaves, a ground stated at it of `ratio` of its row, and two leaves joined with the opposite sign, weaker still: the row's residue is within the band of its 1000 entries, yet without the ground `x₀` is thousands of times too large (#637). Stated by one end of a column, or by one `cancelling` some of an edge (#698).
+/// A hub joined to 1000 leaves, a ground stated at it of `ratio` of its row, and two leaves joined with the opposite sign, weaker still: the row's residue is within the band of its 1000 entries, yet without the ground `x₀` is thousands of times too large (#637). Stated by one end of a column, or half at each end of one `cancelling` some of an edge (#698).
 #[rstest]
 fn a_frustrated_hub_keeps_its_stated_ground(
     #[values(false, true)] bipartite: bool,
@@ -483,7 +483,8 @@ fn a_frustrated_hub_keeps_its_stated_ground(
         let gives = if cancelling { ground } else { 0.0 };
         assert!((x - 1.0).abs() < 1e-3 + gives, "{ratio:e}: {x}");
     }
-    for ulps in [40.0, 900.0, 1100.0] {
+    // Past the `16ε` of a stated ground, also by half.
+    for ulps in [if cancelling { 40.0 } else { 20.0 }, 900.0, 1100.0] {
         solves::<f64>(ulps * f64::EPSILON, bipartite, cancelling);
         solves::<f32>(ulps * f64::from(f32::EPSILON), bipartite, cancelling);
     }
