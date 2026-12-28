@@ -242,6 +242,19 @@ fn a_real_ground_below_the_range_floor_is_out_of_range(
     assert_eq!(reduce_error(&a), BuildError::OutOfRange { vertex });
 }
 
+/// As above on a block its null vector `(1, 2, 2)` scales: `64ε` of a row of `2⁻⁹⁶⁰`, beside a ground in range.
+#[test]
+fn a_real_ground_of_a_null_scaled_block_below_the_range_floor_is_out_of_range() {
+    let (heavy, light) = (2f64.powi(480), 2f64.powi(-480));
+    let (x, y) = (
+        [2.0 * heavy, light, light / 2f64.powi(23), 1.0],
+        [-heavy, -light, 0.0, 0.0],
+    );
+    let gram = FactorWidth2::new(3, (&[0u32, 1, 2, 0], &x), (&[1u32, 2, 0, 1], &y)).unwrap();
+    let error = factorize(gram).err();
+    assert_eq!(error, Some(BuildError::OutOfRange { vertex: 2 }));
+}
+
 /// Path `0 —r²— 1 —1— 2`, vertex 2 grounded by `1` = its coupling: `x = [2, 2, 1]`.
 fn heavy_path_solves_grounded<T: Real>(r: T) {
     let (one, two) = (T::one(), T::one() + T::one());
@@ -468,7 +481,7 @@ fn a_frustrated_hub_keeps_its_stated_ground(#[values(false, true)] bipartite: bo
     }
 }
 
-/// A hub joined to every leaf, each leaf to another, and a column of `ratio` against the first edge: it cancels some of it, which grounds the hub and the leaf by as much. The hub's residue is within the band of its entries, yet without its ground `x₀` is twice as large (#695).
+/// A hub joined to every leaf, each leaf to another, and a column of `ratio` against the first edge: it cancels some of it, which grounds the hub and the leaf by as much. The hub's residue is within the band of its entries, yet without its ground `x₀` is twice as large, as given (#695) or `scaled` by a null vector (#698). `_one` picks the scalar.
 #[rstest]
 #[case::f64(30_000, 1e-8, 1.0f64)]
 #[case::f32(1000, 1e-2, 1.0f32)]
@@ -476,25 +489,33 @@ fn a_frustrated_hub_keeps_its_stated_ground(#[values(false, true)] bipartite: bo
 fn a_hub_keeps_the_ground_of_a_column_that_cancels_others<T: Real>(
     #[case] leaves: u32,
     #[case] ratio: f64,
-    #[case] one: T,
+    #[case] _one: T,
+    #[values(false, true)] scaled: bool,
 ) {
     let epsilon = T::epsilon().to_f64().unwrap();
     let hidden = 2.0 * ratio / f64::from(leaves);
     assert!(16.0 * epsilon < hidden && hidden < f64::from(leaves) * epsilon);
-    let weak = T::from(ratio.sqrt()).unwrap();
-    let edges = (1..=leaves).map(|leaf| (0, leaf, one, -one));
-    let pairs = (1..leaves)
-        .step_by(2)
-        .map(|leaf| (leaf, leaf + 1, one, -one));
+    let z = |i: u32| match scaled {
+        true => 0.5 + (f64::from(i) * 0.618).fract(),
+        false => 1.0,
+    };
+    let column = |i, j, x: f64, y: f64| {
+        let [x, y] = [x / z(i), y / z(j)].map(|v| T::from(v).unwrap());
+        (i, j, x, y)
+    };
+    let weak = ratio.sqrt();
+    let edges = (1..=leaves).map(|leaf| column(0, leaf, 1.0, -1.0));
+    let pairs = (1..leaves).step_by(2);
+    let pairs = pairs.map(|leaf| column(leaf, leaf + 1, 1.0, -1.0));
     let (a, b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) =
-        edges.chain(pairs).chain([(0, 1, weak, weak)]).collect();
+        (edges.chain(pairs).chain([column(0, 1, weak, weak)])).collect();
     let n = leaves as usize + 1;
     let gram = FactorWidth2::new(n, (&a, &x), (&b, &y)).unwrap();
     let mut e = vec![T::zero(); n];
-    e[0] = one;
+    e[0] = T::one();
     let x = factorize(gram).unwrap().solve(&e).unwrap()[0];
-    let x = x.to_f64().unwrap();
-    // The constant vector's energy is `4·ratio`, all of it in that column; its leaf gives by a share of `ratio`.
+    let x = x.to_f64().unwrap() / z(0).powi(2);
+    // The null vector's energy is `4·ratio`, all of it in that column; its leaf gives by a share of `ratio`.
     let off = x * 4.0 * ratio - 1.0;
     assert!(off.abs() < 1e-3 + ratio, "off by {off:.3e}");
 }

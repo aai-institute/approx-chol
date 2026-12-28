@@ -745,7 +745,7 @@ fn a_null_vector_rounding_lost_below_range_keeps_its_report() {
     assert!(clamp.violation > miss / 4.0, "{clamp:?}");
 }
 
-/// What [`a_ground_is_kept_only_past_its_tracked_band`] hangs on the 3000-ring of seed 0.
+/// What [`a_null_scaled_block_grounds_on_what_its_columns_state`] hangs on the 3000-ring of seed 0.
 #[derive(Debug)]
 enum Beside {
     /// A triangle `t, t + 1, t + 2` with `u = 1`, bridged to the ring's vertex 1500 with weight `bridge²` at `t`, a ground `64ε` stated at `t + 1` and its closing column `(t + 2, t)` missing by `66ε`.
@@ -756,16 +756,15 @@ enum Beside {
     Pendant,
 }
 
-/// The 3000-ring of seed 0, whose `u` rounding clamps row `0` by `~25ε` unreported (#210), its twin a surplus at `2999` that the tracked rounding explains, not a ground; a row whose shift is unknown keeps the flat clamp. A triangle's closing column missing by `66ε` leaves a ground `~33ε` of row `t + 2`, past its `21ε` band but within it less the flat clamp, twinned with a deficit at `t`: a heavy bridge keeps that deficit within `t`'s band, so the ground is kept; a light one reports it, and its twin goes with it (#513). `e_s` at the stated row `s` responds by `u_s²/Σ_i g_i u_i²` over the kept grounds `g`.
+/// The 3000-ring of seed 0, whose `u` rounding clamps row `0` by `~25ε` unreported (#210), its twin a surplus at `2999` that is no ground; nor is one whose rounding is unknown. A triangle's closing column missing by `66ε` leaves a surplus `~33ε` of row `t + 2`, past its band, twinned with a deficit at `t`: along `u` the miss has energy `(66ε)²`, so it is no ground either, whether a light bridge reports the deficit or a heavy one hides it (#513). `e_s` at the stated row `s` responds by `u_s²/Σ_i g_i u_i²` over the stated grounds `g`.
 #[rstest]
-#[case::beside_rounding(Beside::Triangle { bridge: 30.0 }, false, true)]
-#[case::twin_of_a_reported_deficit(Beside::Triangle { bridge: 0.1 }, true, false)]
-#[case::rounding_twin_explained(Beside::Stated, false, false)]
-#[case::rounding_twin_beside_an_unknown_shift(Beside::Pendant, false, false)]
-fn a_ground_is_kept_only_past_its_tracked_band(
+#[case::beside_rounding(Beside::Triangle { bridge: 30.0 }, false)]
+#[case::twin_of_a_reported_deficit(Beside::Triangle { bridge: 0.1 }, true)]
+#[case::twin_of_rounding(Beside::Stated, false)]
+#[case::twin_of_an_unknown_rounding(Beside::Pendant, false)]
+fn a_null_scaled_block_grounds_on_what_its_columns_state(
     #[case] beside: Beside,
     #[case] reported: bool,
-    #[case] kept: bool,
 ) {
     let n = 3000;
     let mut lcg = Lcg(0);
@@ -787,7 +786,7 @@ fn a_ground_is_kept_only_past_its_tracked_band(
     let mut b: Vec<u32> = edges.iter().map(|&(_, j)| j as u32).collect();
     let mut x: Vec<f64> = edges.iter().map(|&(_, j)| u[j]).collect();
     let mut y: Vec<f64> = edges.iter().map(|&(i, _)| -u[i]).collect();
-    // `33ε` of its row: past its band, within it less the ring's flat clamp.
+    // `33ε` of its row, past its band.
     let miss = 66.0 * f64::EPSILON;
     let (s, stated) = match beside {
         Beside::Triangle { bridge } => {
@@ -795,7 +794,7 @@ fn a_ground_is_kept_only_past_its_tracked_band(
             // `t`'s diagonal is `2 + bridge²`.
             x[n + 3] *= bridge / u[m];
             y[n + 3] *= bridge / u[m];
-            // `32ε` of its row, past the `19ε` band of no entry.
+            // `32ε` of its row, past the `16ε` band of no entry.
             (t + 1, 64.0 * f64::EPSILON)
         }
         Beside::Stated | Beside::Pendant => {
@@ -820,12 +819,11 @@ fn a_ground_is_kept_only_past_its_tracked_band(
     let mut e = vec![0.0; u.len()];
     e[s] = 1.0;
     let response = factor.solve(&e).expect("solves")[s];
-    let grounds = if kept { stated + miss } else { stated };
-    let ratio = response * grounds;
+    let ratio = response * stated;
     assert!((ratio - 1.0).abs() < 0.05, "{ratio}");
 }
 
-/// A ring of `n` with `u` log-uniform over `2^24` from `u_0 = 1`, edge `(0, 1)` weighed `2^40` and `(n − 2, n − 1)` `2^-40`, and a ground `40ε` of its row stated at `n/2`. No row past its band less the flat clamp, so no clamp, and before #524 no replay: a light row whose surplus is only `u`'s rounding, its twin deficit hidden behind the heavy edge, was kept as a second ground beside the stated one, and `e_s` responded by `0.74`, `0.003` and `2e-8` of `1/g_s`. 5 of 400 seeds hit at `n = 1000`, 22 at `3000`; none with the replay.
+/// A ring of `n` with `u` log-uniform over `2^24` from `u_0 = 1`, edge `(0, 1)` weighed `2^40` and `(n − 2, n − 1)` `2^-40`, and a ground `40ε` of its row stated at `n/2`. No row is past its band, so none is clamped. Before #524 a light row whose surplus is only `u`'s rounding, its twin deficit hidden behind the heavy edge, was kept as a second ground beside the stated one, and `e_s` responded by `0.74`, `0.003` and `2e-8` of `1/g_s`. 5 of 400 seeds hit at `n = 1000`, 22 at `3000`.
 #[rstest]
 #[case::slightly(126)]
 #[case::far(63)]
@@ -1139,15 +1137,107 @@ fn a_null_vector_farther_from_dominance_is_left() {
     assert!(clamp < 1e-10, "{clamp:e}");
 }
 
-/// A block with a stated ground is not singular and stays as given: scaled, the ground on row 2, `4e-16` of its diagonal, would read as rounding beside row 0's, and `x₀` be millions of times too large (#296).
-#[test]
-fn a_grounded_block_short_of_dominance_stays_as_given() {
-    let (z, heavy) = (1.0 + 1e-10, 1e5);
+/// Two stated grounds, one `4e-16` of its row's diagonal: scaled by the null vector, within the policy's slack or past it, the block keeps both. Read against its own row it was rounding, and `x₀` millions of times too large (#700).
+#[rstest]
+fn a_null_scaled_block_keeps_a_ground_on_a_heavy_row(#[values(1e-10, 1e-8, 1e-2)] short: f64) {
+    let (z, heavy) = (1.0 + short, 1e5);
     let coupling = [(0, 1, 1.0, -1.0 / z), (1, 2, heavy / z, -heavy)];
     let grounds = [(2, 0, 2e-3, 0.0), (0, 1, 1e-6, 0.0)];
     let factor = of_columns(3, coupling.into_iter().chain(grounds));
+    assert!(only(&factor).clamp().is_none(), "scaled");
     let x = factor.solve(&[1.0, 0.0, 0.0]).unwrap()[0];
-    assert!((x * 4e-6 - 1.0).abs() < 1e-2, "{x:e}");
+    assert!((x * 4e-6 - 1.0).abs() < 1e-5, "{x:e}");
+}
+
+/// A triangle whose heavy edge misses closing by `miss`, beside a ground of `1e-10`: the miss leaves its rows a surplus and a deficit `1e6·miss`, neither a ground, as the light edges relax its energy to `miss²/2`, wherever the heavy one is listed (#700). Listed last and missing by `3e-10`, it leaves the block unscaled, which is off by `1e-3`.
+#[rstest]
+fn a_miss_of_a_cycle_is_no_ground(
+    #[values(3e-10, 3e-9)] miss: f64,
+    #[values(false, true)] closes: bool,
+) {
+    let mut edges = [
+        (1, 2, 1e3, -1e3 * (1.0 + miss)),
+        (0, 1, 1.0, -1.0),
+        (0, 2, 1.0, -1.0),
+    ];
+    if closes {
+        edges.rotate_left(1);
+    }
+    let factor = of_columns(3, edges.into_iter().chain([(0, 1, 1e-5, 0.0)]));
+    let x = factor.solve(&[1.0, 0.0, 0.0]).unwrap()[0];
+    assert!((x * 1e-10 - 1.0).abs() < 1e-2, "{x:e}");
+}
+
+/// A path scaled by its null vector and a column of `noise` that cancels some of its first edge, far below what the trace rounds by: no ground, not one that answers with a null vector `1/noise²` times the solution, nor one out of range.
+#[rstest]
+fn a_cancelling_column_of_noise_is_no_ground(#[values(1e-9, 1e-15, 1e-160)] noise: f64) {
+    let n = 30u32;
+    let z = |i: u32| 0.5 + (f64::from(i) * 0.618).fract();
+    let path = (1..n).map(|i| (i - 1, i, 1.0 / z(i - 1), -1.0 / z(i)));
+    let columns = path.chain([(0, 1, noise / z(0), noise / z(1))]);
+    let factor = of_columns(n as usize, columns);
+    assert!(only(&factor).floats());
+}
+
+/// A path with a ground of `7ε` of its row at every vertex but the ends: none is past its row's rounding, all are past the block's.
+#[test]
+fn weak_grounds_on_every_row_ground_a_null_scaled_block() {
+    let n = 1000u32;
+    let z = |i: u32| 0.5 + (f64::from(i) * 0.618).fract();
+    let weak = 14.0 * f64::EPSILON;
+    let path = (1..n).map(|i| (i - 1, i, 1.0 / z(i - 1), -1.0 / z(i)));
+    let grounds = (1..n - 1).map(|i| (i, i + 1, weak.sqrt() / z(i), 0.0));
+    let factor = of_columns(n as usize, path.chain(grounds));
+    // `A z = weak·z⁻¹` inside: the response to it is `z`.
+    let b: Vec<f64> = (0..n)
+        .map(|i| match i {
+            0 => 0.0,
+            i if i == n - 1 => 0.0,
+            i => weak / z(i),
+        })
+        .collect();
+    let x = factor.solve(&b).unwrap();
+    for (i, x) in (0..n).zip(x) {
+        assert!((x / z(i) - 1.0).abs() < 1e-2, "{i}: {x:e}");
+    }
+}
+
+/// A path whose first edge a column of `7ε` cancels in part, each ground within its row's rounding, beside a miss of `4ε`: its signs refute a singular block, so it stays grounded, as given or `scaled` by its null vector.
+#[rstest]
+fn a_cancelling_column_floats_no_block(#[values(false, true)] scaled: bool) {
+    let n = 10u32;
+    let z = |i: u32| if scaled { f64::from(1 << (i % 4)) } else { 1.0 };
+    let first = -(1.0 - 4.0 * f64::EPSILON);
+    let path = (1..n).map(|i| (i - 1, i, 1.0, if i == 1 { first } else { -1.0 }));
+    let weak = (7.0 * f64::EPSILON).sqrt();
+    let columns = path.chain([(0, 1, weak, weak)]);
+    let factor = of_columns(
+        n as usize,
+        columns.map(|(a, b, x, y)| (a, b, x / z(a), y / z(b))),
+    );
+    let mut e = vec![0.0; n as usize];
+    e[0] = 1.0;
+    let x = factor.solve(&e).unwrap()[0] * 28.0 * f64::EPSILON;
+    assert!((0.5..2.0).contains(&x), "{x}");
+}
+
+/// Unscaled, a coupling column's own surplus is real: where its deficit cancels a stated ground, the row has none, balanced or `frustrated`.
+#[rstest]
+fn a_stated_ground_a_coupling_cancels_grounds_no_unscaled_row(
+    #[values(false, true)] frustrated: bool,
+) {
+    let cancelled = [(0, 1, 1.0, -2.0), (0, 1, 1.0, 0.0)];
+    let triangle = [(1, 2, 1.0, 1.0), (2, 3, 1.0, 1.0), (1, 3, 1.0, 1.0)];
+    // Leaves, so that a row's band may hide a stated ground; they add nothing to `x₀`.
+    let leaves = (4..24).map(|leaf| (1, leaf, 1.0, -1.0));
+    let beside = triangle.into_iter().chain(leaves).filter(|_| frustrated);
+    let factor = of_columns(24, cancelled.into_iter().chain(beside));
+    let mut e = [0.0; 24];
+    e[0] = 1.0;
+    let x = factor.solve(&e).unwrap()[0];
+    // `a₀₀ = 2`, `a₀₁ = −2`, and what the triangle leaves of `a₁₁`: `4`, or `4 + 4/3`.
+    let a = if frustrated { 4.0 + 4.0 / 3.0 } else { 4.0 };
+    assert!((x * (2.0 - 4.0 / a) - 1.0).abs() < 1e-12, "{x}");
 }
 
 /// The factor of the Gram of `columns` on `n` vertices.

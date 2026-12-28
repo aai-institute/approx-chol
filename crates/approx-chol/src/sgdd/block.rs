@@ -34,7 +34,7 @@ impl<T: Real> Grounding<T> {
         }
     }
 
-    /// The surplus on `grounds`, the rows whose surplus is a ground, each other row's rounding zeroed; with none, every entry, as `settle` keeps them. Below the range floor (#163) a ground is out of range, `Err` naming its row, and any other entry is zeroed; zeroing all of a surplus is out of range at its first.
+    /// The surplus on `grounds`, the rows whose surplus is a ground, each other row's rounding zeroed; with none, every entry. Below the range floor (#163) a ground is out of range, `Err` naming its row, and any other entry is zeroed; zeroing all of a surplus is out of range at its first.
     pub(crate) fn kept(self, grounds: Option<&[bool]>) -> Result<Self, usize> {
         let Some(mut surplus) = self.0 else {
             return Ok(self);

@@ -78,7 +78,7 @@ impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
     fn reduce(self, policy: &ScalingPolicy, stage: Stage<'_>) -> Result<Reduced<T, I>, BuildError> {
         self.reduced(stage, |vertices, entries, stage| {
             let a = SymmetricBlock { vertices, entries };
-            let relax = |a: &SymmetricBlock<'_, T, I>| scaling::relax(a, policy, stage);
+            let relax = |a: &SymmetricBlock<'_, T, I>, _| scaling::relax(a, policy, stage);
             let block = match a.reduce(policy, relax)? {
                 Settling::Pending(folded) => match folded.balance {
                     Balance::Balanced => {
@@ -99,28 +99,28 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
     fn reduce(
         self,
         policy: &ScalingPolicy,
-        relax: impl FnOnce(&Self) -> Result<scaling::Relaxation<T>, Halt<usize>>,
+        relax: impl FnOnce(&Self, Balance) -> Result<scaling::Relaxation<T>, Halt<usize>>,
     ) -> Result<Settling<'p, T, I>, BuildError> {
         let at = |i| out_of_range(self.vertices, i);
         let RowSums { diagonal, abs } = &self.entries.rows;
         if let Some(i) = abs.iter().position(|&s| !diagonal_in_range(s)) {
             return Err(at(i));
         }
+        let folding = folding_signs(&self.entries.off_diagonal);
+        let balance = match folding {
+            Some(_) => Balance::Balanced,
+            None => Balance::Frustrated,
+        };
         let relaxation = match diagonal
             .iter()
             .zip(abs)
             .all(|(&d, &s)| policy.dominates(d, s))
         {
             true => None,
-            false => Some(relax(&self).map_err(|halt| match halt {
+            false => Some(relax(&self, balance).map_err(|halt| match halt {
                 Halt::Interruption(reason) => reason.into(),
                 Halt::Own(i) => at(i),
             })?),
-        };
-        let folding = folding_signs(&self.entries.off_diagonal);
-        let balance = match folding {
-            Some(_) => Balance::Balanced,
-            None => Balance::Frustrated,
         };
         let signs = folding.unwrap_or(Congruence::Identity);
         let (m, rows, vector) = match relaxation {
@@ -163,14 +163,6 @@ struct Folded<'p, T, I> {
     degrees: OnceCell<Vec<usize>>,
 }
 
-/// `u`'s own rounding, replayed: what it shifts each row's deficit by, and the worst clamped deficit past it.
-struct NullRounding {
-    /// Row `i`'s `Σ_j |m_ij| (ρ_j − ρ_i)`, `NaN` where `ρ` is unknown.
-    shifts: Vec<f64>,
-    /// The worst clamped deficit the shifts leave, which the clamp reports.
-    clamp: f64,
-}
-
 /// `M`'s surplus `M1` and what tells a real one from rounding: a CSR `A` has only `M`'s rows, a Gram also `V`.
 trait Surplus<T: Real, I: Index> {
     /// Each row's residue `(M1)_i`.
@@ -182,16 +174,12 @@ trait Surplus<T: Real, I: Index> {
     fn stated(&self, _: &Folded<'_, T, I>) -> Option<Box<[bool]>> {
         None
     }
-    /// Whether a block's cycles all close within `√ε`, asked last, as it may run a pass over `V`; none by default.
-    fn certifier(&self) -> Option<impl Fn(&[I]) -> bool + '_> {
-        None::<fn(&[I]) -> bool>
+    /// Whether every cycle of the block on `vertices` closes within `√ε`, signs too, asked last, as it may run a pass over `V`; not by default.
+    fn certifies(&self, _: &[I]) -> bool {
+        false
     }
     /// `M`'s grounds once it does not float.
     fn grounds(&self, folded: &Folded<'_, T, I>) -> Grounding<T>;
-    /// `u`'s own rounding where a replay tracks it; none, so the flat clamp stands, by default.
-    fn rounding(&self, _: &Folded<'_, T, I>) -> Option<NullRounding> {
-        None
-    }
 }
 
 /// Read from `M`'s rows: `d_i − Σ_j |m_ij|`.
@@ -260,22 +248,16 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         (self.vector).past_band(widen(T::epsilon()), excess, diagonal, (max_k, degree))
     }
 
-    /// What `u = u*(1 + ρ)`, `ρ` by vertex, shifts row `i`'s `Σ_j|m_ij| − m_ii` by: exact `u` balances each row, and `ρ` shifts it by `Σ_j |m_ij| (ρ_j − ρ_i)` to first order. Replayed only where [`Folded::settle`] lets it lower an excess.
-    fn null_rounding(&self, rho: &[f64]) -> NullRounding {
+    /// The worst clamped deficit past `u`'s own rounding, `u = u*(1 + ρ)` with `ρ` by vertex: exact `u` balances each row, and `ρ` shifts row `i`'s `Σ_j|m_ij| − m_ii` by `Σ_j |m_ij| (ρ_j − ρ_i)` to first order, `NaN` where it is unknown. Only a positive shift is taken out, so a row is reported only if past its band both with and without it; a negative shift leaves the row on its flat deficit, and an unknown one leaves it as it was.
+    fn clamped_past_rounding(&self, rho: &[f64]) -> f64 {
         let rho: Vec<f64> = (self.m.vertices().iter()).map(|v| rho[v.index()]).collect();
         let mut shifts = vec![0.0; rho.len()];
         self.m.off_diagonal().abs_times(&rho, &mut shifts);
         for ((shift, &r), &s) in shifts.iter_mut().zip(&rho).zip(&self.rows.abs) {
             *shift -= r * widen(s);
         }
-        let clamp = self.reported(&shifts);
-        NullRounding { shifts, clamp }
-    }
-
-    /// The worst clamped deficit past what `shifts` explains. Only a positive shift is taken out, so a row is reported only if past its band both with and without it; a negative shift leaves the row on its flat deficit, and an unknown one leaves it as it was.
-    fn reported(&self, shifts: &[f64]) -> f64 {
-        // Less only a positive shift; `max` also takes a `NaN` shift as `0`.
-        let shifted = (self.rows.deficits().zip(shifts)).map(|(e, &r)| e - r.max(0.0));
+        // `max` also takes a `NaN` shift as `0`.
+        let shifted = (self.rows.deficits().zip(&shifts)).map(|(e, &r)| e - r.max(0.0));
         let flat = (self.rows.deficits().zip(&self.rows.diagonal)).map(|(e, &d)| e / widen(d));
         self.past_band(shifted).map_or(0.0, |past| {
             (past.zip(flat).filter(|&(past, _)| past > 0.0))
@@ -283,7 +265,7 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         })
     }
 
-    /// The float-or-ground rule of a block whose rows or null vector prove it dominant. A row's surplus is rounding within its band, [`Scaling::past_band`]: a residue `(M1)_i` at its `k_i` entries, less the block's reported clamp, whose twin it may be, and its own tracked rounding; a stated ground at none, and only where its residue is positive. `M` floats in the singular band with no stated ground and no residue past its band, or on a certificate; grounded, it keeps the rows past their band, or every residue when none is, as a balanced block needs a ground. Unscaled, clamped and past the singular band, it keeps what [`relieved`](relief::relieved) leaves instead: a light row's deficit is no share of a heavy row's ground (#627).
+    /// The float-or-ground rule of an unscaled block. A row's surplus is rounding within its band, [`Scaling::past_band`]: a residue `(M1)_i` at its `k_i` entries, less the block's clamp, whose twin it may be; a stated ground at none, and only where its residue is positive. `M` floats in the singular band with no stated ground, and no residue past its band or on a certificate; grounded, it keeps the rows past their band, or every residue when none is, as a balanced block needs a ground. Clamped and past the singular band, it keeps what [`relieved`](relief::relieved) leaves instead: a light row's deficit is no share of a heavy row's ground (#627).
     fn settle<S: Surplus<T, I>>(
         mut self,
         (ones, trace): (f64, f64),
@@ -291,42 +273,11 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
     ) -> Result<IrreducibleBlock<T, I>, BuildError> {
         let stated = surplus.stated(&self);
         let in_band = stated.is_none() && within_band::<T>(ones, trace);
-        let certifier = surplus.certifier();
-        let residues_float = matches!(self.vector, Scaling::Identity);
-        let certified = || certifier.as_ref().is_some_and(|c| c(self.m.vertices()));
-        // A scaled Gram floats on its certificate alone, before any residue is read.
-        let certificate = in_band && !residues_float && certified();
-        let stated = stated.as_deref();
-        // Without a replay, the rows past their band less the flat clamp, read once.
-        let (flat, flat_grounds) = (
-            || self.ground_rows(surplus.residues(&self), stated, None),
-            OnceCell::new(),
-        );
-        let unheld = |g: &[bool]| {
-            (g.iter().zip(self.held(surplus.residues(&self), stated))).any(|(&g, held)| g && !held)
-        };
-        // One replay owns the tracked rounding: the report and the grounds read it. Only a null-scaled `f64` block's, as `u`'s rounding, ~1e-14 on a 10⁵ ring, moves no row past a wider `ε`'s band; and only where it lowers an excess: a clamp, or a flat ground neither its coupling nor a statement holds.
-        let replays = matches!(self.vector, Scaling::NullVector)
-            && widen(T::epsilon()) == f64::EPSILON
-            && (self.clamped > 0.0
-                || !certificate
-                    && flat_grounds
-                        .get_or_init(flat)
-                        .as_deref()
-                        .is_some_and(unheld));
-        let replay = replays.then(|| surplus.rounding(&self)).flatten();
-        let clamped = replay.as_ref().map_or(self.clamped, |r| r.clamp);
-        let grounds = match (certificate, &replay) {
-            (true, _) => None,
-            (false, Some(replay)) => {
-                self.ground_rows(surplus.residues(&self), stated, Some(replay))
-            }
-            (false, None) => flat_grounds.into_inner().unwrap_or_else(flat),
-        };
+        let grounds = self.ground_rows(surplus.residues(&self), stated.as_deref());
         // Past its last band: the grounds below allocate as main's did once each band freed its count.
         self.degrees.take();
-        let vector = self.vector;
-        if certificate || (in_band && residues_float && (grounds.is_none() || certified())) {
+        let (vector, clamped) = (self.vector, self.clamped);
+        if in_band && (grounds.is_none() || surplus.certifies(self.m.vertices())) {
             return Ok((self.m).block(Balance::Balanced, Grounding::ungrounded(), vector, clamped));
         }
         let grounding = surplus.grounds(&self);
@@ -338,9 +289,9 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
             });
             return Err(out_of_range(self.m.vertices(), row));
         }
-        // Unscaled, `y = 1` is `M`'s positive vector: past the singular band `1ᵀM1` is no rounding, and what the clamps add comes out of the surplus as energy, unless that takes a ground out of range.
+        // `y = 1` is `M`'s positive vector: past the singular band `1ᵀM1` is no rounding, and what the clamps add comes out of the surplus as energy, unless that takes a ground out of range.
         let relieved = match grounding.surplus() {
-            Some(surplus) if residues_float && self.clamped > 0.0 && !in_band => {
+            Some(surplus) if clamped > 0.0 && !in_band => {
                 let relieved = relief::relieved(surplus, &self.rows, self.m.off_diagonal(), ones);
                 let grounds = rows_where(relieved.len(), relieved.iter().map(|&s| s > T::zero()));
                 (grounds.as_deref()).and_then(|g| Grounding::of(relieved).kept(Some(g)).ok())
@@ -405,7 +356,7 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         mut self,
         surplus: &S,
     ) -> Result<IrreducibleBlock<T, I>, BuildError> {
-        let past = self.ground_rows(RowSurplus.residues(&self), None, None);
+        let past = self.ground_rows(RowSurplus.residues(&self), None);
         let stated = (surplus.stated(&self)).map(|stated| (stated, surplus.grounds(&self)));
         let grounding = match (past, stated) {
             (None, None) => Ok(Grounding::ungrounded()),
@@ -440,41 +391,16 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         (ones, trace)
     }
 
-    /// The rows whose surplus is a ground, outweighing its coupling, past its band less the clamp beside it, `rounding`'s or the flat one without, and the surplus a negative shift of its own explains, or `stated` with a positive residue; `None` when every one is rounding.
+    /// The rows whose surplus is a ground: outweighing its coupling, past its band less the clamp beside it, or `stated` with a positive residue; `None` when every one is rounding.
     #[inline(always)]
     fn ground_rows(
         &self,
         surplus: impl Iterator<Item = f64> + Clone,
         stated: Option<&[bool]>,
-        rounding: Option<&NullRounding>,
-    ) -> Option<Box<[bool]>> {
-        let diagonal = &self.rows.diagonal;
-        let clamp = rounding.map_or(self.clamped, |r| r.clamp);
-        let ground = self.held(surplus.clone(), stated);
-        let excess = (surplus.zip(diagonal)).map(move |(s, &d)| s - clamp * widen(d));
-        match rounding {
-            None => self.rows_past(ground, excess),
-            // A residue is `−shift` to first order; an unknown shift leaves the row on the flat clamp, as `reported` does.
-            Some(NullRounding { shifts, .. }) => {
-                let lift = |r: f64, d: f64| match r.is_nan() {
-                    true => (self.clamped - clamp) * d,
-                    false => (-r).max(0.0),
-                };
-                let excess = (excess.zip(shifts.iter().zip(diagonal)))
-                    .map(move |(e, (&r, &d))| e - lift(r, widen(d)));
-                self.rows_past(ground, excess)
-            }
-        }
-    }
-
-    /// The rows where `ground` holds or `excess` is past its band.
-    #[inline(always)]
-    fn rows_past(
-        &self,
-        ground: impl Iterator<Item = bool> + Clone,
-        excess: impl Iterator<Item = f64> + Clone,
     ) -> Option<Box<[bool]>> {
         let n = self.rows.diagonal.len();
+        let ground = self.held(surplus.clone(), stated);
+        let excess = (surplus.zip(&self.rows.diagonal)).map(|(s, &d)| s - self.clamped * widen(d));
         match self.past_band(excess) {
             // A floating block's rows: one scan, as the mask is built only once a row holds.
             None if !ground.clone().any(|g| g) => None,
@@ -597,10 +523,11 @@ mod tests {
         let csr =
             CsrRef::new(leaves as usize + 1, &row_ptrs, &columns, &values).expect("valid shape");
         let policy = ScalingPolicy::default();
-        let unscaled =
-            |_: &SymmetricBlock<'_, f64, u32>| -> Result<scaling::Relaxation<f64>, Halt<usize>> {
-                panic!("dominant within the slack, so nothing scales")
-            };
+        let unscaled = |_: &SymmetricBlock<'_, f64, u32>,
+                        _|
+         -> Result<scaling::Relaxation<f64>, Halt<usize>> {
+            panic!("dominant within the slack, so nothing scales")
+        };
         let partitioned = of_csr::<f64, u32, u32>(Canonical::of(csr.0));
         let summands = crate::stage::unheard_stage(Threads::All, leaves as usize + 1, |stage| {
             partitioned.reduced(stage, |vertices, entries, _| {
