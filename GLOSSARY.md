@@ -161,8 +161,8 @@ Entries here concern one GDD component $A_C$, with $n = |C|$; apply them per com
   their sum, but may move it across a coupling weaker than the ground. Not kept: in a balanced
   component, a ground too weak to tell it from a floating one; in a frustrated one, a ground the
   row's rounding hides, where only cancelling columns state it, or where the component is scaled
-  and its rows sum to more than the floor below or its scaling is refuted. A CSR
-  input states none: there a ground is read from the rows, down to their rounding.
+  and its rows sum to more than the floor below and the singular band, or its scaling is refuted.
+  A CSR input states none: there a ground is read from the rows, down to their rounding.
 - **Ground vertex** (Gremban augmentation): an extra vertex $g$ with an edge $\{i, g\}$ of weight
   $s_i$ for each $s_i > 0$. An SDDM matrix is the Laplacian of the augmented graph with row and
   column $g$ deleted.
@@ -204,9 +204,9 @@ Terms for dominance of a rounded $A$ under a computed scaling $d$.
 - **Dropped surplus** $E' \le 0$, but for the raises below, in $A$'s coordinates: on a numerically
   floating balanced component, the surpluses of the reduced matrix, inside the band, are set to $0$. On a balanced
   component scaled by its columns' null vector, each becomes what its columns state, which
-  can exceed it. On a frustrated one scaled by iteration, whose rows sum to less than the floor below,
-  each becomes that and half of each coupling column's energy along $\mathbf{1}$, unless the scaling
-  leaves some row far from balance. On a balanced component
+  can exceed it. On a frustrated one scaled by iteration and not refuted, whose rows sum to less than
+  the floor below or to within the singular band, each becomes that and half of each coupling
+  column's energy along $\mathbf{1}$, unless the scaling leaves some row far from balance. On a balanced component
   scaled by iteration and not refuted, or clamped unscaled and not numerically singular, what the
   clamp adds to
   $\mathbf{1}^\top \tilde A \mathbf{1}$ of the reduced matrix $\tilde A$ is taken out of its

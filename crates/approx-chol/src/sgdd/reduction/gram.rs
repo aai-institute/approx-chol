@@ -130,7 +130,7 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
     }
 }
 
-/// The most of its diagonal a row's rest is as the scaling's residue. Of 6,000 random frustrated blocks with a light part beside one up to `1e14` as heavy, main solved 4,742 to 1%: from `3e-5`, the policy's tolerance, to this none but one of them is lost, at `1e-2` 83 are, as at no bound 412 (#712).
+/// The most of its diagonal a row's rest is as the scaling's residue. Of 6,000 solves of random frustrated blocks with a light part beside one up to `1e14` as heavy, main was off by over 1% in 1,258 and this is in 373, one of them solved on main; at `3e-5`, the policy's tolerance, 633 are, and at `1e-2` 424, 83 of them solved on main (#712).
 const RESIDUE: f64 = 1e-3;
 
 impl<T: Real, I: Index> Folded<'_, T, I> {
