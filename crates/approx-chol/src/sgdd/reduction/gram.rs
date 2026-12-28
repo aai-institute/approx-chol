@@ -8,7 +8,7 @@ use crate::input::{Column, FactorWidth2};
 use crate::sgdd::block::{Balance, Grounding, IrreducibleBlock};
 use crate::sgdd::decomposition::{assemble_values, Cut, Onto, SymmetricBlock};
 use crate::sgdd::forest::{Forest, Potential};
-use crate::sgdd::scaling::{self, Scaling, ScalingPolicy};
+use crate::sgdd::scaling::{self, Scaling, ScalingPolicy, RATIO_BAND};
 use crate::sgdd::{Components, Reduced};
 use crate::storage::OffDiagonal;
 use crate::{in_range, narrow, widen, BuildError, Index, Real, Stage};
@@ -119,8 +119,14 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
     }
 
     fn states(&self, folded: &Folded<'_, T, I>, i: usize) -> f64 {
-        let i = folded.m.vertices()[i].index();
-        self.stated[i].min(self.surplus[i].max(0.0))
+        let v = folded.m.vertices()[i].index();
+        let (stated, surplus) = (self.stated[v], self.surplus[v]);
+        // What coupling columns take from it is their rounding within the band of no entry, else real.
+        let band = RATIO_BAND * widen(T::epsilon()) * widen(folded.rows.diagonal[i]);
+        match stated - surplus <= band {
+            true => stated,
+            false => surplus.clamp(0.0, stated),
+        }
     }
 
     fn certifies(&self, vertices: &[I]) -> bool {

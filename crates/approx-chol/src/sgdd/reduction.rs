@@ -174,7 +174,7 @@ trait Surplus<T: Real, I: Index> {
     fn stated(&self, _: &Folded<'_, T, I>) -> Option<Box<[bool]>> {
         None
     }
-    /// Row `i`'s ground stated by columns, as far as its residue holds it, whatever its band; none by default.
+    /// Row `i`'s ground stated by columns, whatever its band, less a deficit past rounding that other columns leave it; none by default.
     fn states(&self, _: &Folded<'_, T, I>, _: usize) -> f64 {
         0.0
     }

@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A ground on a heavy row, within `16ε` of its diagonal, is kept wherever its block does not float: a surplus of an `Sddm`, or stated by a column. It was dropped as rounding, and a direct solve could be off by any factor. ([#704])
+- A ground that a column states on a heavy row, within `16ε` of its diagonal, is kept wherever its block does not float. It was dropped as rounding, and a direct solve could be off by any factor. ([#704])
+
+### Changed
+
+- An `Sddm` keeps all the surplus of a component that does not float. Entries within `16ε` of their row's diagonal were dropped as rounding: if yours come from a subtraction, set those to zero. ([#704])
 
 ## [0.11.4] - 2026-12-28
 

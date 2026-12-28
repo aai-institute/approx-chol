@@ -560,17 +560,21 @@ fn a_frustrated_block_keeps_a_ground_its_rows_hide() {
 
 /// A light edge beside a heavy one: a ground of `1e-8` on a row of `1e8` is within `16ε` of it, and all that holds the block but for `1e-12` elsewhere, a ground past its own row's band or a frustration. Dropped, `x₀` was 10,000 times too large (#704).
 #[rstest]
-#[case::balanced(&[(0, 1, 1e-6, 0.0), (2, 0, 1e-4, 0.0)])]
-#[case::frustrated(&[(0, 2, 5e-7, 5e-7), (2, 0, 1e-4, 0.0)])]
-#[case::sddm(&[])]
-fn a_ground_on_a_heavy_row_holds_a_light_one(#[case] grounds: &[(u32, u32, f64, f64)]) {
+#[case::balanced(&[(0, 1, 1e-6, 0.0), (2, 0, 1e-4, 0.0)], 1e4)]
+#[case::frustrated(&[(0, 2, 5e-7, 5e-7), (2, 0, 1e-4, 0.0)], 1e4)]
+#[case::beside_a_rounded_edge(&[(0, 1, 1e-6, 0.0), (2, 0, 1e-4, 0.0)], 1e4f64.next_down())]
+#[case::sddm(&[], 1e4)]
+fn a_ground_on_a_heavy_row_holds_a_light_one(
+    #[case] grounds: &[(u32, u32, f64, f64)],
+    #[case] heavy: f64,
+) {
     let factor = match grounds {
         [] => {
             let edges = Laplacian::weighted(3, &[0u32, 1], &[1u32, 2], &[1.0, 1e8]).unwrap();
             factorize(Sddm::new(edges, &[1e-12, 0.0, 1e-8]).unwrap())
         }
         grounds => {
-            let edges = [(0, 1, 1.0, -1.0), (1, 2, 1e4, -1e4)];
+            let edges = [(0, 1, 1.0, -1.0), (1, 2, 1e4, -heavy)];
             let columns = edges.iter().chain(grounds).copied();
             let (a, b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = columns.collect();
             factorize(FactorWidth2::new(3, (&a, &x), (&b, &y)).unwrap())
