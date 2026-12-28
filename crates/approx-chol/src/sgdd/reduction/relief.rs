@@ -6,15 +6,15 @@ use crate::sgdd::forest::Forest;
 use crate::storage::OffDiagonal;
 use crate::{widen, Index, Real};
 
-/// The part of each row's `rest`, its surplus or deficit but for a stated ground, that stays a ground: the surpluses brought down to a sum of `least`, their own `1ᵀM1` or a floor, so by the energy the clamped deficits add along `1`. First each strongly joined set of rows pays its own deficits, as far as the edges that leave it could not carry them ([`kept`]); then every row pays by one factor what is left.
+/// What of each row's `surplus`, a deficit where negative, stays a ground, each as `ε s`: the surpluses brought down to a sum of `least`, `1ᵀM1` or a floor, so by the energy the clamped deficits add along `1`. First each strongly joined set of rows pays its own deficits, as far as the edges that leave it could not carry them ([`kept`]); then every row pays by one factor what is left.
 pub(super) fn relieved<T: Real, I: Index>(
-    rest: &[f64],
+    surplus: &[f64],
     abs: &[T],
     m: &OffDiagonal<T, I>,
     least: f64,
 ) -> Vec<f64> {
-    let kept = kept(rest, abs, m);
-    let rows = || rest.iter().map(|&s| s.max(0.0)).zip(&kept);
+    let kept = kept(surplus, abs, m);
+    let rows = || surplus.iter().map(|&s| s.max(0.0)).zip(&kept);
     let (all, left) = rows().fold((0.0, 0.0), |(all, left), (s, &kept)| {
         (all + s, left + s * kept)
     });
@@ -61,10 +61,10 @@ impl Set {
 }
 
 /// The share of its surplus each row keeps. Sets of rows grow along `M`'s edges, strongest first to a factor of two, and once all edges of a strength are in, each they touch settles, every row of it by the same share. A clamp up to the weight of the edges that leave the set, its cut, adds no more to the set's energy along `1` than they already give it; what is above is the set's own to pay, not the rows' outside.
-fn kept<T: Real, I: Index>(rest: &[f64], abs: &[T], m: &OffDiagonal<T, I>) -> Vec<f64> {
-    let n = rest.len();
+fn kept<T: Real, I: Index>(surplus: &[f64], abs: &[T], m: &OffDiagonal<T, I>) -> Vec<f64> {
+    let n = surplus.len();
     let epsilon = widen(T::epsilon());
-    let mut sets: Vec<Set> = (rest.iter().zip(abs))
+    let mut sets: Vec<Set> = (surplus.iter().zip(abs))
         .map(|(&s, &abs)| Set {
             held: s.max(0.0),
             owed: (-s).max(0.0),
@@ -177,8 +177,8 @@ mod tests {
     fn what_no_set_paid_all_pay_alike() {
         let residues = [2.0, -5.0, 2.0, 1.5];
         let (abs, m) = graph(&star([0.25, 2.0, 0.5]));
-        let rest = residues.map(|r| f64::EPSILON * r);
-        let grounds = relieved(&rest, &abs, &m, rest.iter().sum());
+        let surplus = residues.map(|r| f64::EPSILON * r);
+        let grounds = relieved(&surplus, &abs, &m, surplus.iter().sum());
         let left = [2.0, 0.0, 0.75 / 9.0, 1.5 / 9.0];
         for (ground, left) in grounds.iter().zip(left) {
             assert!(

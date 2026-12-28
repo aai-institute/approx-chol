@@ -557,10 +557,9 @@ fn a_scaled_frustrated_block_keeps_its_stated_ground<T: Real>(#[case] _one: T) {
         (4, 5, ground.sqrt(), 0.0),
     ];
     let scaled = |v: f64, i: u32| T::from(v / z[i as usize]).unwrap();
-    let a = columns.map(|c| c.0);
-    let b = columns.map(|c| c.1);
-    let x = columns.map(|(i, _, x, _)| scaled(x, i));
-    let y = columns.map(|(_, j, _, y)| scaled(y, j));
+    let (a, b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = (columns.into_iter())
+        .map(|(i, j, x, y)| (i, j, scaled(x, i), scaled(y, j)))
+        .collect();
     let gram = FactorWidth2::new(6, (&a, &x), (&b, &y)).unwrap();
     let mut e = [T::zero(); 6];
     e[0] = T::one();

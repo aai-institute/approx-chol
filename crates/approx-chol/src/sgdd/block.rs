@@ -34,28 +34,6 @@ impl<T: Real> Grounding<T> {
         }
     }
 
-    /// The surplus on `grounds`, the rows whose surplus is a ground, each other row's rounding zeroed; with none, every entry. Below the range floor (#163) a ground is out of range, `Err` naming its row, and any other entry is zeroed; zeroing all of a surplus is out of range at its first.
-    pub(crate) fn kept(self, grounds: Option<&[bool]>) -> Result<Self, usize> {
-        let Some(mut surplus) = self.0 else {
-            return Ok(self);
-        };
-        let mut zeroed = None;
-        for (i, s) in surplus.iter_mut().enumerate() {
-            match (grounds.map(|g| g[i]), crate::in_range(*s)) {
-                (Some(true), false) => return Err(i),
-                (Some(false), _) | (None, false) => {
-                    zeroed = zeroed.or((*s > T::zero()).then_some(i));
-                    *s = T::zero();
-                }
-                (Some(true) | None, true) => {}
-            }
-        }
-        match (Self::of(surplus.into_vec()), zeroed) {
-            (kept, Some(i)) if !kept.is_grounded() => Err(i),
-            (kept, _) => Ok(kept),
-        }
-    }
-
     pub(crate) fn ungrounded() -> Self {
         Self(None)
     }

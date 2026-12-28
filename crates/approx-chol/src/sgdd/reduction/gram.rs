@@ -61,7 +61,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
                     // On a Perron vector only a block under the floor, or in the singular band, wider in `f32`, asks the columns.
                     if matches!(folded.vector, Scaling::PerronVector { .. }) {
                         let energy = folded.energy();
-                        let asks = energy.rest < ground_floor::<T>() * energy.trace
+                        let asks = energy.ones < ground_floor::<T>() * energy.trace
                             || energy.in_band::<T>();
                         if folded.vector.outcome() == ScalingOutcome::Refuted || !asks {
                             let settled = folded.on_perron_vector(energy, None::<&RowSurplus>);
@@ -106,21 +106,6 @@ enum Settling<'p, T, I> {
     Settled(IrreducibleBlock<T, I>),
 }
 
-impl<T, I> Settling<'_, T, I> {
-    /// Whether a pending block is frustrated, and whether it is scaled.
-    fn kind(&self) -> (bool, bool) {
-        match self {
-            Self::Pending(Folded {
-                balance, vector, ..
-            }) => (
-                *balance == Balance::Frustrated,
-                !matches!(vector, Scaling::Identity),
-            ),
-            Self::Settled(_) => (false, false),
-        }
-    }
-}
-
 /// Summed from `V`'s columns, by vertex, with the components whose cycles `V` certifies.
 struct GramSurplus<'a, I, F> {
     /// By columns that do not couple: one-ended, or cancelling others of their cell; in a scaled frustrated block, by each column's energy too.
@@ -138,11 +123,10 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
 
     /// Unfolded, a frustrated block's columns do not say what they couple, so its rows do.
     fn rest<'a>(&'a self, folded: &'a Folded<'_, T, I>) -> impl Iterator<Item = f64> + Clone + 'a {
-        let epsilon = widen(T::epsilon());
         let frustrated = folded.balance == Balance::Frustrated;
-        (folded.m.vertices().iter().zip(folded.rows.deficits())).map(move |(v, deficit)| {
+        (folded.m.vertices().iter().zip(RowSurplus.rest(folded))).map(move |(v, row)| {
             match frustrated {
-                true => -epsilon * deficit - self.stated[v.index()],
+                true => row - self.stated[v.index()],
                 false => self.rest[v.index()],
             }
         })
@@ -172,7 +156,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         let floats = past.is_none()
             && match Surplus::<T, I>::certifies(gram, self.m.vertices()) {
                 true => energy.in_band::<T>(),
-                false => energy.stated + energy.rest <= widen(T::epsilon()) * energy.trace,
+                false => energy.ones <= widen(T::epsilon()) * energy.trace,
             };
         let grounding = match floats {
             true => Grounding::ungrounded(),
@@ -207,7 +191,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     // Summed as `ε s`, so that no part overflows where a row's sum does not.
     let (mut stated, mut rest) = (vec![0.0f64; n], vec![0.0f64; n]);
     // Per block, a frustrated one's unused.
-    let mut energies = vec![Energy::default(); blocks.len()];
+    let mut energies = vec![Energy::default(); if folds { blocks.len() } else { 0 }];
     if folds {
         stage.check()?;
         let epsilon = widen(T::epsilon());
@@ -224,39 +208,36 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                 };
                 match (end(column.a, column.v_a), end(column.b, column.v_b)) {
                     (Some((a, c, u_a)), Some((b, c_b, u_b))) if c == c_b => {
-                        // Unfolded, a frustrated block's columns couple with either sign: the ground that one against its cell's states is dropped (#698).
-                        let (frustrated, scaled) = blocks[c].kind();
-                        let u_b = match frustrated && (u_a > 0.0) == (u_b > 0.0) {
-                            true => -u_b,
-                            false => u_b,
+                        let Settling::Pending(folded) = &blocks[c] else {
+                            return;
                         };
-                        let p = u_a + u_b;
-                        let (s_a, s_b) = (w(epsilon * u_a, p), w(epsilon * u_b, p));
-                        let ones = w(epsilon * p, p);
-                        let energy = &mut energies[c];
-                        if frustrated {
-                            // Its rows tell the rest. Scaled, their residue hides a column's energy, which its ends share.
-                            let share = if scaled { ones / 2.0 } else { 0.0 };
-                            stated[a] += share;
-                            stated[b] += share;
-                        } else if (u_a > 0.0) == (u_b > 0.0) {
-                            // Folded ends couple with opposite signs: with one sign, a column cancels others of its cell and states a ground at both (#695).
-                            stated[a] += s_a;
-                            stated[b] += s_b;
-                            energy.stated += ones;
-                        } else {
-                            rest[a] += s_a;
-                            rest[b] += s_b;
-                            energy.rest += ones;
+                        if folded.balance == Balance::Frustrated {
+                            // Its rows tell the rest. Scaled, their residue hides a column's energy, which its ends share. Unfolded, columns couple with either sign: the ground that one against its cell's states is dropped (#698).
+                            if !matches!(folded.vector, Scaling::Identity) {
+                                let p = u_a.abs() - u_b.abs();
+                                let share = w(epsilon * p, p) / 2.0;
+                                stated[a] += share;
+                                stated[b] += share;
+                            }
+                            return;
                         }
-                        energy.trace += w(epsilon * u_a, u_a) + w(epsilon * u_b, u_b);
+                        let p = u_a + u_b;
+                        // Folded ends couple with opposite signs: with one sign, a column cancels others of its cell and states a ground at both (#695).
+                        let sums = match (u_a > 0.0) == (u_b > 0.0) {
+                            true => &mut stated,
+                            false => &mut rest,
+                        };
+                        sums[a] += w(epsilon * u_a, p);
+                        sums[b] += w(epsilon * u_b, p);
+                        energies[c].ones += w(epsilon * p, p);
+                        energies[c].trace += w(epsilon * u_a, u_a) + w(epsilon * u_b, u_b);
                     }
                     // One-ended, a column states a ground of its end's own square.
                     (a, b) => {
                         for (i, c, u) in [a, b].into_iter().flatten() {
                             let ground = w(epsilon * u, u);
                             stated[i] += ground;
-                            energies[c].stated += ground;
+                            energies[c].ones += ground;
                             energies[c].trace += ground;
                         }
                     }

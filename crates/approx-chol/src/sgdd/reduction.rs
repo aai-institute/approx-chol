@@ -165,18 +165,17 @@ trait Surplus<T: Real, I: Index> {
     }
 }
 
-/// `ε·1ᵀM1`, in the two parts of its [`Surplus`], and `ε·tr M`, so that none can overflow.
+/// `ε·1ᵀM1` and `ε·tr M`, so that neither can overflow.
 #[derive(Clone, Copy, Default)]
 struct Energy {
-    stated: f64,
-    rest: f64,
+    ones: f64,
     trace: f64,
 }
 
 impl Energy {
     /// Whether `1ᵀM1` is within the singular band of `tr M`.
     fn in_band<T: Real>(self) -> bool {
-        within_band::<T>(self.stated + self.rest, self.trace)
+        within_band::<T>(self.ones, self.trace)
     }
 }
 
@@ -248,6 +247,9 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
     /// The rows whose stated ground is past the band of no entry, whatever scales the block, as it sums without cancellation; `None` when none is.
     fn stated<S: Surplus<T, I>>(&self, surplus: &S) -> Option<Box<[bool]>> {
         let n = self.rows.diagonal.len();
+        if !(0..n).any(|i| surplus.stated(self, i) > 0.0) {
+            return None;
+        }
         let stated = (0..n).map(|i| surplus.stated(self, i) / widen(T::epsilon()));
         let diagonal = self.rows.diagonal.iter().map(|&d| widen(d));
         let past =
@@ -264,29 +266,29 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         let stated = self.stated(surplus);
         let in_band = stated.is_none() && energy.in_band::<T>();
         let past = self.ground_rows(self.whole(surplus));
+        // Past its last band: what follows allocates as main's did once each band freed its count.
+        self.degrees.take();
         if in_band && (past.is_none() || surplus.certifies(self.m.vertices())) {
             let floating = Grounding::ungrounded();
             return Ok((self.m).block(Balance::Balanced, floating, self.vector, self.clamped));
         }
-        // Past its last band: the grounds below allocate as main's did once each band freed its count.
-        self.degrees.take();
         // `y = 1` is `M`'s positive vector: what the clamps add comes out of the surplus as energy, unless that takes a ground out of range.
-        let relieved = match self.clamped > 0.0 && !in_band {
-            true => (self.relieved(surplus, energy.stated + energy.rest, |_| true)).ok(),
-            false => None,
-        };
+        let relieved = (self.clamped > 0.0 && !in_band)
+            .then(|| self.relieved(surplus, energy.ones))
+            .and_then(|grounds| self.grounding(&grounds, |_| true).ok())
+            .filter(Grounding::is_grounded);
         // Columns sum the rest of a row that states a ground, so it is no rounding of that row's entries.
-        let real = |i: usize| [&stated, &past].into_iter().flatten().any(|real| real[i]);
-        let grounding = match (
-            relieved,
-            rows_where(
-                self.rows.diagonal.len(),
-                (0..self.rows.diagonal.len()).map(real),
-            ),
-        ) {
-            (Some(relieved), _) if relieved.is_grounded() => relieved,
-            (_, Some(real)) => self.judged(surplus, stated.as_deref(), Some(&real))?,
-            (_, None) => Grounding::ungrounded(),
+        let real = match (past, stated) {
+            (Some(mut past), Some(stated)) => {
+                (past.iter_mut().zip(&stated)).for_each(|(past, &stated)| *past |= stated);
+                Some(past)
+            }
+            (past, stated) => past.or(stated),
+        };
+        let grounding = match (relieved, real) {
+            (Some(relieved), _) => relieved,
+            (None, Some(real)) => self.judged(surplus, None, Some(&real))?,
+            (None, None) => Grounding::ungrounded(),
         };
         let grounding = match grounding.is_grounded() {
             true => grounding,
@@ -305,23 +307,16 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
                 .map(|(&d, s)| widen(T::epsilon()) * (widen(d) - s))
                 .collect();
         }
-        match self.grounding(&RowSurplus, &whole, |_| false)? {
+        match self.grounding(&whole, |_| false)? {
             grounding if grounding.is_grounded() => Ok(grounding),
             _ => Err(out_of_range(self.m.vertices(), argmax(&whole, |s| s))),
         }
     }
 
     /// The whole surplus, stated or rest, brought down to a sum of `least`: a coupling column's deficit is its row's, and what the row states goes towards it.
-    fn relieved<S: Surplus<T, I>>(
-        &self,
-        surplus: &S,
-        least: f64,
-        real: impl Fn(usize) -> bool,
-    ) -> Result<Grounding<T>, BuildError> {
+    fn relieved<S: Surplus<T, I>>(&self, surplus: &S, least: f64) -> Vec<f64> {
         let whole: Vec<f64> = self.whole(surplus).collect();
-        let m = self.m.off_diagonal();
-        let grounds = relief::relieved(&whole, &self.rows.abs, m, least);
-        self.grounding(&RowSurplus, &grounds, real)
+        relief::relieved(&whole, &self.rows.abs, self.m.off_diagonal(), least)
     }
 
     /// Each row's `(M1)_i`.
@@ -342,44 +337,44 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         let band = RATIO_BAND * widen(T::epsilon()) * widen(T::epsilon());
         let unscaled = matches!(self.vector, Scaling::Identity);
         let past = |i: usize| past.is_some_and(|past| past[i]);
-        let rest: Vec<f64> = (surplus.rest(self).zip(&self.rows.diagonal).enumerate())
-            .map(
-                |(i, (rest, &d))| match unscaled && (past(i) || rest < -band * widen(d)) {
-                    true => rest,
-                    false => 0.0,
-                },
-            )
+        let judged: Vec<f64> = (surplus.rest(self).zip(&self.rows.diagonal).enumerate())
+            .map(|(i, (rest, &d))| {
+                let real = unscaled && (past(i) || rest < -band * widen(d));
+                surplus.stated(self, i) + if real { rest } else { 0.0 }
+            })
             .collect();
         let real = |i: usize| past(i) || stated.is_some_and(|stated| stated[i]);
-        self.grounding(surplus, &rest, real)
+        self.grounding(&judged, real)
     }
 
-    /// Each row's stated ground and its judged `rest`, none below zero. Below the range floor a `real` one is an error, any other dropped; dropping all is an error at the first.
-    fn grounding<S: Surplus<T, I>>(
+    /// The ground each row's `surplus` is, none below zero. Below the range floor (#163) a `real` one is an error, any other dropped; dropping all is an error at the first.
+    fn grounding(
         &self,
-        surplus: &S,
-        rest: &[f64],
+        surplus: &[f64],
         real: impl Fn(usize) -> bool,
     ) -> Result<Grounding<T>, BuildError> {
-        let ground = |(i, rest): (usize, &f64)| {
-            ((surplus.stated(self, i) + rest) / widen(T::epsilon())).max(0.0)
-        };
-        let mut grounds: Vec<T> = Vec::with_capacity(rest.len());
-        for (i, ground) in rest.iter().enumerate().map(ground).enumerate() {
-            grounds.push(narrow(ground));
-            if ground > 0.0 && real(i) && !in_range(grounds[i]) {
-                return Err(out_of_range(self.m.vertices(), i));
+        let mut dropped = None;
+        let mut grounds: Vec<T> = Vec::with_capacity(surplus.len());
+        for (i, s) in surplus.iter().enumerate() {
+            let ground = narrow((s / widen(T::epsilon())).max(0.0));
+            let kept = in_range(ground);
+            if !kept {
+                dropped = dropped.or(Some(i));
+                if real(i) {
+                    return Err(out_of_range(self.m.vertices(), i));
+                }
             }
+            grounds.push(if kept { ground } else { T::zero() });
         }
-        (Grounding::of(grounds).kept(None)).map_err(|i| out_of_range(self.m.vertices(), i))
+        match (Grounding::of(grounds), dropped) {
+            (grounding, Some(i)) if !grounding.is_grounded() => {
+                Err(out_of_range(self.m.vertices(), i))
+            }
+            (grounding, _) => Ok(grounding),
+        }
     }
 
-    /// Whether what its clamps add comes out of its surplus on a Perron vector: a refuted `M` has no such energy to keep, and a frustrated one's is not its rows'.
-    fn relieves(&self) -> bool {
-        self.balance == Balance::Balanced && self.vector.outcome() != ScalingOutcome::Refuted
-    }
-
-    /// `M` on a Perron vector, whose rows miss balance by up to the policy's tolerance either way. Its deficits clamp, which adds their energy along `1`: where it [`relieves`](Self::relieves), [`relieved`](relief::relieved) takes it out of the surplus down to `1ᵀM1`, so the factored matrix keeps that, a ground's or none, without `y` settling which; else it keeps its whole surplus.
+    /// `M` on a Perron vector, whose rows miss balance by up to the policy's tolerance either way. Its deficits clamp, which adds their energy along `1`: where `M` is balanced and not refuted, [`relieved`](relief::relieved) takes it out of the surplus down to `1ᵀM1`, so the factored matrix keeps that, a ground's or none, without `y` settling which; else it keeps its whole surplus.
     ///
     /// Columns sum `1ᵀM1` as squares, so with a stated ground, or past the singular band, it counts however small. `M`'s rows give it only to rounding, so theirs is held to [`GROUND_FLOOR`], and settled in the singular band, where a ground may be rounding's or real and `M`'s entries do not say, every row takes the scaling's `ground` instead, which does not stall PCG on a singular `M` (#645) and costs it a few steps on another, whose range a floating factor would lose. `M` floats only where no row has a surplus: clamped, it is a Laplacian.
     fn on_perron_vector<S: Surplus<T, I>>(
@@ -388,32 +383,35 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         columns: Option<&S>,
     ) -> Result<IrreducibleBlock<T, I>, BuildError> {
         let in_band = energy.in_band::<T>();
-        let ones = energy.stated + energy.rest;
-        let grounding = match columns {
-            Some(columns) if !in_band || self.stated(columns).is_some() => {
-                self.relieved(columns, ones, |_| false)?
+        let grounds: Vec<f64> = match (columns, self.vector) {
+            (Some(columns), _) if !in_band || self.stated(columns).is_some() => {
+                self.relieved(columns, energy.ones)
+            }
+            // A refuted `M` has no energy of its clamps to give back, and a frustrated one's is not its rows'.
+            _ if self.balance == Balance::Frustrated
+                || self.vector.outcome() == ScalingOutcome::Refuted =>
+            {
+                self.whole(&RowSurplus).collect()
+            }
+            // Without a step the rows are `A`'s own, and none with a surplus is no ground; a step may have rounded one away.
+            (
+                _,
+                Scaling::PerronVector {
+                    ground, iterations, ..
+                },
+            ) if in_band
+                && ground > 0.0
+                && (iterations > 0 || RowSurplus.rest(&self).any(|s| s > 0.0)) =>
+            {
+                let ground = |&d: &T| ground * widen(T::epsilon()) * widen(d);
+                self.rows.diagonal.iter().map(ground).collect()
             }
             _ => {
-                // Without a step the rows are `A`'s own, and none with a surplus is no ground; a step may have rounded one away.
-                let settled = match self.vector {
-                    Scaling::PerronVector {
-                        ground, iterations, ..
-                    } if iterations > 0 || RowSurplus.rest(&self).any(|s| s > 0.0) => ground,
-                    _ => 0.0,
-                };
-                if !self.relieves() {
-                    let rest: Vec<f64> = RowSurplus.rest(&self).collect();
-                    self.grounding(&RowSurplus, &rest, |_| false)?
-                } else if settled > 0.0 && in_band {
-                    let ground = |&d: &T| settled * widen(T::epsilon()) * widen(d);
-                    let rest: Vec<f64> = self.rows.diagonal.iter().map(ground).collect();
-                    self.grounding(&RowSurplus, &rest, |_| false)?
-                } else {
-                    let least = ones.max(ground_floor::<T>() * energy.trace);
-                    self.relieved(&RowSurplus, least, |_| false)?
-                }
+                let floor = ground_floor::<T>() * energy.trace;
+                self.relieved(&RowSurplus, energy.ones.max(floor))
             }
         };
+        let grounding = self.grounding(&grounds, |_| false)?;
         Ok((self.m).block(self.balance, grounding, self.vector, self.clamped))
     }
 
@@ -429,28 +427,26 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         mut self,
         surplus: &S,
     ) -> Result<IrreducibleBlock<T, I>, BuildError> {
-        let past = self.ground_rows(self.whole(surplus));
+        let past = self.ground_rows(RowSurplus.rest(&self));
         self.degrees.take();
-        let stated = self.stated(surplus);
-        let grounding = self.judged(surplus, stated.as_deref(), past.as_deref())?;
+        let states = |i| surplus.stated(&self, i) > 0.0;
+        let grounding = match past.is_some() || (0..self.rows.diagonal.len()).any(states) {
+            true => self.judged(surplus, self.stated(surplus).as_deref(), past.as_deref())?,
+            false => Grounding::ungrounded(),
+        };
         Ok((self.m).block(Balance::Frustrated, grounding, self.vector, self.clamped))
     }
 
-    /// From `M`'s rows, `1ᵀM1 = tr M − Σ|offdiag(M)|`, all of it rest.
+    /// From `M`'s rows, `1ᵀM1 = tr M − Σ|offdiag(M)|`.
     fn energy(&self) -> Energy {
         let epsilon = widen(T::epsilon());
         let diagonal = crate::Sum2::of(&self.rows.diagonal, |_, d| epsilon * widen(d));
         let trace = diagonal.total();
         // `tr M` rounded on its own drops a surplus below its ulp, which the Gram path keeps.
-        let rest = (self.m.off_diagonal())
+        let ones = (self.m.off_diagonal())
             .scaled_abs_into(diagonal, -epsilon)
             .total();
-        let stated = 0.0;
-        Energy {
-            stated,
-            rest,
-            trace,
-        }
+        Energy { ones, trace }
     }
 
     /// The rows whose `surplus`, as `ε s`, is a ground: outweighing its coupling, or past its band less the clamp beside it, whose twin it may be; `None` when every one is rounding.
@@ -470,7 +466,7 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
 }
 
 /// The `n` rows where `holds` does, `None` when none: the mask is built only then.
-pub(super) fn rows_where(n: usize, holds: impl Iterator<Item = bool>) -> Option<Box<[bool]>> {
+fn rows_where(n: usize, holds: impl Iterator<Item = bool>) -> Option<Box<[bool]>> {
     let mut rows: Option<Box<[bool]>> = None;
     for (i, _) in holds.enumerate().filter(|&(_, holds)| holds) {
         rows.get_or_insert_with(|| vec![false; n].into())[i] = true;
