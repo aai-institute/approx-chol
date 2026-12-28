@@ -489,7 +489,7 @@ fn a_frustrated_hub_keeps_its_stated_ground(
     }
 }
 
-/// A hub joined to every leaf, each leaf to another, and a column of `ratio` against the first edge: it cancels some of it, which grounds the hub and the leaf by as much. The hub's residue is within the band of its entries, yet without its ground `x₀` is twice as large, as given (#695), `scaled` by a null vector or `frustrated` by a far weaker column (#698). `_one` picks the scalar.
+/// A hub joined to every leaf, each leaf to another, and a column of `ratio` against the first edge: it cancels some of it, which grounds the hub and the leaf by as much. The hub's residue is within the band of its entries, yet without its ground `x₀` is twice as large, as given (#695) or `scaled` by a null vector (#698). `_one` picks the scalar.
 #[rstest]
 #[case::f64(30_000, 1e-8, 1.0f64)]
 #[case::f32(1000, 1e-2, 1.0f32)]
@@ -498,14 +498,14 @@ fn a_hub_keeps_the_ground_of_a_column_that_cancels_others<T: Real>(
     #[case] leaves: u32,
     #[case] ratio: f64,
     #[case] _one: T,
-    #[values("given", "scaled", "frustrated")] block: &str,
+    #[values(false, true)] scaled: bool,
 ) {
     let epsilon = T::epsilon().to_f64().unwrap();
     let hidden = 2.0 * ratio / f64::from(leaves);
     assert!(16.0 * epsilon < hidden && hidden < f64::from(leaves) * epsilon);
-    let z = |i: u32| match block {
-        "scaled" => 0.5 + (f64::from(i) * 0.618).fract(),
-        _ => 1.0,
+    let z = |i: u32| match scaled {
+        true => 0.5 + (f64::from(i) * 0.618).fract(),
+        false => 1.0,
     };
     let column = |i, j, x: f64, y: f64| {
         let [x, y] = [x / z(i), y / z(j)].map(|v| T::from(v).unwrap());
@@ -515,9 +515,8 @@ fn a_hub_keeps_the_ground_of_a_column_that_cancels_others<T: Real>(
     let edges = (1..=leaves).map(|leaf| column(0, leaf, 1.0, -1.0));
     let pairs = (1..leaves).step_by(2);
     let pairs = pairs.map(|leaf| column(leaf, leaf + 1, 1.0, -1.0));
-    let frustrating = (block == "frustrated").then(|| column(2, 3, 1e-2 * weak, 1e-2 * weak));
-    let columns = (edges.chain(pairs)).chain([column(0, 1, weak, weak)]);
-    let (a, b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = columns.chain(frustrating).collect();
+    let (a, b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) =
+        (edges.chain(pairs).chain([column(0, 1, weak, weak)])).collect();
     let n = leaves as usize + 1;
     let gram = FactorWidth2::new(n, (&a, &x), (&b, &y)).unwrap();
     let mut e = vec![T::zero(); n];

@@ -10,6 +10,7 @@ use crate::sgdd::decomposition::{assemble_values, Cut, Onto, SymmetricBlock};
 use crate::sgdd::forest::{Forest, Potential};
 use crate::sgdd::scaling::{self, Scaling, ScalingPolicy};
 use crate::sgdd::{Components, Reduced};
+use crate::storage::OffDiagonal;
 use crate::{in_range, narrow, widen, BuildError, Index, Real, Stage};
 
 impl<T: Real, I: Index> Reduced<T, I> {
@@ -32,12 +33,12 @@ impl<T: Real, I: Index> Reduced<T, I> {
             // Built by whichever block first fails dominance, or is clamped within the policy's slack: a dominant input pays only once a block's band fails.
             let nulls = OnceLock::<(Vec<f64>, Vec<I>)>::new();
             let counted = OnceLock::new();
-            // Each stored cell has a column: one more shares its cell or couples nothing, and may state a ground. Most `V` have none, and a scan that says so costs less than the pass.
+            // Each stored cell has a column, so two ends: more, and some column shares its cell or couples nothing, and may state a ground. Most `V` have none, and a scan that says so costs less than the pass.
             let grounds = |folded: &Folded<'_, T, I>| {
-                let (component, columns) =
-                    counted.get_or_init(|| column_counts::<T, J, I>(v, components));
+                let (component, ends) =
+                    counted.get_or_init(|| column_ends::<T, J, I>(v, components));
                 let c = component[folded.m.vertices()[0].index()];
-                columns[c.index()] > folded.m.off_diagonal().entries()
+                ends[c.index()] > 2 * folded.m.off_diagonal().nnz()
             };
             // Scales from a balanced component's null vector, where `V` proves one.
             let null = |balance, vertices: &[I], diagonal: &[T]| {
@@ -185,7 +186,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     let (mut block_of, mut factor) = (vec![I::max_value(); n], vec![0.0; n]);
     // A frustrated block's entries, and each vertex's place in its block, to look up the cell of a column.
     let mut frustrated = vec![None; blocks.len()];
-    let mut slots = vec![I::zero(); n];
+    let mut slots = Vec::new();
     for (c, block) in blocks.iter().enumerate() {
         let Settling::Pending(Folded {
             m: block, balance, ..
@@ -193,11 +194,16 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
         else {
             continue;
         };
-        frustrated[c] = (*balance == Balance::Frustrated).then(|| block.off_diagonal());
+        if *balance == Balance::Frustrated {
+            frustrated[c] = Some(block.off_diagonal());
+            slots.resize(n, I::zero());
+            for (slot, vertex) in block.vertices().iter().enumerate() {
+                slots[vertex.index()] = I::from_index(slot);
+            }
+        }
         for (slot, vertex) in block.vertices().iter().enumerate() {
             block_of[vertex.index()] = I::from_index(c);
             factor[vertex.index()] = widen(block.factor(slot));
-            slots[vertex.index()] = I::from_index(slot);
         }
     }
     let mut surplus = vec![0.0f64; n];
@@ -221,15 +227,12 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                 };
                 match (end(column.a, column.v_a), end(column.b, column.v_b)) {
                     (Some((a, c, u_a)), Some((b, c_b, u_b))) if c == c_b => {
-                        // Folded by its cell's sign: a column that has it couples. In a cell that cancelled out, either sign may.
+                        // Folded where its cell is positive, so that a column with its cell's sign couples.
+                        let cell =
+                            |m: &OffDiagonal<T, I>| m.between(slots[a].index(), slots[b].index());
                         let u_b = match frustrated[c] {
-                            Some(m) => {
-                                let cell = m.between(slots[a].index(), slots[b].index());
-                                let positive = cell.is_some_and(|cell| cell > T::zero());
-                                let couples = ((u_a > 0.0) == (u_b > 0.0)) == positive;
-                                u_b.copysign(if couples { -u_a } else { u_a })
-                            }
-                            None => u_b,
+                            Some(m) if cell(m).is_some_and(|cell| cell > T::zero()) => -u_b,
+                            _ => u_b,
                         };
                         let p = u_a + u_b;
                         let (s_a, s_b) = (w(u_a, p), w(u_b, p));
@@ -256,7 +259,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
             },
         );
     }
-    drop((block_of, factor));
+    drop((block_of, factor, slots));
     // `|u_i·p| ≤ (u_i² + p²)/2`: a running sum past `f64::MAX` puts `m_ii` or `1ᵀM1` past range.
     let in_range = |&s: &f64| s.is_finite() && narrow::<T>(s.max(0.0)).is_finite();
     if let Some(vertex) = surplus.iter().position(|s| !in_range(s)) {
@@ -358,27 +361,23 @@ fn component_of<T: Real, I: Index>(n: usize, components: &Components<I, T>) -> V
     component
 }
 
-/// Each vertex's coupled component, and per component the columns with an end in it.
-fn column_counts<T: Real, J: PrimInt, I: Index>(
+/// Each vertex's coupled component, and per component how many nonzero ends columns have in it.
+fn column_ends<T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     components: &Components<I, T>,
 ) -> (Vec<I>, Vec<usize>) {
     let component = component_of(v.n(), components);
-    let mut columns = vec![0; components.coupled.len() + 1];
+    let mut ends = vec![0; components.coupled.len() + 1];
     v.for_each_column::<I>(
         #[inline(always)]
         |column| {
-            if column.zero_weight() {
-                return;
-            }
-            let end = |i: I, v_i: T| (v_i != T::zero()).then(|| component[i.index()].index());
-            let (a, b) = (end(column.a, column.v_a), end(column.b, column.v_b));
-            for c in [a, b.filter(|_| a != b)].into_iter().flatten() {
-                columns[c] += 1;
+            if !column.zero_weight() {
+                ends[component[column.a.index()].index()] += usize::from(column.v_a != T::zero());
+                ends[component[column.b.index()].index()] += usize::from(column.v_b != T::zero());
             }
         },
     );
-    (component, columns)
+    (component, ends)
 }
 
 /// A column's component when both ends are nonzero in it.

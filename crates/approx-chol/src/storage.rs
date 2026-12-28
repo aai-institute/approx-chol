@@ -344,11 +344,13 @@ impl<T: Real, I: Index> OffDiagonal<T, I> {
     }
 
     /// The entries stored, each edge once.
-    pub(crate) fn entries(&self) -> usize {
+    pub(crate) fn nnz(&self) -> usize {
         self.stored().0.nnz()
     }
 
     /// The entry between rows `i` and `j` in local order, if stored.
+    // Inlined in the pass over `V`, it cost columns that look nothing up 14 instructions each.
+    #[inline(never)]
     pub(crate) fn between(&self, i: usize, j: usize) -> Option<T> {
         let (rows, offset) = self.stored();
         rows.entry(i.min(j), i.max(j) - offset)
