@@ -2,7 +2,7 @@
 
 use crate::common::build::factorize_with;
 use approx_chol::input::FactorWidth2;
-use approx_chol::{ApproxInverse, Config, Threads};
+use approx_chol::{ApproxInverse, Config, Real, Threads};
 use rstest::rstest;
 
 use crate::common::lcg::Lcg;
@@ -35,7 +35,7 @@ enum Column {
 const GROUND: f64 = 1e-9;
 
 /// The factor of the Gram of `columns` for a direct solve.
-fn factor(n: usize, columns: &[(u32, u32, f64, f64)]) -> ApproxInverse {
+fn factor<T: Real>(n: usize, columns: &[(u32, u32, T, T)]) -> ApproxInverse<T> {
     let (a, b): (Vec<_>, Vec<_>) = columns.iter().map(|c| (c.0, c.1)).unzip();
     let (x, y): (Vec<_>, Vec<_>) = columns.iter().map(|c| (c.2, c.3)).unzip();
     let gram = FactorWidth2::new(n, (&a, &x), (&b, &y)).unwrap();
@@ -78,6 +78,21 @@ fn hub(path: Path, column: Column) -> f64 {
 fn a_stated_ground_is_kept(#[case] path: Path, #[case] column: Column) {
     let ratio = hub(path, column);
     assert!((ratio - 1.0).abs() <= 1e-2, "{ratio}");
+}
+
+/// In `f32` the singular band is wider than the floor, and a block in it asks its columns too: here a ring of five scaled by iteration, its ground `3ε` of the trace.
+#[test]
+fn a_stated_ground_in_the_singular_band_is_kept_in_f32() {
+    let ground = 30.0 * f32::EPSILON;
+    let z = |i: u32| 0.5 + (i as f32 * 0.618_034).fract();
+    let mut v: Vec<_> = (0..5)
+        .map(|i| (i, (i + 1) % 5, 1.0 / z(i), -1.0 / z((i + 1) % 5)))
+        .collect();
+    v[4].3 *= 1.0 + 4e-4;
+    v.push((0, 1, ground.sqrt() / z(0), 0.0));
+    let x = (factor(5, &v).solve_at(&[1.0, 0.0, 0.0, 0.0, 0.0], Threads::ONE)).unwrap();
+    let ratio = x[0] * ground / z(0).powi(2);
+    assert!((ratio - 1.0).abs() <= 5e-2, "{ratio}");
 }
 
 /// The limit: telling a cancelling column from one that frustrates takes a lookup of its cell, which cost more than the ground is worth to a preconditioner (#698, #708).

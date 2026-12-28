@@ -486,7 +486,7 @@ fn row_surplus<T: Real>(RowSums { diagonal, abs }: &RowSums<T>) -> Grounding<T> 
 /// The least `1ᵀM̃1`, relative to `tr M`, the relief leaves a block on a Perron vector whose surplus has it, where only `M`'s rows tell `1ᵀM1`, or `T`'s `ε` where that is more: under it rounding in a solve outweighs the ground. In `f64` PCG stalled at `64ε` and at no power of two measured from `512ε` to `32768ε`, this `4096ε`; in `f32` it stalled at `0`, not at `ε/4`, and from `4ε` on the floor held grounds the clamps' energy should have left (#623).
 const GROUND_FLOOR: f64 = f64::EPSILON * 4096.0;
 
-/// [`GROUND_FLOOR`] for `T`. A Gram's block under it asks `V` for its `1ᵀM1`, by a pass over the columns that others are spared (#709).
+/// [`GROUND_FLOOR`] for `T`. A Gram's block under it, or in the singular band, asks `V` for its `1ᵀM1`, by a pass over the columns that others are spared (#709).
 fn ground_floor<T: Real>() -> f64 {
     GROUND_FLOOR.max(widen(T::epsilon()))
 }

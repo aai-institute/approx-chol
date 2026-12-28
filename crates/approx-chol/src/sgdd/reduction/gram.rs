@@ -58,10 +58,12 @@ impl<T: Real, I: Index> Reduced<T, I> {
                         .map_or_else(|| scaling::relax(a, policy, stage), Ok)
                 })
                 .and_then(|mut folded| {
-                    // On a Perron vector only a block under the floor asks the columns.
+                    // On a Perron vector only a block under the floor, or in the singular band, wider in `f32`, asks the columns.
                     if matches!(folded.vector, Scaling::PerronVector { .. }) {
                         let band = folded.band();
-                        if !folded.relieves() || band.0 >= ground_floor::<T>() * band.1 {
+                        let asks = band.0 < ground_floor::<T>() * band.1
+                            || within_band::<T>(band.0, band.1);
+                        if !(folded.relieves() && asks) {
                             let settled = folded.on_perron_vector(band, &RowSurplus);
                             return settled.map(Settling::Settled);
                         }
