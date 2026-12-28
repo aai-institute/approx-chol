@@ -243,26 +243,20 @@ fn positive<T: Real>(scales: Box<[T]>, vector: Scaling) -> Result<Relaxation<T>,
         .map_or(Ok((scales, vector)), Err)
 }
 
-/// `|u|` of a null vector of the coupling columns' magnitudes: no iteration runs; `None` if a scale leaves `T`.
+/// `|u|` of a null vector of the coupling columns' magnitudes, or a small block's flow-free scales: no iteration runs; `None` if a scale leaves `T`.
 pub(super) fn null_scaling<T: Real>(
-    u: impl Iterator<Item = f64>,
+    u: impl Iterator<Item = f64> + Clone,
     diagonal: &[T],
 ) -> Option<Relaxation<T>> {
-    let mut scales: Vec<f64> = u.map(f64::abs).collect();
-    centre(&mut scales, diagonal);
-    let scales = scales.into_iter().map(narrow).collect();
-    positive(scales, Scaling::NullVector).ok()
-}
-
-/// Scales `u > 0` so that `μ = u √d`, `M`'s diagonal, is centred by a power of two, not peaked at 1: `μ²` spans `(high/low)²`, past `f32`'s range from `2^52` on.
-pub(super) fn centre<T: Real>(u: &mut [f64], diagonal: &[T]) {
     let (low, high) =
-        (u.iter().zip(diagonal)).fold((f64::INFINITY, 0.0f64), |(low, high), (x, &d)| {
-            let mu = x * widen(d).sqrt();
+        (u.clone().zip(diagonal)).fold((f64::INFINITY, 0.0f64), |(low, high), (x, &d)| {
+            let mu = x.abs() * widen(d).sqrt();
             (low.min(mu), high.max(mu))
         });
+    // Centred by a power of two, not peaked at 1: `μ²` spans `(high/low)²`, past `f32`'s range from `2^52` on.
     let peak = high * 2f64.powi(-((high / low).log2() / 2.0).floor() as i32);
-    u.iter_mut().for_each(|x| *x /= peak);
+    let scales: Box<[T]> = u.map(|x| narrow::<T>(x.abs() / peak)).collect();
+    positive(scales, Scaling::NullVector).ok()
 }
 
 /// How far, in `ε`, a row ratio `Σ_j|a_ij|f_j / (a_ii f_i)` may sit from `1`: rounding's, and the dominance slack's floor.

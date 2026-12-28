@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 
 use num_traits::PrimInt;
 
-use super::small::settle_small;
+use super::small::{flow_free, FlowFree};
 use super::{ground_floor, out_of_range, rows_where, within_band, Folded, RowSurplus, Surplus};
 use crate::input::{Column, FactorWidth2};
 use crate::sgdd::block::{Balance, Grounding, IrreducibleBlock};
@@ -99,20 +99,37 @@ impl<T: Real, I: Index> Reduced<T, I> {
             });
             // `ρ` in `u = u*(1 + ρ)` by vertex, walked again only once a null-scaled row is past its band.
             let rho = LazyCell::new(|| null_roundings(v, components));
-            let settling = settle_small(v, signed, stage)?;
-            ground_or_float(v, settling, &certified, &rho, stage)
+            ground_or_float(v, flow_free(v, signed, stage)?, &certified, &rho, stage)
         })
     }
 }
 /// A reduced block, its surplus still to be decided, from `V`, or settled.
 pub(super) enum Settling<'p, T, I> {
     Pending(Folded<'p, T, I>),
+    /// Pending, on scales that leave its rows no flow.
+    FlowFree(Folded<'p, T, I>, FlowFree),
     Settled(IrreducibleBlock<T, I>),
 }
 
 impl<T, I> Settling<'_, T, I> {
     fn is_frustrated(&self) -> bool {
-        matches!(self, Self::Pending(folded) if folded.balance == Balance::Frustrated)
+        self.folded()
+            .is_some_and(|folded| folded.balance == Balance::Frustrated)
+    }
+
+    pub(super) fn small(&self) -> Option<&Folded<'_, T, I>>
+    where
+        T: Real,
+        I: Index,
+    {
+        self.folded().filter(|folded| folded.is_small())
+    }
+
+    fn folded(&self) -> Option<&Folded<'_, T, I>> {
+        match self {
+            Self::Pending(folded) | Self::FlowFree(folded, _) => Some(folded),
+            Self::Settled(_) => None,
+        }
     }
 }
 
@@ -209,6 +226,18 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
     }
 }
 
+impl<T: Real, I: Index> Folded<'_, T, I> {
+    /// `M` on its flow-free scales: every surplus is a sum of squares, so none is a deficit to clamp and no ground has to be told from rounding.
+    fn on_flow_free(
+        self,
+        gram: &GramSurplus<'_, I, impl FnOnce() -> Vec<I>>,
+    ) -> Result<IrreducibleBlock<T, I>, BuildError> {
+        let grounding = grounding(gram.surplus, self.m.vertices()).kept(None);
+        let grounding = grounding.map_err(|i| out_of_range(self.m.vertices(), i))?;
+        Ok((self.m).block(self.balance, grounding, self.vector, 0.0))
+    }
+}
+
 /// Each block in turn, the pending ones on one pass over `V`'s columns, which none takes when none is pending: a balanced one by [`Folded::settle`], or [`Folded::on_null_vector`] or [`Folded::on_perron_vector`] where that scales it, a frustrated one by [`Folded::frustrated`]. `stage` may stop it before that pass and before a settle, as [`Stage::block`](crate::Stage::block) checks, and counts each folded block once it settles.
 fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
@@ -219,11 +248,11 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
 ) -> Result<Cut<'p, I, T, IrreducibleBlock<T, I>>, BuildError> {
     let blocks = settling.blocks();
     // By vertex, sized only when a block is folded: blocks are disjoint, so one slot per vertex holds its block, `f_i` and surplus.
-    let folds = blocks.iter().any(|b| matches!(b, Settling::Pending(_)));
+    let folds = blocks.iter().any(|b| b.folded().is_some());
     let n = if folds { v.n() } else { 0 };
     let (mut block_of, mut factor) = (vec![I::max_value(); n], vec![0.0; n]);
     for (c, block) in blocks.iter().enumerate() {
-        let Settling::Pending(Folded { m: block, .. }) = block else {
+        let Some(Folded { m: block, .. }) = block.folded() else {
             continue;
         };
         for (slot, vertex) in block.vertices().iter().enumerate() {
@@ -232,6 +261,14 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
         }
     }
     let mut surplus = vec![0.0f64; n];
+    for block in blocks {
+        if let Settling::FlowFree(folded, FlowFree { factors, cancelled }) = block {
+            for (slot, vertex) in folded.m.vertices().iter().enumerate() {
+                factor[vertex.index()] = factors[slot];
+                surplus[vertex.index()] = cancelled[slot];
+            }
+        }
+    }
     // Data, not a cancelling row sum.
     let mut stated = vec![0.0f64; n];
     // `ε·1ᵀM1` and `ε·tr M` per block, a frustrated one's unused.
@@ -258,7 +295,14 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                             false => u_b,
                         };
                         let p = u_a + u_b;
-                        let (s_a, s_b) = (w(u_a, p), w(u_b, p));
+                        let (s_a, s_b) = match blocks[c] {
+                            // `|u_a| (|u_a| − |u_b|)` is half of the miss's square and of a flow that adds up to 0.
+                            Settling::FlowFree(..) => {
+                                let miss = u_a.abs() - u_b.abs();
+                                (w(miss, miss) / 2.0, w(miss, miss) / 2.0)
+                            }
+                            _ => (w(u_a, p), w(u_b, p)),
+                        };
                         surplus[a] += s_a;
                         surplus[b] += s_b;
                         // Folded ends couple with opposite signs: with one sign, a column cancels others of its cell and states a ground at both (#695).
@@ -305,6 +349,9 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                 (Balance::Frustrated, _) => folded.frustrated(&gram),
             }
         }),
+        Settling::FlowFree(folded, _) => {
+            stage.block(folded.m.vertices().len(), |_| folded.on_flow_free(&gram))
+        }
         Settling::Settled(block) => Ok(block),
     })
 }

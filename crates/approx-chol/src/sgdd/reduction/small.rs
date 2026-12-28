@@ -1,15 +1,14 @@
-//! The scales of a small block short of dominance, solved for directly where a larger one's are iterated.
+//! The scales of a small block short of dominance, solved for where a larger one's are iterated.
 
 use num_traits::PrimInt;
 
 use super::gram::Settling;
-use super::{out_of_range, Folded, RowSurplus};
-use crate::input::FactorWidth2;
-use crate::sgdd::block::{Balance, Grounding, IrreducibleBlock};
+use super::Folded;
+use crate::input::{Column, FactorWidth2};
 use crate::sgdd::decomposition::Cut;
-use crate::sgdd::scaling::{centre, Scaling};
+use crate::sgdd::scaling::{null_scaling, Scaling};
 use crate::storage::OffDiagonal;
-use crate::{in_range, narrow, widen, BuildError, Index, Real, Stage};
+use crate::{widen, BuildError, Index, Real, Stage};
 
 /// The most vertices a small block keeps, those an exact factor eliminates first aside: as many as one takes by default.
 const SMALL: usize = 24;
@@ -27,251 +26,182 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
         matches!(self.vector, Scaling::PerronVector { .. })
             && self.m.vertices().len() - self.eliminated() <= SMALL
     }
-
-    /// `M` scaled on by its flow-free scales, and grounded on its `ε·M1` there, both in `block`; where that leaves `T`'s range, as its rows say.
-    fn flow_free(self, block: &[Vertex]) -> Result<IrreducibleBlock<T, I>, BuildError> {
-        let n = block.len();
-        let scales: Vec<T> = block.iter().map(|v| narrow(v.y)).collect();
-        let positive = scales.iter().all(|&s| s > T::zero() && in_range(s));
-        let Some((m, _)) = positive.then(|| self.m.rescaled(&scales)).flatten() else {
-            let band = self.band();
-            return self.on_perron_vector(band, &RowSurplus);
-        };
-        // A miss rounds by some `nε` of its column's ends, so its energy by the square of that.
-        let trace: f64 = (self.rows.diagonal.iter().zip(block))
-            .map(|(&d, v)| widen(T::epsilon()) * v.y * widen(d) * v.y)
-            .sum();
-        let rounding = (4.0 * n as f64 * f64::EPSILON).powi(2) * trace;
-        let grounding = match self.balance {
-            Balance::Balanced if block.iter().map(|v| v.surplus).sum::<f64>() <= rounding => {
-                Grounding::ungrounded()
-            }
-            balance => {
-                let surplus = (block.iter()).map(|v| narrow(v.surplus / widen(T::epsilon())));
-                let of = Grounding::of(surplus.collect());
-                match of.kept(None) {
-                    Err(_) if balance == Balance::Frustrated => Grounding::ungrounded(),
-                    kept => kept.map_err(|i| out_of_range(self.m.vertices(), i))?,
-                }
-            }
-        };
-        Ok(m.block(self.balance, grounding, self.vector, 0.0))
-    }
 }
 
-/// What the columns with ends `i < j` in a small block add up to, in the list of `i`'s.
-struct Coupling {
-    /// `j`'s slot.
-    to: usize,
-    next: usize,
-    /// `Σ u_i²`.
-    low: f64,
-    /// `Σ u_j²`.
-    high: f64,
-    /// `Σ |u_i u_j|` of the columns of either sign.
-    products: [f64; 2],
-}
-
-/// Ends a list of couplings.
-const NONE: usize = usize::MAX;
-
-/// A vertex of a small block.
-struct Vertex {
-    block: usize,
-    slot: usize,
-    /// Its first coupling to a later vertex.
-    first: usize,
-    /// Its scale in `M`, and what the flow-free scales add to it.
-    scale: f64,
-    y: f64,
-    /// `ε·(M1)_i`.
-    surplus: f64,
-}
-
-/// The small blocks' couplings, each stored once.
-#[derive(Default)]
-struct Couplings(Vec<Coupling>);
-
-impl Couplings {
-    fn of(&self, vertex: &Vertex) -> impl Iterator<Item = &Coupling> + Clone {
-        let next = |c: &&Coupling| self.0.get(c.next);
-        std::iter::successors(self.0.get(vertex.first), next)
-    }
-
-    fn between(&mut self, low: &mut Vertex, to: usize) -> &mut Coupling {
-        let mut at = low.first;
-        while at != NONE && self.0[at].to != to {
-            at = self.0[at].next;
-        }
-        if at == NONE {
-            at = self.0.len();
-            self.0.push(Coupling {
-                to,
-                next: std::mem::replace(&mut low.first, at),
-                low: 0.0,
-                high: 0.0,
-                products: [0.0; 2],
-            });
-        }
-        &mut self.0[at]
-    }
-
-    /// The `y > 0`, to a factor, that leaves every vertex of `block` a flow `Σ (y_i² u_i² − y_j² u_j²)` of 0 over its couplings: `y²` is the stationary measure of the Markov chain that leaves `i` for `j` at rate `Σ u_i²`, which a connected block has, eliminated without a subtraction, so right in every entry (Grassmann, Taksar and Heyman 1985).
-    fn flow_free(&self, block: &[Vertex], eliminated: usize) -> Vec<f64> {
-        let (stars, kept) = block.split_at(eliminated);
-        let k = kept.len();
-        // Its diagonal is written and never read.
-        let mut rate = vec![0.0f64; k * k];
-        for (i, vertex) in kept.iter().enumerate() {
-            for c in self.of(vertex) {
-                let j = c.to - eliminated;
-                (rate[i * k + j], rate[j * k + i]) = (c.low, c.high);
-            }
-        }
-        let leaves = |star: &Vertex| self.of(star).map(|c| c.low).sum::<f64>();
-        for star in stars {
-            let out = leaves(star);
-            for from in self.of(star) {
-                for to in self.of(star) {
-                    rate[(from.to - eliminated) * k + to.to - eliminated] +=
-                        from.high / out * to.low;
-                }
-            }
-        }
-        for l in (1..k).rev() {
-            let (rest, last) = rate.split_at_mut(l * k);
-            let out: f64 = last[..l].iter().sum();
-            for row in rest.chunks_exact_mut(k) {
-                row[l] /= out;
-                let share = row[l];
-                for (to, last) in row[..l].iter_mut().zip(&*last) {
-                    *to += share * last;
-                }
-            }
-        }
-        let mut measure = vec![1.0f64; k];
-        for l in 1..k {
-            measure[l] = (0..l).map(|i| measure[i] * rate[i * k + l]).sum();
-        }
-        let stars = stars.iter().map(|star| {
-            let into = |c: &Coupling| c.high * measure[c.to - eliminated];
-            self.of(star).map(into).sum::<f64>() / leaves(star)
-        });
-        (stars.chain(measure.iter().copied()))
-            .map(f64::sqrt)
-            .collect()
-    }
-
-    /// Adds to the surplus of `block`, as `ε s`, what columns of one coupling cancel of each other.
-    fn add_cancelled(&self, block: &mut [Vertex], epsilon: f64) {
-        for i in 0..block.len() {
-            let mut at = block[i].first;
-            while let Some(c) = self.0.get(at) {
-                let cancelled = 2.0 * c.products[0].min(c.products[1]);
-                let surplus = epsilon * cancelled * block[i].y * block[c.to].y;
-                block[i].surplus += surplus;
-                block[c.to].surplus += surplus;
-                at = c.next;
-            }
-        }
-    }
-}
-
-/// Each small block that needs a scaling settled on its flow-free scales: every row's flow, `Σ (u_a² − u_b²)/2` over its columns' ends `u`, is 0. A row's surplus is `Σ |u_a| (|u_a| − |u_b|)`, half its columns' energy and that flow, so there it is squares alone: `Σ (|u_a| − |u_b|)²/2`, what one-ended columns state, and what columns cancel of each other. None is a deficit to clamp, and no ground has to be told from rounding.
-pub(super) fn settle_small<'p, T: Real, J: PrimInt, I: Index>(
+/// Puts each small block that needs a scaling on its flow-free scales: those where every row's flow, `Σ (u_a² − u_b²)` over its columns' ends `u`, is 0.
+pub(super) fn flow_free<'p, T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     settling: Cut<'p, I, T, Settling<'p, T, I>>,
     stage: Stage<'_>,
 ) -> Result<Cut<'p, I, T, Settling<'p, T, I>>, BuildError> {
-    let small = |block: &Settling<'p, T, I>| matches!(block, Settling::Pending(folded) if folded.is_small());
-    if !settling.blocks().iter().any(small) {
+    let small = || settling.blocks().iter().filter_map(|block| block.small());
+    if small().next().is_none() {
         return Ok(settling);
     }
     stage.check()?;
-    let mut place = vec![I::max_value(); v.n()];
-    let (mut vertices, mut couplings) = (Vec::new(), Couplings::default());
-    for (at, block) in (settling.blocks().iter().enumerate()).filter(|(_, block)| small(block)) {
-        let Settling::Pending(folded) = block else {
-            continue;
-        };
+    let mut blocks: Vec<Couplings> = small().map(Couplings::new).collect();
+    // By vertex, its small block and slot there.
+    let mut place = vec![(usize::MAX, 0); v.n()];
+    for (block, folded) in small().enumerate() {
         for (slot, vertex) in folded.m.vertices().iter().enumerate() {
-            place[vertex.index()] = I::from_index(vertices.len());
-            vertices.push(Vertex {
-                block: at,
-                slot,
-                first: NONE,
-                scale: widen(folded.m.factor(slot)),
-                y: 1.0,
-                surplus: 0.0,
-            });
+            place[vertex.index()] = (block, slot);
         }
     }
-    let end = |vertices: &[Vertex], i: I, v_i: T| match place[i.index()] {
-        p if p == I::max_value() || v_i == T::zero() => None,
-        p => Some((p.index(), vertices[p.index()].scale * widen(v_i))),
-    };
-    // Coupled, a column's ends are in one block; two that cancel exactly may couple none.
-    let coupled = |vertices: &[Vertex], i: usize, j: usize| vertices[i].block == vertices[j].block;
     v.for_each_column::<I>(|column| {
-        let ends = (
-            end(&vertices, column.a, column.v_a),
-            end(&vertices, column.b, column.v_b),
-        );
-        let (Some(a), Some(b)) = ends else {
-            return;
-        };
-        if !coupled(&vertices, a.0, b.0) {
-            return;
-        }
-        let ((i, u_i), (j, u_j)) = if vertices[a.0].slot < vertices[b.0].slot {
-            (a, b)
-        } else {
-            (b, a)
-        };
-        let to = vertices[j].slot;
-        let cell = couplings.between(&mut vertices[i], to);
-        cell.low += column.bilinear(u_i, u_i);
-        cell.high += column.bilinear(u_j, u_j);
-        cell.products[usize::from((u_i > 0.0) == (u_j > 0.0))] += column.bilinear(u_i, u_j).abs();
-    });
-    stage.check()?;
-    for block in vertices.chunk_by_mut(|a, b| a.block == b.block) {
-        let Settling::Pending(folded) = &settling.blocks()[block[0].block] else {
-            continue;
-        };
-        let mut y = couplings.flow_free(block, folded.eliminated());
-        centre(&mut y, &folded.rows.diagonal);
-        for (vertex, y) in block.iter_mut().zip(y) {
-            (vertex.scale, vertex.y) = (vertex.scale * y, y);
-        }
-    }
-    let epsilon = widen(T::epsilon());
-    v.for_each_column::<I>(|column| {
-        let ends = (
-            end(&vertices, column.a, column.v_a),
-            end(&vertices, column.b, column.v_b),
-        );
-        match ends {
-            (Some((a, u_a)), Some((b, u_b))) if coupled(&vertices, a, b) => {
-                let miss = u_a.abs() - u_b.abs();
-                let half = column.bilinear(epsilon * miss, miss) / 2.0;
-                vertices[a].surplus += half;
-                vertices[b].surplus += half;
-            }
-            (a, b) => {
-                for (i, u) in [a, b].into_iter().flatten() {
-                    vertices[i].surplus += column.bilinear(epsilon * u, u);
-                }
-            }
+        let ((block, a), (other, b)) = (place[column.a.index()], place[column.b.index()]);
+        // Columns between two blocks cancel exactly, and couple neither.
+        if block == other && block != usize::MAX {
+            blocks[block].add(&column, a, b);
         }
     });
-    let mut solved = vertices.chunk_by_mut(|a, b| a.block == b.block);
+    drop(place);
+    let mut blocks = blocks.into_iter();
     settling.try_map(|_, block| match block {
         Settling::Pending(folded) if folded.is_small() => {
-            let block = solved.next().expect("one a small block");
-            couplings.add_cancelled(block, epsilon);
-            (stage.block(block.len(), |_| folded.flow_free(block))).map(Settling::Settled)
+            Ok(blocks.next().expect("one a small block").settle(folded))
         }
         other => Ok(other),
     })
+}
+
+/// What a pass over `V` reads of a block on its flow-free scales.
+pub(super) struct FlowFree {
+    /// Its scales in `f64`: `T`'s rounding would leave the rows a flow.
+    pub(super) factors: Vec<f64>,
+    /// The surplus of each row that columns of one coupling state as they cancel.
+    pub(super) cancelled: Vec<f64>,
+}
+
+/// What the columns that couple a vertex `i` to a later one, `to`, add up to, `u` their scaled ends.
+struct Coupling {
+    to: usize,
+    /// `Σ u_i²`.
+    out: f64,
+    /// `Σ u_to²`.
+    back: f64,
+    /// `Σ |u_i u_to|` of the columns of either sign.
+    products: [f64; 2],
+}
+
+/// A small block's couplings.
+struct Couplings {
+    factors: Vec<f64>,
+    eliminated: usize,
+    /// Each vertex's to later ones: an eliminated vertex's are all it has.
+    later: Vec<Vec<Coupling>>,
+}
+
+impl Couplings {
+    fn new<T: Real, I: Index>(folded: &Folded<'_, T, I>) -> Self {
+        let n = folded.m.vertices().len();
+        Self {
+            factors: (0..n).map(|slot| widen(folded.m.factor(slot))).collect(),
+            eliminated: folded.eliminated(),
+            later: (0..n).map(|_| Vec::new()).collect(),
+        }
+    }
+
+    /// Adds a column with ends `a` and `b`, unless it is one-ended.
+    fn add<T: Real, I: Index>(&mut self, column: &Column<T, I>, a: usize, b: usize) {
+        if column.v_a == T::zero() || column.v_b == T::zero() {
+            return;
+        }
+        let a = (a, self.factors[a] * widen(column.v_a));
+        let b = (b, self.factors[b] * widen(column.v_b));
+        let ((i, u_i), (to, u_to)) = if a.0 < b.0 { (a, b) } else { (b, a) };
+        let later = &mut self.later[i];
+        let at = later.iter().position(|c| c.to == to).unwrap_or_else(|| {
+            later.push(Coupling {
+                to,
+                out: 0.0,
+                back: 0.0,
+                products: [0.0; 2],
+            });
+            later.len() - 1
+        });
+        let coupling = &mut later[at];
+        coupling.out += column.bilinear(u_i, u_i);
+        coupling.back += column.bilinear(u_to, u_to);
+        let same_sign = (u_i > 0.0) == (u_to > 0.0);
+        coupling.products[usize::from(same_sign)] += column.bilinear(u_i, u_to).abs();
+    }
+
+    /// `folded` on its flow-free scales, or as it is where those leave `T`'s range.
+    fn settle<'p, T: Real, I: Index>(self, folded: Folded<'p, T, I>) -> Settling<'p, T, I> {
+        let mut y = self.scales();
+        let scaled = null_scaling(y.iter().copied(), &folded.rows.diagonal)
+            .and_then(|(scales, _)| Some((folded.rescaled(&scales, folded.vector)?, scales[0])));
+        let Some((folded, first)) = scaled else {
+            return Settling::Pending(folded);
+        };
+        let unit = widen(first) / y[0];
+        y.iter_mut().for_each(|y| *y *= unit);
+        let cancelled = self.cancelled(&y);
+        let factors = self.factors.iter().zip(&y).map(|(f, y)| f * y).collect();
+        Settling::FlowFree(folded, FlowFree { factors, cancelled })
+    }
+
+    /// The flow-free scales `y`, to a factor: `y²` is the stationary measure of the Markov chain that leaves `i` for `j` at rate `Σ u_i²`.
+    fn scales(&self) -> Vec<f64> {
+        let (eliminated, kept) = self.later.split_at(self.eliminated);
+        let (k, slot) = (kept.len(), |c: &Coupling| c.to - self.eliminated);
+        let mut rate = vec![0.0; k * k];
+        for (i, later) in kept.iter().enumerate() {
+            for c in later {
+                rate[i * k + slot(c)] = c.out;
+                rate[slot(c) * k + i] = c.back;
+            }
+        }
+        // A step into an eliminated vertex goes on to one of its others.
+        let leaves = |star: &[Coupling]| star.iter().map(|c| c.out).sum::<f64>();
+        for star in eliminated {
+            for from in star {
+                let share = from.back / leaves(star);
+                for to in star {
+                    rate[slot(from) * k + slot(to)] += share * to.out;
+                }
+            }
+        }
+        let kept = stationary(rate, k);
+        let arrives = |star: &[Coupling]| star.iter().map(|c| kept[slot(c)] * c.back).sum::<f64>();
+        let eliminated = eliminated.iter().map(|star| arrives(star) / leaves(star));
+        (eliminated.chain(kept.iter().copied()))
+            .map(f64::sqrt)
+            .collect()
+    }
+
+    /// What columns of one coupling cancel of each other on the scales `y`, a surplus at both its ends.
+    fn cancelled(&self, y: &[f64]) -> Vec<f64> {
+        let mut cancelled = vec![0.0; y.len()];
+        for (i, later) in self.later.iter().enumerate() {
+            for c in later {
+                let least = c.products[0].min(c.products[1]);
+                let both = 2.0 * least * y[i] * y[c.to];
+                cancelled[i] += both;
+                cancelled[c.to] += both;
+            }
+        }
+        cancelled
+    }
+}
+
+/// The stationary measure, to a factor, of the connected chain that leaves `i` for `j` at `rate[i * k + j]`, whose diagonal is ignored: states are eliminated from the last without a subtraction, so each entry is right (Grassmann, Taksar and Heyman 1985).
+fn stationary(mut rate: Vec<f64>, k: usize) -> Vec<f64> {
+    for last in (1..k).rev() {
+        let (earlier, row) = rate.split_at_mut(last * k);
+        let row = &row[..last];
+        let leaves: f64 = row.iter().sum();
+        for from in earlier.chunks_exact_mut(k) {
+            from[last] /= leaves;
+            let share = from[last];
+            for (to, rate) in from.iter_mut().zip(row) {
+                *to += share * rate;
+            }
+        }
+    }
+    let mut measure = vec![1.0; k];
+    for j in 1..k {
+        measure[j] = (0..j).map(|i| measure[i] * rate[i * k + j]).sum();
+    }
+    measure
 }

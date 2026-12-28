@@ -604,6 +604,33 @@ fn two_small_blocks_keep_the_ground_of_columns_that_cancel_between_them() {
     assert!((x * 2.0 * weak * weak - 1.0).abs() < 1e-2, "{x:e}");
 }
 
+/// A frustrated cycle that misses, one edge of which a column of opposite sign cancels in part: what the two cancel is a ground at both ends.
+#[rstest]
+#[case::against_an_edge(1.0, 0.25)]
+#[case::outweighing_it(0.25, 1.0)]
+fn a_small_frustrated_block_keeps_what_its_columns_cancel(#[case] minus: f64, #[case] plus: f64) {
+    let columns = [
+        (0u32, 1u32, 1.0, -1.0),
+        (1, 2, 1.0, -1.0),
+        (2, 3, 1.0, -1.1),
+        (3, 0, 1.0, -1.0),
+        (0, 2, 0.5, 0.5),
+        (1, 3, minus, -minus),
+        (1, 3, plus, plus),
+    ];
+    let (a, b, x, y): (Vec<u32>, Vec<u32>, Vec<f64>, Vec<f64>) = columns.into_iter().collect();
+    let factor = factorize(FactorWidth2::new(4, (&a, &x), (&b, &y)).unwrap()).unwrap();
+    let solved = factor.solve(&[1.0, 0.0, 0.0, 0.0]).unwrap();
+    let mut left = [-1.0, 0.0, 0.0, 0.0];
+    for (a, b, x, y) in columns {
+        let (a, b) = (a as usize, b as usize);
+        let along = x * solved[a] + y * solved[b];
+        left[a] += x * along;
+        left[b] += y * along;
+    }
+    assert!(left.iter().all(|r| r.abs() < 1e-12), "{left:?}");
+}
+
 /// Two ways to state a ground that a frustrated block's rows do not tell from rounding, with no zero in `V`, or with few entries a row: two columns that cancel across to an isolated vertex, and a ground beside a row clamped by more.
 #[test]
 fn a_frustrated_block_keeps_a_ground_its_rows_hide() {

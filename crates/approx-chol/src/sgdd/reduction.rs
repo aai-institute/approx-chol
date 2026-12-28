@@ -221,14 +221,22 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
 
     /// `M` scaled on where that clamps it less and in range, else as it is.
     fn nearer(self, (scales, vector): scaling::Relaxation<T>) -> Self {
-        let scaled = self.m.rescaled(&scales).map(|(m, abs)| {
-            let diagonal = self.rows.scaled_diagonal(&scales);
-            Self::new(m, self.balance, RowSums { diagonal, abs }, vector)
-        });
-        match scaled {
+        match self.rescaled(&scales, vector) {
             Some(scaled) if scaled.clamped < self.clamped => scaled,
             _ => self,
         }
+    }
+
+    /// `M` scaled on, `None` out of range.
+    fn rescaled(&self, scales: &[T], vector: Scaling) -> Option<Self> {
+        let (m, abs) = self.m.rescaled(scales)?;
+        let diagonal = self.rows.scaled_diagonal(scales);
+        Some(Self::new(
+            m,
+            self.balance,
+            RowSums { diagonal, abs },
+            vector,
+        ))
     }
 
     /// Each row's `excess_i / m_ii` past its band, as [`Scaling::past_band`] reads `M`'s rows.
