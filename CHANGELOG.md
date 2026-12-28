@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A frustrated block built from columns keeps a weak ground that a column states at a vertex with many entries, as a balanced one does. In `f32`, one of 0.1% of the diagonal was dropped at 10,000 entries. ([#637])
+- A frustrated block built from columns keeps a weak ground that a column states at a vertex with many entries, by one end or by cancelling part of another column, as a balanced one does. In `f32`, one of 0.1% of the diagonal was dropped at 10,000 entries. ([#637], [#698])
 - A balanced block built from columns, diagonally dominant as given, keeps a weak ground at a vertex with many entries where one column cancels part of another, as an observation repeated with the opposite sign does. One of 2e-5 of the diagonal was dropped in `f32` at 1,000 entries. ([#695])
 - In `f64`, a singular block built from columns whose rows are short of dominance by less than 1e-9 is scaled by its null vector where that brings it nearer, as one short by more is. It was clamped and often grounded: on a ring of 100,000 vertices a direct solve was off by up to 20%, and is now to 1e-9. ([#296])
 - A balanced block built from columns, scaled or short of dominance by less than 1e-9, keeps the weak grounds its columns state and takes no cycle's rounding for one. Beside a heavier entry, a cancelling column or on a long ring, a direct solve was off by any factor. ([#698], [#700])

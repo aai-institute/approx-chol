@@ -31,11 +31,13 @@ impl<T: Real, I: Index> Reduced<T, I> {
         components.cut(|components| {
             // Built by whichever block first fails dominance, or is clamped within the policy's slack: a dominant input pays only once a block's band fails.
             let nulls = OnceLock::<(Vec<f64>, Vec<I>)>::new();
-            let grounded = OnceLock::new();
-            // Most `V` ground no block, and a scan that says so costs less than the pass.
+            let counted = OnceLock::new();
+            // Each stored cell has a column: one more shares its cell or couples nothing, and may state a ground. Most `V` have none, and a scan that says so costs less than the pass.
             let grounds = |folded: &Folded<'_, T, I>| {
-                let grounded = grounded.get_or_init(|| grounded_vertices(v, components));
-                (folded.m.vertices().iter()).any(|v| grounded[v.index()])
+                let (component, columns) =
+                    counted.get_or_init(|| column_counts::<T, J, I>(v, components));
+                let c = component[folded.m.vertices()[0].index()];
+                columns[c.index()] > folded.m.off_diagonal().entries()
             };
             // Scales from a balanced component's null vector, where `V` proves one.
             let null = |balance, vertices: &[I], diagonal: &[T]| {
@@ -78,7 +80,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
                     Ok(Settling::Pending(folded))
                 })
             })?;
-            drop(grounded);
+            drop(counted);
             // `u` freed before the column pass: only the certified set outlives the scaling.
             let read = nulls.into_inner().map(|(_, certified)| certified);
             let certified = LazyCell::new(|| {
@@ -94,7 +96,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
 struct GramSurplus<'a, I, F> {
     /// Each row's `(M1)_i`.
     surplus: &'a [f64],
-    /// Each row's ground stated by columns that do not couple: one-ended, or, in a balanced block, cancelling others of their cell.
+    /// Each row's ground stated by columns that do not couple: one-ended, or cancelling others of their cell.
     stated: &'a [f64],
     /// Sorted lowest vertices of certified components, built on first use.
     certified: &'a LazyCell<Vec<I>, F>,
@@ -181,7 +183,9 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     let folds = blocks.iter().any(|b| matches!(b, Settling::Pending(_)));
     let n = if folds { v.n() } else { 0 };
     let (mut block_of, mut factor) = (vec![I::max_value(); n], vec![0.0; n]);
-    let mut frustrated = vec![false; blocks.len()];
+    // A frustrated block's entries, and each vertex's place in its block, to look up the cell of a column.
+    let mut frustrated = vec![None; blocks.len()];
+    let mut slots = vec![I::zero(); n];
     for (c, block) in blocks.iter().enumerate() {
         let Settling::Pending(Folded {
             m: block, balance, ..
@@ -189,10 +193,11 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
         else {
             continue;
         };
-        frustrated[c] = *balance == Balance::Frustrated;
+        frustrated[c] = (*balance == Balance::Frustrated).then(|| block.off_diagonal());
         for (slot, vertex) in block.vertices().iter().enumerate() {
             block_of[vertex.index()] = I::from_index(c);
             factor[vertex.index()] = widen(block.factor(slot));
+            slots[vertex.index()] = I::from_index(slot);
         }
     }
     let mut surplus = vec![0.0f64; n];
@@ -216,16 +221,21 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                 };
                 match (end(column.a, column.v_a), end(column.b, column.v_b)) {
                     (Some((a, c, u_a)), Some((b, c_b, u_b))) if c == c_b => {
-                        // As if folded, so none reads as cancelling below: at most the row's surplus, which also has what parallel columns cancel.
+                        // Folded by its cell's sign: a column that has it couples. In a cell that cancelled out, either sign may.
                         let u_b = match frustrated[c] {
-                            true => u_b.copysign(-u_a),
-                            false => u_b,
+                            Some(m) => {
+                                let cell = m.between(slots[a].index(), slots[b].index());
+                                let positive = cell.is_some_and(|cell| cell > T::zero());
+                                let couples = ((u_a > 0.0) == (u_b > 0.0)) == positive;
+                                u_b.copysign(if couples { -u_a } else { u_a })
+                            }
+                            None => u_b,
                         };
                         let p = u_a + u_b;
                         let (s_a, s_b) = (w(u_a, p), w(u_b, p));
                         surplus[a] += s_a;
                         surplus[b] += s_b;
-                        // A balanced block's ends couple with opposite signs: with one sign, a column cancels others of its cell and states a ground at both (#695).
+                        // Folded ends couple with opposite signs: with one sign, a column cancels others of its cell and states a ground at both (#695).
                         if (u_a > 0.0) == (u_b > 0.0) {
                             stated[a] += s_a;
                             stated[b] += s_b;
@@ -348,23 +358,27 @@ fn component_of<T: Real, I: Index>(n: usize, components: &Components<I, T>) -> V
     component
 }
 
-/// Per vertex, whether a column that couples nothing ends there, and so states a ground: its other end is zero, or their cell cancelled and left them in two components.
-fn grounded_vertices<T: Real, J: PrimInt, I: Index>(
+/// Each vertex's coupled component, and per component the columns with an end in it.
+fn column_counts<T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     components: &Components<I, T>,
-) -> Vec<bool> {
+) -> (Vec<I>, Vec<usize>) {
     let component = component_of(v.n(), components);
-    let mut grounded = vec![false; v.n()];
+    let mut columns = vec![0; components.coupled.len() + 1];
     v.for_each_column::<I>(
         #[inline(always)]
         |column| {
-            if !column.zero_weight() && coupling(&column, &component).is_none() {
-                grounded[column.a.index()] |= column.v_a != T::zero();
-                grounded[column.b.index()] |= column.v_b != T::zero();
+            if column.zero_weight() {
+                return;
+            }
+            let end = |i: I, v_i: T| (v_i != T::zero()).then(|| component[i.index()].index());
+            let (a, b) = (end(column.a, column.v_a), end(column.b, column.v_b));
+            for c in [a, b.filter(|_| a != b)].into_iter().flatten() {
+                columns[c] += 1;
             }
         },
     );
-    grounded
+    (component, columns)
 }
 
 /// A column's component when both ends are nonzero in it.
