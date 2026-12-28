@@ -163,7 +163,7 @@ pub(in crate::sgdd) fn assemble_incidence<'a, T: Real, J: PrimInt + Sync, I: Ind
     Ok(Partitioned { a, partition })
 }
 
-/// An `Sddm`'s surplus under `settle`'s rule, decided per component where `s_i` and `Σ_j|c_ij|` are summed: rows past the band of no entry ground and the rest are rounding; with none past, a component floats in the singular band and keeps every `s_i` past it.
+/// An `Sddm`'s surplus, zeroed on each component that floats under `settle`'s rule: no row past the band of no entry, and `1ᵀM1` in the singular band. Any other keeps all of it, a ground as given and no rounding (#704).
 fn rounded<'a, T: Real, I: Index>(
     s: &'a [T],
     abs: &[f64],
@@ -174,21 +174,15 @@ fn rounded<'a, T: Real, I: Index>(
     for vertices in partition.components().filter(|vertices| vertices.len() > 1) {
         let surplus = vertices.iter().map(|v| widen(s[v.index()]));
         let diagonal = (vertices.iter().zip(surplus.clone())).map(|(v, s)| s + abs[v.index()]);
-        let past = || {
-            let (surplus, diagonal) = (surplus.clone(), diagonal.clone());
-            Scaling::Identity.past_band(epsilon, surplus, diagonal, (0, |_| 0))
-        };
+        let past = Scaling::Identity.past_band(epsilon, surplus.clone(), diagonal, (0, |_| 0));
         let floats = || {
             let ones = crate::Sum2::of(vertices, |_, v| epsilon * widen(s[v.index()])).total();
             let rows = crate::Sum2::of(vertices, |_, v| epsilon * abs[v.index()]).total();
             within_band::<T>(ones, ones + rows)
         };
-        if past().is_some_and(|mut past| past.any(|ratio| ratio > 0.0)) || floats() {
-            let past = past().into_iter().flatten().chain(std::iter::repeat(0.0));
-            for (v, ratio) in vertices.iter().zip(past) {
-                if ratio == 0.0 && s[v.index()] != T::zero() {
-                    kept.to_mut()[v.index()] = T::zero();
-                }
+        if past.is_none() && surplus.clone().any(|s| s > 0.0) && floats() {
+            for v in vertices {
+                kept.to_mut()[v.index()] = T::zero();
             }
         }
     }

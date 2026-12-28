@@ -8,7 +8,7 @@ use crate::input::{Column, FactorWidth2};
 use crate::sgdd::block::{Balance, Grounding, IrreducibleBlock};
 use crate::sgdd::decomposition::{assemble_values, Cut, Onto, SymmetricBlock};
 use crate::sgdd::forest::{Forest, Potential};
-use crate::sgdd::scaling::{self, Scaling, ScalingPolicy};
+use crate::sgdd::scaling::{self, Scaling, ScalingPolicy, RATIO_BAND};
 use crate::sgdd::{Components, Reduced};
 use crate::storage::OffDiagonal;
 use crate::{in_range, narrow, widen, BuildError, Index, Real, Stage};
@@ -71,9 +71,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
                             folded = folded.nearer(scales);
                         }
                     }
-                    if folded.balance == Balance::Frustrated
-                        && !(folded.hides_grounds() && grounds(&folded))
-                    {
+                    if folded.balance == Balance::Frustrated && !grounds(&folded) {
                         return folded.frustrated(&RowSurplus).map(Settling::Settled);
                     }
                     // Across the pass over `V`: its degrees are counted again once it settles, not held.
@@ -118,6 +116,17 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
         let past =
             Scaling::Identity.past_band(widen(T::epsilon()), stated, diagonal, (0, |_| 0))?;
         rows_where(folded.rows.diagonal.len(), past.map(|ratio| ratio > 0.0))
+    }
+
+    fn states(&self, folded: &Folded<'_, T, I>, i: usize) -> f64 {
+        let v = folded.m.vertices()[i].index();
+        let (stated, surplus) = (self.stated[v], self.surplus[v]);
+        // What coupling columns take from it is their rounding within the band of no entry, else real.
+        let band = RATIO_BAND * widen(T::epsilon()) * widen(folded.rows.diagonal[i]);
+        match stated - surplus <= band {
+            true => stated,
+            false => surplus.clamp(0.0, stated),
+        }
     }
 
     fn certifies(&self, vertices: &[I]) -> bool {
