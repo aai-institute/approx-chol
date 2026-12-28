@@ -32,7 +32,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
             // Built by whichever block first fails dominance, or is clamped within the policy's slack: a dominant input pays only once a block's band fails.
             let nulls = OnceLock::<(Vec<f64>, Vec<I>)>::new();
             let counted = OnceLock::new();
-            // In a frustrated block only a one-ended column states a ground: a scan that finds none costs less than the pass.
+            // In a frustrated block only a one-ended column's ground is read (#698): a scan that finds none costs less than the pass.
             let grounds = |folded: &Folded<'_, T, I>| {
                 let (component, one_ended) =
                     counted.get_or_init(|| one_ended::<T, J, I>(v, components));
@@ -224,7 +224,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                 };
                 match (end(column.a, column.v_a), end(column.b, column.v_b)) {
                     (Some((a, c, u_a)), Some((b, c_b, u_b))) if c == c_b => {
-                        // Unfolded, a frustrated block's columns couple with either sign: one against its cell's states no ground (#698).
+                        // Unfolded, a frustrated block's columns couple with either sign: the ground that one against its cell's states is dropped (#698).
                         let u_b = match blocks[c].is_frustrated() && (u_a > 0.0) == (u_b > 0.0) {
                             true => -u_b,
                             false => u_b,
@@ -368,7 +368,8 @@ fn one_ended<T: Real, J: PrimInt, I: Index>(
         |column| {
             let (a, b) = (component[column.a.index()], component[column.b.index()]);
             let (has_a, has_b) = (column.v_a != T::zero(), column.v_b != T::zero());
-            if !column.zero_weight() && !(has_a && has_b && a == b) {
+            let couples = has_a && has_b && a == b;
+            if !(column.zero_weight() || couples) {
                 one_ended[a.index()] |= has_a;
                 one_ended[b.index()] |= has_b;
             }

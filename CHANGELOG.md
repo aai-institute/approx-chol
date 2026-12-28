@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- For that speed, a frustrated block again drops a weak ground stated only by a repeated observation of opposite sign, at a vertex with many entries. A direct solve can be off by a factor of about 2, as in 0.11.3. ([#698])
+- For that speed, a frustrated block again drops a weak ground stated only by a repeated observation of opposite sign, at a vertex with many entries. A direct solve can be off by any factor, as in 0.11.3. ([#698])
 - An `Sddm` keeps all the surplus of a component that does not float. Entries within `16ε` of their row's diagonal were dropped as rounding: if yours come from a subtraction, set those to zero. ([#704])
 
 ## [0.11.4] - 2026-12-28
