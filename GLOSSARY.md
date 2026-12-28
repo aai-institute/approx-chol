@@ -155,6 +155,13 @@ Entries here concern one GDD component $A_C$, with $n = |C|$; apply them per com
 
   So a component is singular iff it is balanced and floating. An isolated vertex with $a_{ii} = 0$
   is one, with $z = e_i$.
+- **Stated ground:** the energy that columns of a factor-width-2 input add to a row and that couples
+  nothing: a column with one end in the component, or one that cancels others of its cell. A
+  balanced component that does not float keeps them, scaled or not; one scaled by iteration keeps
+  their sum, but may move it across a coupling weaker than the ground. Not kept: in a balanced
+  component, a ground too weak to tell it from a floating one; in a frustrated one, a ground the
+  row's rounding hides, where only cancelling columns state it or the component is scaled. A CSR
+  input states none: there a ground is read from the rows, down to their rounding.
 - **Ground vertex** (Gremban augmentation): an extra vertex $g$ with an edge $\{i, g\}$ of weight
   $s_i$ for each $s_i > 0$. An SDDM matrix is the Laplacian of the augmented graph with row and
   column $g$ deleted.

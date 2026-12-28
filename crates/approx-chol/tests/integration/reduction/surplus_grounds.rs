@@ -380,6 +380,18 @@ fn ring_missing_past_its_tolerance_grounds(
     assert!(!only(&factor).floats());
 }
 
+/// In `f32` the singular band is wider than the floor: a ground between them is read from its column too.
+#[test]
+fn f32_ground_in_the_singular_band_is_kept() {
+    let ring = Cycle::<f32>::random(5, 1)
+        .missing(4e-4)
+        .grounded(0, 20.0 * f64::from(f32::EPSILON));
+    let factor: ApproxInverse<f32> = factorize(ring.gram()).unwrap();
+    let x = factor.solve(&[1.0, 0.0, 0.0, 0.0, 0.0]).unwrap()[0];
+    let ratio = x * ring.x[5].powi(2);
+    assert!((ratio - 1.0).abs() < 5e-2, "{ratio}");
+}
+
 /// Values rounded to `f32` close the ring within `√ε`: its null vector scales it, no iteration runs.
 #[test]
 fn f32_rounded_ring_keeps_its_null_vector() {
@@ -481,7 +493,7 @@ fn a_frustrated_hub_keeps_its_stated_ground(#[values(false, true)] bipartite: bo
     }
 }
 
-/// A hub joined to every leaf, each leaf to another, and a column of `ratio` against the first edge: it cancels some of it, which grounds the hub and the leaf by as much. The hub's residue is within the band of its entries, yet without its ground `x₀` is twice as large, as given (#695) or `scaled` by a null vector (#698). `_one` picks the scalar.
+/// A hub joined to every leaf, each leaf to another, and a column of `ratio` against the first edge: it cancels some of it, which grounds the hub and the leaf by as much. The hub's residue is within the band of its entries, yet without its ground `x₀` is twice as large, as given (#695), scaled by a null vector (#698) or, where a cycle misses by `miss·√ε`, by iteration (#709). `_one` picks the scalar.
 #[rstest]
 #[case::f64(30_000, 1e-8, 1.0f64)]
 #[case::f32(1000, 1e-2, 1.0f32)]
@@ -490,14 +502,18 @@ fn a_hub_keeps_the_ground_of_a_column_that_cancels_others<T: Real>(
     #[case] leaves: u32,
     #[case] ratio: f64,
     #[case] _one: T,
-    #[values(false, true)] scaled: bool,
+    #[values(None, Some(0.0), Some(4.0))] miss: Option<f64>,
 ) {
     let epsilon = T::epsilon().to_f64().unwrap();
     let hidden = 2.0 * ratio / f64::from(leaves);
     assert!(16.0 * epsilon < hidden && hidden < f64::from(leaves) * epsilon);
-    let z = |i: u32| match scaled {
-        true => 0.5 + (f64::from(i) * 0.618).fract(),
-        false => 1.0,
+    let z = |i: u32| match miss {
+        Some(_) => 0.5 + (f64::from(i) * 0.618).fract(),
+        None => 1.0,
+    };
+    let off = |leaf| match leaf {
+        1 => 1.0 + miss.unwrap_or(0.0) * epsilon.sqrt(),
+        _ => 1.0,
     };
     let column = |i, j, x: f64, y: f64| {
         let [x, y] = [x / z(i), y / z(j)].map(|v| T::from(v).unwrap());
@@ -506,7 +522,7 @@ fn a_hub_keeps_the_ground_of_a_column_that_cancels_others<T: Real>(
     let weak = ratio.sqrt();
     let edges = (1..=leaves).map(|leaf| column(0, leaf, 1.0, -1.0));
     let pairs = (1..leaves).step_by(2);
-    let pairs = pairs.map(|leaf| column(leaf, leaf + 1, 1.0, -1.0));
+    let pairs = pairs.map(|leaf| column(leaf, leaf + 1, 1.0, -off(leaf)));
     let (a, b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) =
         (edges.chain(pairs).chain([column(0, 1, weak, weak)])).collect();
     let n = leaves as usize + 1;

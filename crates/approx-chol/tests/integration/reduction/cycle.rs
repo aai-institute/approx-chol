@@ -8,7 +8,7 @@ pub struct Cycle<T> {
     n: usize,
     a: Vec<u32>,
     b: Vec<u32>,
-    x: Vec<T>,
+    pub x: Vec<T>,
     y: Vec<T>,
 }
 
