@@ -9,11 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Frustrated blocks with many columns a cell, such as a slope over few firms and years, build as fast as in 0.11.3 unless rows balance to rounding, as with a slope of ±1 by cell. In 0.11.4, 10 million columns on a million cells took 13 times as long.
+- Frustrated blocks with many columns a cell, such as a slope over few firms and years, build about as fast as in 0.11.3 again, up to about twice as long where rows balance to rounding. In 0.11.4, 10 million columns on a million cells took 13 times as long.
 - A ground that a column states on a heavy row, within `16ε` of its diagonal, is kept wherever its block does not float. It was dropped as rounding, and a direct solve could be off by any factor. ([#704])
 
 ### Changed
 
+- For that speed, a frustrated block again drops a weak ground stated only by a repeated observation of opposite sign, at a vertex with many entries. A direct solve can be off by a factor of about 2, as in 0.11.3. ([#698])
 - An `Sddm` keeps all the surplus of a component that does not float. Entries within `16ε` of their row's diagonal were dropped as rounding: if yours come from a subtraction, set those to zero. ([#704])
 
 ## [0.11.4] - 2026-12-28

@@ -10,7 +10,6 @@ use crate::sgdd::decomposition::{assemble_values, Cut, Onto, SymmetricBlock};
 use crate::sgdd::forest::{Forest, Potential};
 use crate::sgdd::scaling::{self, Scaling, ScalingPolicy, RATIO_BAND};
 use crate::sgdd::{Components, Reduced};
-use crate::storage::OffDiagonal;
 use crate::{in_range, narrow, widen, BuildError, Index, Real, Stage};
 
 impl<T: Real, I: Index> Reduced<T, I> {
@@ -33,12 +32,11 @@ impl<T: Real, I: Index> Reduced<T, I> {
             // Built by whichever block first fails dominance, or is clamped within the policy's slack: a dominant input pays only once a block's band fails.
             let nulls = OnceLock::<(Vec<f64>, Vec<I>)>::new();
             let counted = OnceLock::new();
-            // Each stored cell has a column, so two ends: more, and some column shares its cell or couples nothing, and may state a ground. Without, a scan that says so costs less than the pass.
+            // In a frustrated block only a one-ended column states a ground: a scan that finds none costs less than the pass.
             let grounds = |folded: &Folded<'_, T, I>| {
-                let (component, ends) =
-                    counted.get_or_init(|| column_ends::<T, J, I>(v, components));
-                let c = component[folded.m.vertices()[0].index()];
-                ends[c.index()] > 2 * folded.m.off_diagonal().nnz()
+                let (component, one_ended) =
+                    counted.get_or_init(|| one_ended::<T, J, I>(v, components));
+                one_ended[component[folded.m.vertices()[0].index()].index()]
             };
             // Scales from a balanced component's null vector, where `V` proves one.
             let null = |balance, vertices: &[I], diagonal: &[T]| {
@@ -71,14 +69,13 @@ impl<T: Real, I: Index> Reduced<T, I> {
                             folded = folded.nearer(scales);
                         }
                     }
-                    // The pass looks up a cell a column: at ten columns a cell, it took over 90% of a build.
+                    // Its rows past their band need no column, and within it only a stated ground counts.
                     if folded.balance == Balance::Frustrated
-                        && (folded.past_rows().is_some_and(|mut past| past.all(|p| p))
-                            || !grounds(&folded))
+                        && (folded.past_every_band() || !grounds(&folded))
                     {
                         return folded.frustrated(&RowSurplus).map(Settling::Settled);
                     }
-                    // Not held to the pass over `V`: degrees are counted again where a band needs them.
+                    // Across the pass over `V`: its degrees are counted again once it settles, not held.
                     folded.degrees.take();
                     Ok(Settling::Pending(folded))
                 })
@@ -197,25 +194,10 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     let folds = blocks.iter().any(|b| matches!(b, Settling::Pending(_)));
     let n = if folds { v.n() } else { 0 };
     let (mut block_of, mut factor) = (vec![I::max_value(); n], vec![0.0; n]);
-    // A frustrated block's entries, each vertex's place in its block, to look up the cell of a column, and whether its row is past its band, where no stated ground is read.
-    let mut frustrated = vec![None; blocks.len()];
-    let (mut slots, mut past) = (Vec::new(), Vec::new());
     for (c, block) in blocks.iter().enumerate() {
-        let Settling::Pending(folded) = block else {
+        let Settling::Pending(Folded { m: block, .. }) = block else {
             continue;
         };
-        let block = &folded.m;
-        if folded.balance == Balance::Frustrated {
-            frustrated[c] = Some(block.off_diagonal());
-            slots.resize(n, I::zero());
-            past.resize(n, false);
-            for (slot, vertex) in block.vertices().iter().enumerate() {
-                slots[vertex.index()] = I::from_index(slot);
-            }
-            for (row, vertex) in (folded.past_rows().into_iter().flatten()).zip(block.vertices()) {
-                past[vertex.index()] = row;
-            }
-        }
         for (slot, vertex) in block.vertices().iter().enumerate() {
             block_of[vertex.index()] = I::from_index(c);
             factor[vertex.index()] = widen(block.factor(slot));
@@ -242,13 +224,10 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                 };
                 match (end(column.a, column.v_a), end(column.b, column.v_b)) {
                     (Some((a, c, u_a)), Some((b, c_b, u_b))) if c == c_b => {
-                        // Folded where its cell is positive, so that a column with its cell's sign couples.
-                        let cell =
-                            |m: &OffDiagonal<T, I>| m.between(slots[a].index(), slots[b].index());
-                        let u_b = match frustrated[c] {
-                            Some(_) if past[a] && past[b] => return,
-                            Some(m) if cell(m).is_some_and(|cell| cell > T::zero()) => -u_b,
-                            _ => u_b,
+                        // Unfolded, a frustrated block's columns couple with either sign: one against its cell's states no ground (#698).
+                        let u_b = match blocks[c].is_frustrated() && (u_a > 0.0) == (u_b > 0.0) {
+                            true => -u_b,
+                            false => u_b,
                         };
                         let p = u_a + u_b;
                         let (s_a, s_b) = (w(u_a, p), w(u_b, p));
@@ -275,7 +254,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
             },
         );
     }
-    drop((block_of, factor, slots, past));
+    drop((block_of, factor));
     // `|u_i·p| ≤ (u_i² + p²)/2`: a running sum past `f64::MAX` puts `m_ii` or `1ᵀM1` past range.
     let in_range = |&s: &f64| s.is_finite() && narrow::<T>(s.max(0.0)).is_finite();
     if let Some(vertex) = surplus.iter().position(|s| !in_range(s)) {
@@ -377,23 +356,25 @@ fn component_of<T: Real, I: Index>(n: usize, components: &Components<I, T>) -> V
     component
 }
 
-/// Each vertex's coupled component, and per component how many nonzero ends columns have in it.
-fn column_ends<T: Real, J: PrimInt, I: Index>(
+/// Each vertex's coupled component, and whether a column has just one nonzero end in it.
+fn one_ended<T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     components: &Components<I, T>,
-) -> (Vec<I>, Vec<usize>) {
+) -> (Vec<I>, Vec<bool>) {
     let component = component_of(v.n(), components);
-    let mut ends = vec![0; components.coupled.len() + 1];
+    let mut one_ended = vec![false; components.coupled.len() + 1];
     v.for_each_column::<I>(
         #[inline(always)]
         |column| {
-            if !column.zero_weight() {
-                ends[component[column.a.index()].index()] += usize::from(column.v_a != T::zero());
-                ends[component[column.b.index()].index()] += usize::from(column.v_b != T::zero());
+            let (a, b) = (component[column.a.index()], component[column.b.index()]);
+            let (has_a, has_b) = (column.v_a != T::zero(), column.v_b != T::zero());
+            if !column.zero_weight() && !(has_a && has_b && a == b) {
+                one_ended[a.index()] |= has_a;
+                one_ended[b.index()] |= has_b;
             }
         },
     );
-    (component, ends)
+    (component, one_ended)
 }
 
 /// A column's component when both ends are nonzero in it.

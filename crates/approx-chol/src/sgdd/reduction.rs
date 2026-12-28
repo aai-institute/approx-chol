@@ -151,6 +151,12 @@ enum Settling<'p, T, I> {
     Settled(IrreducibleBlock<T, I>),
 }
 
+impl<T, I> Settling<'_, T, I> {
+    fn is_frustrated(&self) -> bool {
+        matches!(self, Self::Pending(folded) if folded.balance == Balance::Frustrated)
+    }
+}
+
 /// `M`, folded unless frustrated, with its rows and the bands they sit in, its surplus still to be decided.
 struct Folded<'p, T, I> {
     m: Congruent<'p, T, I>,
@@ -379,11 +385,11 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         }
     }
 
-    /// Whether each row's residue is past its band, and so its ground in a frustrated block, whatever columns state; `None` when none is.
-    fn past_rows(&self) -> Option<impl Iterator<Item = bool> + '_> {
+    /// Whether every row's residue is past its band: a frustrated block's grounds then, whatever columns state.
+    fn past_every_band(&self) -> bool {
         let clamp = self.rows.diagonal.iter().map(|&d| self.clamped * widen(d));
         let excess = RowSurplus.residues(self).zip(clamp).map(|(s, c)| s - c);
-        (self.past_band(excess)).map(|past| past.map(|ratio| ratio > 0.0))
+        (self.past_band(excess)).is_some_and(|mut past| past.all(|ratio| ratio > 0.0))
     }
 
     /// A frustrated `M`, definite without a ground, keeping none of its rounding: its grounds are [`Self::grounding`]'s alone, on a row of many entries too (#637).
