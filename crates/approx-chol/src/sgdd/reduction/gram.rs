@@ -71,9 +71,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
                             folded = folded.nearer(scales);
                         }
                     }
-                    if folded.balance == Balance::Frustrated
-                        && !(folded.hides_grounds() && grounds(&folded))
-                    {
+                    if folded.balance == Balance::Frustrated && !grounds(&folded) {
                         return folded.frustrated(&RowSurplus).map(Settling::Settled);
                     }
                     // Across the pass over `V`: its degrees are counted again once it settles, not held.
@@ -118,6 +116,11 @@ impl<T: Real, I: Index, F: FnOnce() -> Vec<I>> Surplus<T, I> for GramSurplus<'_,
         let past =
             Scaling::Identity.past_band(widen(T::epsilon()), stated, diagonal, (0, |_| 0))?;
         rows_where(folded.rows.diagonal.len(), past.map(|ratio| ratio > 0.0))
+    }
+
+    fn states(&self, folded: &Folded<'_, T, I>, i: usize) -> f64 {
+        let i = folded.m.vertices()[i].index();
+        self.stated[i].min(self.surplus[i].max(0.0))
     }
 
     fn certifies(&self, vertices: &[I]) -> bool {

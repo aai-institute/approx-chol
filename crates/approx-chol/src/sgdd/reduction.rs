@@ -4,7 +4,7 @@ mod gram;
 mod graph;
 mod relief;
 
-use std::cell::OnceCell;
+use std::cell::{LazyCell, OnceCell};
 
 use num_traits::PrimInt;
 
@@ -19,7 +19,7 @@ use inflight::Halt;
 use crate::diagonal_in_range;
 use crate::input::{BipartiteFactorWidth2, Canonical, FactorWidth2, Input, Lowered, Side};
 use crate::storage::OffDiagonal;
-use crate::{argmax, narrow, widen, BuildError, Index, Real, Stage};
+use crate::{argmax, in_range, narrow, widen, BuildError, Index, Real, Stage};
 
 impl<T: Real, I: Index> Reduced<T, I> {
     /// The view's irreducible blocks, each reduced; `policy` scales those not already dominant.
@@ -174,6 +174,10 @@ trait Surplus<T: Real, I: Index> {
     fn stated(&self, _: &Folded<'_, T, I>) -> Option<Box<[bool]>> {
         None
     }
+    /// Row `i`'s ground stated by columns, as far as its residue holds it, whatever its band; none by default.
+    fn states(&self, _: &Folded<'_, T, I>, _: usize) -> f64 {
+        0.0
+    }
     /// Whether every cycle of the block on `vertices` closes within `√ε`, signs too, asked last, as it may run a pass over `V`; not by default.
     fn certifies(&self, _: &[I]) -> bool {
         false
@@ -265,7 +269,7 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         })
     }
 
-    /// The float-or-ground rule of an unscaled block. A row's surplus is rounding within its band, [`Scaling::past_band`]: a residue `(M1)_i` at its `k_i` entries, less the block's clamp, whose twin it may be; a stated ground at none, and only where its residue is positive. `M` floats in the singular band with no stated ground, and no residue past its band or on a certificate; grounded, it keeps the rows past their band, or every residue when none is, as a balanced block needs a ground. Clamped and past the singular band, it keeps what [`relieved`](relief::relieved) leaves instead: a light row's deficit is no share of a heavy row's ground (#627).
+    /// The float-or-ground rule of an unscaled block. A row's surplus is rounding within its band, [`Scaling::past_band`]: a residue `(M1)_i` at its `k_i` entries, less the block's clamp, whose twin it may be; a stated ground at none, and only where its residue is positive. `M` floats in the singular band with no stated ground, and no residue past its band or on a certificate; grounded, it keeps the rows past their band and what columns state on the rest ([`Self::grounding`]), or every residue when no row is past, as a balanced block needs a ground. Clamped and past the singular band, it keeps what [`relieved`](relief::relieved) leaves instead: a light row's deficit is no share of a heavy row's ground (#627).
     fn settle<S: Surplus<T, I>>(
         mut self,
         (ones, trace): (f64, f64),
@@ -300,8 +304,13 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         };
         let grounding = match relieved {
             Some(relieved) => relieved,
-            None => (grounding.kept(grounds.as_deref()))
-                .map_err(|i| out_of_range(self.m.vertices(), i))?,
+            None => match &grounds {
+                Some(past) => {
+                    let residue = |i| grounding.edge(i).unwrap_or(T::zero());
+                    self.grounding(|i| past[i], residue, surplus)?
+                }
+                None => (grounding.kept(None)).map_err(|i| out_of_range(self.m.vertices(), i))?,
+            },
         };
         Ok((self.m).block(Balance::Balanced, grounding, vector, clamped))
     }
@@ -346,36 +355,47 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         Ok((self.m).block(self.balance, grounding, self.vector, self.clamped))
     }
 
-    /// Whether a ground [`Surplus::stated`] keeps may read as rounding on its row, whose band widens with its entries and gives way to the clamp.
-    fn hides_grounds(&self) -> bool {
-        self.clamped > 0.0 || self.vector.widens(self.rows.diagonal.len() - 1)
+    /// The grounds of a block that does not float: each row's residue where it is `past` its band, and within it what `surplus` states, which no residue tells from rounding (#704).
+    fn grounding<S: Surplus<T, I>>(
+        &self,
+        past: impl Fn(usize) -> bool,
+        residue: impl Fn(usize) -> T,
+        surplus: &S,
+    ) -> Result<Grounding<T>, BuildError> {
+        let stated = LazyCell::new(|| surplus.stated(self));
+        // Below the range floor a stated ground within the band of no entry is dropped, any other an error.
+        let real = |i: usize| (stated.as_ref()).is_some_and(|stated| stated[i]);
+        let ground = |i: usize| match past(i) {
+            true => residue(i),
+            false => match narrow(surplus.states(self, i)) {
+                s if in_range(s) || real(i) => s,
+                _ => T::zero(),
+            },
+        };
+        let grounds: Vec<T> = (0..self.rows.diagonal.len()).map(ground).collect();
+        match grounds.iter().position(|&s| !in_range(s)) {
+            Some(i) => Err(out_of_range(self.m.vertices(), i)),
+            None => Ok(Grounding::of(grounds)),
+        }
     }
 
-    /// A frustrated `M`, definite without a ground, keeping none of its rounding: each row's residue past its band, and within it what `surplus` states past the band of no entry, which on a row of many a residue does not tell from rounding (#637).
+    /// A frustrated `M`, definite without a ground, keeping none of its rounding: its grounds are [`Self::grounding`]'s alone, on a row of many entries too (#637).
     fn frustrated<S: Surplus<T, I>>(
         mut self,
         surplus: &S,
     ) -> Result<IrreducibleBlock<T, I>, BuildError> {
         let past = self.ground_rows(RowSurplus.residues(&self), None);
-        let stated = (surplus.stated(&self)).map(|stated| (stated, surplus.grounds(&self)));
-        let grounding = match (past, stated) {
-            (None, None) => Ok(Grounding::ungrounded()),
-            (Some(past), None) => row_surplus(&self.rows).kept(Some(&past)),
-            (past, Some((stated, columns))) => {
-                let residues = row_surplus(&self.rows);
+        let states = |i| surplus.states(&self, i) > 0.0;
+        let grounding = match past {
+            None if !(0..self.rows.diagonal.len()).any(states) => Grounding::ungrounded(),
+            past => {
                 let past = |i: usize| past.as_ref().is_some_and(|past| past[i]);
-                let ground = |i: usize| match past(i) {
-                    true => residues.edge(i),
-                    false => columns.edge(i).filter(|_| stated[i]),
-                };
-                let n = stated.len();
-                let grounds = (0..n).map(|i| ground(i).unwrap_or(T::zero())).collect();
-                // Every other row is zero already.
-                Grounding::of(grounds).kept(Some(&vec![true; n]))
+                let RowSums { diagonal, abs } = &self.rows;
+                let residue = |i: usize| (diagonal[i] - abs[i]).max(T::zero());
+                self.grounding(past, residue, surplus)?
             }
         };
         self.degrees.take();
-        let grounding = grounding.map_err(|i| out_of_range(self.m.vertices(), i))?;
         Ok((self.m).block(Balance::Frustrated, grounding, self.vector, self.clamped))
     }
 

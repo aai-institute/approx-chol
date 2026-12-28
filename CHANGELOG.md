@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A ground on a heavy row, within `16ε` of its diagonal, is kept wherever its block does not float: a surplus of an `Sddm`, or stated by a column. It was dropped as rounding, and a direct solve could be off by any factor. ([#704])
+
 ## [0.11.4] - 2026-12-28
 
 ### Fixed
@@ -488,3 +492,4 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#695]: https://github.com/aai-institute/approx-chol/issues/695
 [#698]: https://github.com/aai-institute/approx-chol/issues/698
 [#700]: https://github.com/aai-institute/approx-chol/issues/700
+[#704]: https://github.com/aai-institute/approx-chol/issues/704

@@ -50,7 +50,7 @@ impl<'a, T: Real, I: PrimInt> Laplacian<'a, T, I> {
     }
 }
 
-/// `L + diag(s)`: a Laplacian plus each vertex's surplus over diagonal dominance. An `s_i` within `16ε` of its row's diagonal is rounding: a component grounds on its `s_i` past that, or, with none past, on all of them unless together they stay within `5ε` of its trace, where it floats.
+/// `L + diag(s)`: a Laplacian plus each vertex's surplus over diagonal dominance. A component grounds on all its `s_i`, unless each is within `16ε` of its row's diagonal and together they stay within `5ε` of its trace: that is rounding, and it floats.
 #[derive(Clone, Copy, Debug)]
 pub struct Sddm<'a, T, I = u32> {
     laplacian: Laplacian<'a, T, I>,
