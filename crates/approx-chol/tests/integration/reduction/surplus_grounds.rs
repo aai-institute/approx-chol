@@ -536,6 +536,40 @@ fn a_hub_keeps_the_ground_of_a_column_that_cancels_others<T: Real>(
     assert!(off.abs() < 1e-3 + ratio, "off by {off:.3e}");
 }
 
+/// Two triangles joined by an edge, one off balance by `4√ε`, in coordinates no row is dominant in, and a weak odd edge across: scaled by iteration and frustrated, its rows hide the ground of `ratio` one column states. `_one` picks the scalar.
+#[rstest]
+#[case::f64(1.0f64)]
+#[case::f32(1.0f32)]
+fn a_scaled_frustrated_block_keeps_its_stated_ground<T: Real>(#[case] _one: T) {
+    let epsilon = T::epsilon().to_f64().unwrap();
+    let z = [0.6, 1.7, 0.9, 1.4, 0.7, 1.9];
+    let ground = 40.0 * epsilon;
+    let (off, weak) = (1.0 + 4.0 * epsilon.sqrt(), (1e-3 * ground).sqrt());
+    let columns = [
+        (0, 1, 1.0, -1.0),
+        (1, 2, 1.0, -1.0),
+        (0, 2, 1.0, -1.0),
+        (3, 4, 1.0, -1.0),
+        (4, 5, 1.0, -1.0),
+        (3, 5, 1.0, -off),
+        (2, 3, 1.0, -1.0),
+        (0, 4, weak, weak),
+        (4, 5, ground.sqrt(), 0.0),
+    ];
+    let scaled = |v: f64, i: u32| T::from(v / z[i as usize]).unwrap();
+    let a = columns.map(|c| c.0);
+    let b = columns.map(|c| c.1);
+    let x = columns.map(|(i, _, x, _)| scaled(x, i));
+    let y = columns.map(|(_, j, _, y)| scaled(y, j));
+    let gram = FactorWidth2::new(6, (&a, &x), (&b, &y)).unwrap();
+    let mut e = [T::zero(); 6];
+    e[0] = T::one();
+    let x = factorize(gram).unwrap().solve(&e).unwrap()[0];
+    // Over the ground's own response: the cycle's miss, spread over its three edges, adds `16ε/3` to its `40ε`.
+    let off = x.to_f64().unwrap() * ground / z[0].powi(2);
+    assert!((off * (1.0 + 16.0 / 120.0) - 1.0).abs() < 0.05, "{off}");
+}
+
 /// Two ways to state a ground that a frustrated block's rows do not tell from rounding, with no zero in `V`, or with few entries a row: two columns that cancel across to an isolated vertex, and a ground beside a row clamped by more.
 #[test]
 fn a_frustrated_block_keeps_a_ground_its_rows_hide() {

@@ -2,24 +2,20 @@
 
 use std::cmp::Reverse;
 
-use super::RowSums;
 use crate::sgdd::forest::Forest;
 use crate::storage::OffDiagonal;
-use crate::{narrow, widen, Index, Real};
+use crate::{widen, Index, Real};
 
-/// `surplus` brought down to a sum of `least/ε`, `1ᵀM1` or a floor, so by the energy `M`'s clamped deficits add along `1`: first each strongly joined set of rows pays its own deficits, as far as the edges that leave it could not carry them ([`kept`]); then every row pays by one factor what is left.
+/// The part of each row's `rest`, its surplus or deficit but for a stated ground, that stays a ground: the surpluses brought down to a sum of `least`, their own `1ᵀM1` or a floor, so by the energy the clamped deficits add along `1`. First each strongly joined set of rows pays its own deficits, as far as the edges that leave it could not carry them ([`kept`]); then every row pays by one factor what is left.
 pub(super) fn relieved<T: Real, I: Index>(
-    surplus: &[T],
-    rows: &RowSums<T>,
+    rest: &[f64],
+    abs: &[T],
     m: &OffDiagonal<T, I>,
     least: f64,
-) -> Vec<T> {
-    let kept = kept(surplus, rows, m);
-    let rows = || surplus.iter().map(|&s| widen(s)).zip(&kept);
-    // Summed as `ε s`, so they cannot overflow.
-    let epsilon = widen(T::epsilon());
+) -> Vec<f64> {
+    let kept = kept(rest, abs, m);
+    let rows = || rest.iter().map(|&s| s.max(0.0)).zip(&kept);
     let (all, left) = rows().fold((0.0, 0.0), |(all, left), (s, &kept)| {
-        let s = epsilon * s;
         (all + s, left + s * kept)
     });
     // Too much left: each row's share of it. Too little: each takes back a share of what it paid.
@@ -29,7 +25,7 @@ pub(super) fn relieved<T: Real, I: Index>(
         false => (1.0, 0.0),
     };
     rows()
-        .map(|(s, &kept)| narrow(s * factor * (kept + (1.0 - kept) * back)))
+        .map(|(s, &kept)| s * factor * (kept + (1.0 - kept) * back))
         .collect()
 }
 
@@ -65,13 +61,14 @@ impl Set {
 }
 
 /// The share of its surplus each row keeps. Sets of rows grow along `M`'s edges, strongest first to a factor of two, and once all edges of a strength are in, each they touch settles, every row of it by the same share. A clamp up to the weight of the edges that leave the set, its cut, adds no more to the set's energy along `1` than they already give it; what is above is the set's own to pay, not the rows' outside.
-fn kept<T: Real, I: Index>(surplus: &[T], rows: &RowSums<T>, m: &OffDiagonal<T, I>) -> Vec<f64> {
-    let n = surplus.len();
-    let mut sets: Vec<Set> = (surplus.iter().zip(rows.deficits()).zip(&rows.abs))
-        .map(|((&s, deficit), &abs)| Set {
-            held: widen(s),
-            owed: deficit.max(0.0),
-            cut: widen(abs),
+fn kept<T: Real, I: Index>(rest: &[f64], abs: &[T], m: &OffDiagonal<T, I>) -> Vec<f64> {
+    let n = rest.len();
+    let epsilon = widen(T::epsilon());
+    let mut sets: Vec<Set> = (rest.iter().zip(abs))
+        .map(|(&s, &abs)| Set {
+            held: s.max(0.0),
+            owed: (-s).max(0.0),
+            cut: epsilon * widen(abs),
         })
         .collect();
     let mut forest = Forest::<I, ()>::new(n);
@@ -92,7 +89,7 @@ fn kept<T: Real, I: Index>(surplus: &[T], rows: &RowSums<T>, m: &OffDiagonal<T, 
                 }
                 sets[root] = sets[a].join(sets[b]);
             }
-            sets[root].cut -= 2.0 * widen(value.abs());
+            sets[root].cut -= 2.0 * epsilon * widen(value.abs());
         }
         for &(i, _, _) in class {
             let (root, ()) = forest.find(i.index());
@@ -134,19 +131,13 @@ mod tests {
     use super::*;
     use crate::storage::{Rows, UpperAdjacency};
 
-    /// The surplus, rows and matrix of 4 vertices joined by `edges`, by row, from `M1`'s `residues`.
-    fn graph(
-        edges: &[(usize, u32, f64)],
-        residues: [f64; 4],
-    ) -> ([f64; 4], RowSums<f64>, OffDiagonal<f64, u32>) {
+    /// The absolute row sums and matrix of 4 vertices joined by `edges`, by row.
+    fn graph(edges: &[(usize, u32, f64)]) -> (Vec<f64>, OffDiagonal<f64, u32>) {
         let ptrs = (0..=4).map(|row| edges.partition_point(|e| e.0 < row));
         let (columns, entries) = edges.iter().map(|&(_, j, w)| (j, -w)).unzip();
         let rows = Rows::new(ptrs.collect(), columns, entries, 4);
         let m = OffDiagonal::General(UpperAdjacency::new(rows));
-        let abs = m.abs_row_sums();
-        let diagonal = abs.iter().zip(residues).map(|(s, r)| s + r).collect();
-        let surplus = residues.map(|r| r.max(0.0));
-        (surplus, RowSums { diagonal, abs }, m)
+        (m.abs_row_sums(), m)
     }
 
     /// A star about vertex 1, whose edges to 0, 2 and 3 are the weights.
@@ -155,8 +146,8 @@ mod tests {
     }
 
     fn kept_on(edges: &[(usize, u32, f64)], residues: [f64; 4]) -> Vec<f64> {
-        let (surplus, rows, m) = graph(edges, residues);
-        kept(&surplus, &rows, &m)
+        let (abs, m) = graph(edges);
+        kept(&residues.map(|r| f64::EPSILON * r), &abs, &m)
     }
 
     /// Vertices 1 and 2 are joined first, and edges of 0.5 leave them: they pay all but that of the 1 owed, the others nothing.
@@ -185,16 +176,15 @@ mod tests {
     #[test]
     fn what_no_set_paid_all_pay_alike() {
         let residues = [2.0, -5.0, 2.0, 1.5];
-        let (surplus, rows, m) = graph(&star([0.25, 2.0, 0.5]), residues);
-        let grounds = relieved(
-            &surplus,
-            &rows,
-            &m,
-            f64::EPSILON * residues.iter().sum::<f64>(),
-        );
+        let (abs, m) = graph(&star([0.25, 2.0, 0.5]));
+        let rest = residues.map(|r| f64::EPSILON * r);
+        let grounds = relieved(&rest, &abs, &m, rest.iter().sum());
         let left = [2.0, 0.0, 0.75 / 9.0, 1.5 / 9.0];
         for (ground, left) in grounds.iter().zip(left) {
-            assert!((ground - left * 0.5 / 2.25).abs() < 1e-15, "{grounds:?}");
+            assert!(
+                (ground / f64::EPSILON - left * 0.5 / 2.25).abs() < 1e-15,
+                "{grounds:?}"
+            );
         }
     }
 }

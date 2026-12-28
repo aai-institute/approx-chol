@@ -527,29 +527,17 @@ fn overflowing_ground_star(order: fn(usize) -> usize) -> (Vec<u32>, Vec<u32>, Ve
     (a, b, x, y)
 }
 
-/// Blocked, the hub's running surplus sum passes `MAX` before its cancelling columns arrive.
-#[rstest]
-#[case::blocked(|c| c)]
-#[case::blocked_spokes_reversed(|c| c / 100 * 100 + 99 - c % 100)]
-fn a_gram_whose_running_surplus_sum_overflows_is_rejected_not_a_panic(
-    #[case] order: fn(usize) -> usize,
-) {
-    let (a, b, x, y) = overflowing_ground_star(order);
-    let gram = FactorWidth2::new(101, (&a, &x), (&b, &y)).unwrap();
-    let outcome = std::panic::catch_unwind(|| factorize(gram).map(|_| ()));
-    let error = outcome
-        .expect("no panic")
-        .expect_err("a running sum overflows");
-    assert!(matches!(error, BuildError::OutOfRange { .. }));
-}
-
-/// Interleaved, no running sum overflows; the ground is never a pivot, dense or approximate, so its `Σs` past `MAX` is never formed; a link between two spokes frustrates the star, whose cover grounds `2Σs`.
+/// Blocked, the hub's surplus would pass `MAX` before its cancelling columns arrive; interleaved, it does not. The ground is never a pivot, dense or approximate, so its `Σs` past `MAX` is never formed; a link between two spokes frustrates the star, whose cover grounds `2Σs`.
 #[rstest]
 fn a_gram_whose_ground_total_passes_the_maximum_solves(
+    #[values(|c| c, |c| c / 100 * 100 + 99 - c % 100, |c| c % 3 * 100 + c / 3)] order: fn(
+        usize,
+    )
+        -> usize,
     #[values(0, 101)] exact_max_dim: usize,
     #[values(false, true)] frustrated: bool,
 ) {
-    let (mut a, mut b, mut x, mut y) = overflowing_ground_star(|c| c % 3 * 100 + c / 3);
+    let (mut a, mut b, mut x, mut y) = overflowing_ground_star(order);
     if frustrated {
         a.push(1);
         b.push(2);
