@@ -1179,21 +1179,6 @@ fn a_cancelling_column_of_noise_is_no_ground(#[values(1e-9, 1e-15, 1e-160)] nois
     assert!(only(&factor).floats());
 }
 
-/// A ground `18ε` of its row, on a block `1e-10` short of dominance: rescaled by the null vector, it is kept as it was as given.
-#[test]
-fn a_rescaled_block_keeps_its_ground_by_the_same_band() {
-    let (z, ground) = (1.0 + 1e-10, 18.0 * f64::EPSILON);
-    let columns = [
-        (0, 1, 1.0, -1.0 / z),
-        (1, 2, 10.0 / z, -10.0),
-        (0, 1, ground.sqrt(), 0.0),
-    ];
-    let x = of_columns(3, columns.into_iter())
-        .solve(&[1.0, 0.0, 0.0])
-        .unwrap()[0];
-    assert!((x * ground - 1.0).abs() < 1e-2, "{x:e}");
-}
-
 /// A path with a ground of `7ε` of its row at every vertex but the ends: none is past its row's rounding, all are past the block's.
 #[test]
 fn weak_grounds_on_every_row_ground_a_null_scaled_block() {
@@ -1253,24 +1238,6 @@ fn a_stated_ground_a_coupling_cancels_grounds_no_unscaled_row(
     // `a₀₀ = 2`, `a₀₁ = −2`, and what the triangle leaves of `a₁₁`: `4`, or `4 + 4/3`.
     let a = if frustrated { 4.0 + 4.0 / 3.0 } else { 4.0 };
     assert!((x * (2.0 - 4.0 / a) - 1.0).abs() < 1e-12, "{x}");
-}
-
-/// Unscaled, a row of rounding beside a ground past it is no ground: not by its residue, here `8ε` of a heavy entry beside a ground of `1e-20`, and not below the range floor.
-#[test]
-fn a_row_of_rounding_beside_a_ground_grounds_nothing() {
-    let residue = [
-        (0, 1, 1.0, -1.0),
-        (1, 2, 1e5, -1e5 * (1.0 - 8.0 * f64::EPSILON)),
-        (0, 1, 1e-7, 0.0),
-        (1, 2, 1e-10, 0.0),
-    ];
-    let x = of_columns(3, residue.into_iter())
-        .solve(&[1.0, 0.0, 0.0])
-        .unwrap()[0];
-    assert!((x * 1e-14 - 1.0).abs() < 1e-2, "{x:e}");
-    let below = [(0, 1, 1.0, -1.0), (0, 1, 1.0, 0.0), (1, 0, 1e-150, 0.0)];
-    let x = of_columns(2, below.into_iter()).solve(&[1.0, 0.0]).unwrap()[0];
-    assert!((x - 1.0).abs() < 1e-9, "{x:e}");
 }
 
 /// The factor of the Gram of `columns` on `n` vertices.

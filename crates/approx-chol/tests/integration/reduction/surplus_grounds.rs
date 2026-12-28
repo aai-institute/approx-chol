@@ -242,6 +242,19 @@ fn a_real_ground_below_the_range_floor_is_out_of_range(
     assert_eq!(reduce_error(&a), BuildError::OutOfRange { vertex });
 }
 
+/// As above on a block its null vector `(1, 2, 2)` scales: `64ε` of a row of `2⁻⁹⁶⁰`, beside a ground in range.
+#[test]
+fn a_real_ground_of_a_null_scaled_block_below_the_range_floor_is_out_of_range() {
+    let (heavy, light) = (2f64.powi(480), 2f64.powi(-480));
+    let (x, y) = (
+        [2.0 * heavy, light, light / 2f64.powi(23), 1.0],
+        [-heavy, -light, 0.0, 0.0],
+    );
+    let gram = FactorWidth2::new(3, (&[0u32, 1, 2, 0], &x), (&[1u32, 2, 0, 1], &y)).unwrap();
+    let error = factorize(gram).err();
+    assert_eq!(error, Some(BuildError::OutOfRange { vertex: 2 }));
+}
+
 /// Path `0 —r²— 1 —1— 2`, vertex 2 grounded by `1` = its coupling: `x = [2, 2, 1]`.
 fn heavy_path_solves_grounded<T: Real>(r: T) {
     let (one, two) = (T::one(), T::one() + T::one());
