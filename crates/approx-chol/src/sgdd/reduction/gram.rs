@@ -71,13 +71,14 @@ impl<T: Real, I: Index> Reduced<T, I> {
                             folded = folded.nearer(scales);
                         }
                     }
-                    // The pass looks up a cell a column: at ten columns a cell, it took 12 times as long as the rest of the build.
+                    // The pass looks up a cell a column: at ten columns a cell, it took over 90% of a build.
                     if folded.balance == Balance::Frustrated
-                        && (folded.past_every_band() || !grounds(&folded))
+                        && (folded.past_rows().is_some_and(|mut past| past.all(|p| p))
+                            || !grounds(&folded))
                     {
                         return folded.frustrated(&RowSurplus).map(Settling::Settled);
                     }
-                    // Across the pass over `V`: its degrees are counted again once it settles, not held.
+                    // Not held to the pass over `V`: degrees are counted again where a band needs them.
                     folded.degrees.take();
                     Ok(Settling::Pending(folded))
                 })
@@ -196,21 +197,23 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     let folds = blocks.iter().any(|b| matches!(b, Settling::Pending(_)));
     let n = if folds { v.n() } else { 0 };
     let (mut block_of, mut factor) = (vec![I::max_value(); n], vec![0.0; n]);
-    // A frustrated block's entries, and each vertex's place in its block, to look up the cell of a column.
+    // A frustrated block's entries, each vertex's place in its block, to look up the cell of a column, and whether its row is past its band, where no stated ground is read.
     let mut frustrated = vec![None; blocks.len()];
-    let mut slots = Vec::new();
+    let (mut slots, mut past) = (Vec::new(), Vec::new());
     for (c, block) in blocks.iter().enumerate() {
-        let Settling::Pending(Folded {
-            m: block, balance, ..
-        }) = block
-        else {
+        let Settling::Pending(folded) = block else {
             continue;
         };
-        if *balance == Balance::Frustrated {
+        let block = &folded.m;
+        if folded.balance == Balance::Frustrated {
             frustrated[c] = Some(block.off_diagonal());
             slots.resize(n, I::zero());
+            past.resize(n, false);
             for (slot, vertex) in block.vertices().iter().enumerate() {
                 slots[vertex.index()] = I::from_index(slot);
+            }
+            for (row, vertex) in (folded.past_rows().into_iter().flatten()).zip(block.vertices()) {
+                past[vertex.index()] = row;
             }
         }
         for (slot, vertex) in block.vertices().iter().enumerate() {
@@ -243,6 +246,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                         let cell =
                             |m: &OffDiagonal<T, I>| m.between(slots[a].index(), slots[b].index());
                         let u_b = match frustrated[c] {
+                            Some(_) if past[a] && past[b] => return,
                             Some(m) if cell(m).is_some_and(|cell| cell > T::zero()) => -u_b,
                             _ => u_b,
                         };
@@ -271,7 +275,7 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
             },
         );
     }
-    drop((block_of, factor, slots));
+    drop((block_of, factor, slots, past));
     // `|u_i·p| ≤ (u_i² + p²)/2`: a running sum past `f64::MAX` puts `m_ii` or `1ᵀM1` past range.
     let in_range = |&s: &f64| s.is_finite() && narrow::<T>(s.max(0.0)).is_finite();
     if let Some(vertex) = surplus.iter().position(|s| !in_range(s)) {

@@ -379,11 +379,11 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
         }
     }
 
-    /// Whether every row's residue is past its band, and so its ground in a frustrated block, whatever columns state.
-    fn past_every_band(&self) -> bool {
+    /// Whether each row's residue is past its band, and so its ground in a frustrated block, whatever columns state; `None` when none is.
+    fn past_rows(&self) -> Option<impl Iterator<Item = bool> + '_> {
         let clamp = self.rows.diagonal.iter().map(|&d| self.clamped * widen(d));
         let excess = RowSurplus.residues(self).zip(clamp).map(|(s, c)| s - c);
-        (self.past_band(excess)).is_some_and(|mut past| past.all(|ratio| ratio > 0.0))
+        (self.past_band(excess)).map(|past| past.map(|ratio| ratio > 0.0))
     }
 
     /// A frustrated `M`, definite without a ground, keeping none of its rounding: its grounds are [`Self::grounding`]'s alone, on a row of many entries too (#637).
