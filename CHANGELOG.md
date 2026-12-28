@@ -7,13 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-12-28
+
 ### Fixed
 
-- A frustrated block built from columns keeps a weak ground that a column states at a vertex with many entries, by one end or by cancelling part of another column, as a balanced one does. In `f32`, one of 0.1% of the diagonal was dropped at 10,000 entries. ([#637], [#698])
-- A balanced block built from columns, diagonally dominant as given, keeps a weak ground at a vertex with many entries where one column cancels part of another, as an observation repeated with the opposite sign does. One of 2e-5 of the diagonal was dropped in `f32` at 1,000 entries. ([#695])
-- In `f64`, a singular block built from columns whose rows are short of dominance by less than 1e-9 is scaled by its null vector where that brings it nearer, as one short by more is. It was clamped and often grounded: on a ring of 100,000 vertices a direct solve was off by up to 20%, and is now to 1e-9. ([#296])
-- A balanced block built from columns, scaled or short of dominance by less than 1e-9, keeps the weak grounds its columns state and takes no cycle's rounding for one. Beside a heavier entry, a cancelling column or on a long ring, a direct solve was off by any factor. ([#698], [#700])
-- An `f32` solve of a bipartite block sums onto a vertex of more than 128 neighbors in `f64`: beside a hub of 32,000 workers and a weak ground, or a second hub joined through one worker, the solution was several times too large. Its `scratch` may grow, and it takes a few percent longer, 5–22% with eight right-hand sides. Large `f64` solves can change in their last bits. ([#689])
+- Blocks built from columns keep weak grounds that were dropped as rounding: at a vertex with many entries, beside a repeated observation of opposite sign, and in scaled blocks. A direct solve could be off by any factor. ([#637], [#695], [#698], [#700])
+- In `f64`, a singular block built from columns whose rows are short of dominance by less than 1e-9 is scaled by its null vector instead of clamped. On a ring of 100,000 vertices a direct solve was off by up to 20%. ([#296])
+- `f32` solves of a bipartite block no longer drift beside a vertex of high degree, where they could be several times too large. They take a few percent longer, 5–22% with eight right-hand sides, and `scratch` may grow. ([#689])
 
 ## [0.11.3] - 2026-12-26
 
@@ -343,7 +343,9 @@ Upgrading from 0.7: [MIGRATING.md](MIGRATING.md).
 
 Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust, with Python bindings and optional serde.
 
-[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.2...HEAD
+[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.4...HEAD
+[0.11.4]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.4
+[0.11.3]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.3
 [0.11.2]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.2
 [0.11.1]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.1
 [0.11.0]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.0
