@@ -439,20 +439,27 @@ fn short_cycle_miss_in_a_large_block_is_reported(#[case] miss: f64, #[case] repo
     assert_eq!(any, reported);
 }
 
-/// A hub joined to 1000 leaves, a ground stated at it of `ratio` of its row, and two leaves joined with the opposite sign, weaker still: the row's residue is within the band of its 1000 entries, yet without the ground `x₀` is thousands of times too large (#637).
+/// A hub joined to 1000 leaves, a ground stated at it of `ratio` of its row, and two leaves joined with the opposite sign, weaker still: the row's residue is within the band of its 1000 entries, yet without the ground `x₀` is thousands of times too large (#637). Stated by one end of a column, or half at each end of one `cancelling` some of an edge (#698).
 #[rstest]
-fn a_frustrated_hub_keeps_its_stated_ground(#[values(false, true)] bipartite: bool) {
-    fn solves<T: Real>(ratio: f64, bipartite: bool) {
+fn a_frustrated_hub_keeps_its_stated_ground(
+    #[values(false, true)] bipartite: bool,
+    #[values(false, true)] cancelling: bool,
+) {
+    fn solves<T: Real>(ratio: f64, bipartite: bool, cancelling: bool) {
         let leaves = 1000u32;
         let ground = ratio * f64::from(leaves);
         let weak = T::from((1e-4 * ground).sqrt()).unwrap();
         let (one, zero) = (T::one(), T::zero());
-        // Hub and one leaf left, the other leaves right; the two left ends share a right leaf with a positive cycle.
-        let star = (0..leaves).map(|right| (0, right, one, -one));
+        let (x, y) = match cancelling {
+            true => (ground.sqrt() / 2.0, -ground.sqrt() / 2.0),
+            false => (ground.sqrt(), 0.0),
+        };
+        // Hub and one leaf left, the other leaves right; the two left ends share two right leaves, the first by a positive entry of the hub's.
+        let star = (0..leaves).map(|right| (0, right, one, if right == 0 { one } else { -one }));
         let (a, mut b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = star
             .chain([
-                (0, 0, T::from(ground.sqrt()).unwrap(), zero),
-                (1, 0, weak, weak),
+                (0, 0, T::from(x).unwrap(), T::from(y).unwrap()),
+                (1, 0, weak, -weak),
                 (1, 1, weak, -weak),
             ])
             .collect();
@@ -471,13 +478,16 @@ fn a_frustrated_hub_keeps_its_stated_ground(#[values(false, true)] bipartite: bo
         .unwrap();
         let mut b = vec![zero; n];
         b[0] = one;
-        // The frustration's own energy is `1e-4` of the ground's.
+        // The frustration's own energy is `1e-4` of the ground's; a leaf that shares it gives by as much.
         let x = factor.solve(&b).unwrap()[0].to_f64().unwrap() * ground;
-        assert!((x - 1.0).abs() < 1e-3, "{ratio:e}: {x}");
+        let gives = if cancelling { ground } else { 0.0 };
+        assert!((x - 1.0).abs() < 1e-3 + gives, "{ratio:e}: {x}");
     }
+    // At the hub: past the `16ε` of a stated ground, and either side of the band of its entries.
     for ulps in [20.0, 900.0, 1100.0] {
-        solves::<f64>(ulps * f64::EPSILON, bipartite);
-        solves::<f32>(ulps * f64::from(f32::EPSILON), bipartite);
+        let ulps = if cancelling { 2.0 * ulps } else { ulps };
+        solves::<f64>(ulps * f64::EPSILON, bipartite, cancelling);
+        solves::<f32>(ulps * f64::from(f32::EPSILON), bipartite, cancelling);
     }
 }
 
