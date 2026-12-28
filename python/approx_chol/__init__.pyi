@@ -117,7 +117,9 @@ class ScalingPolicy:
     ``tolerance`` is the relative dominance violation, in ``[0, 1)``, the scaling
     may leave a row; rounding is always tolerated. A block short by no more than
     ``1e-9`` and ``tolerance`` is clamped without a scaling, unless its input's
-    columns have a null vector that clamps it less.
+    columns have a null vector that clamps it less. Neither argument matters to
+    a scaled block of at most 24 vertices built from columns, its eliminated
+    side aside: it is solved for directly, and nothing of it is clamped.
     ``max_iterations`` is the scaling budget a block may spend; past it the block
     is factored on the best scales found and reported unsettled. The defaults suit a preconditioner; a
     direct solver needs a tight ``tolerance``, such as ``1e-13``, as one solve

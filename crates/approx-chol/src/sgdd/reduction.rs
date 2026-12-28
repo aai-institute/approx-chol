@@ -3,6 +3,7 @@
 mod gram;
 mod graph;
 mod relief;
+mod small;
 
 use std::cell::{LazyCell, OnceCell};
 

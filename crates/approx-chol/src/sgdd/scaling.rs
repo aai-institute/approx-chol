@@ -37,7 +37,7 @@ impl ScalingPolicy {
         })
     }
 
-    /// The relative dominance violation a scaling may leave a row; never below rounding. A preconditioner needs no tighter one than the default; a direct solve does, as one with a near singular block can miss much of its right-hand side. Steps grow like `1/√tolerance`; where few reach it, the scaling goes on toward `1e-11` for at most twice as many and 16 more. A block whose rows are short by rounding, or by no more than `1e-9` and the tolerance, is clamped without a scaling, unless its input's columns have a null vector that clamps it less.
+    /// The relative dominance violation a scaling may leave a row; never below rounding. A preconditioner needs no tighter one than the default; a direct solve does, as one with a near singular block can miss much of its right-hand side. Steps grow like `1/√tolerance`; where few reach it, the scaling goes on toward `1e-11` for at most twice as many and 16 more. A block whose rows are short by rounding, or by no more than `1e-9` and the tolerance, is clamped without a scaling, unless its input's columns have a null vector that clamps it less. A scaled block of at most 24 vertices built from columns, its eliminated side aside, is solved for whatever the tolerance, and nothing of it is clamped.
     pub fn tolerance(&self) -> f64 {
         self.tolerance
     }
@@ -114,7 +114,7 @@ pub enum ScaleVector {
     Identity,
     /// `|u|` of a null vector of the magnitudes of the columns that couple, whatever ground others state; no iteration runs.
     NullVector,
-    /// A Perron vector iterated until it certifies the policy's tolerance. The component is grounded, a singular one too, so its factor projects no null vector out; it floats only where no row is dominant.
+    /// A Perron vector iterated until it certifies the policy's tolerance; from there a block of at most 24 vertices built from columns is solved for directly. The component is grounded, a singular one too, so its factor projects no null vector out; it floats only where no row is dominant.
     #[non_exhaustive]
     PerronVector {
         /// The CG steps it took, those past the tolerance included and `0` where the rows as given need none, each a product with the shifted `N`: what the policy's [`max_iterations`](ScalingPolicy::max_iterations) caps. The bracket probes between them are not counted.
@@ -245,18 +245,24 @@ fn positive<T: Real>(scales: Box<[T]>, vector: Scaling) -> Result<Relaxation<T>,
 
 /// `|u|` of a null vector of the coupling columns' magnitudes: no iteration runs; `None` if a scale leaves `T`.
 pub(super) fn null_scaling<T: Real>(
-    u: impl Iterator<Item = f64> + Clone,
+    u: impl Iterator<Item = f64>,
     diagonal: &[T],
 ) -> Option<Relaxation<T>> {
+    let mut scales: Vec<f64> = u.map(f64::abs).collect();
+    centre(&mut scales, diagonal);
+    let scales = scales.into_iter().map(narrow).collect();
+    positive(scales, Scaling::NullVector).ok()
+}
+
+/// Scales `u > 0` so that `μ = u √d`, `M`'s diagonal, is centred by a power of two, not peaked at 1: `μ²` spans `(high/low)²`, past `f32`'s range from `2^52` on.
+pub(super) fn centre<T: Real>(u: &mut [f64], diagonal: &[T]) {
     let (low, high) =
-        (u.clone().zip(diagonal)).fold((f64::INFINITY, 0.0f64), |(low, high), (x, &d)| {
-            let mu = x.abs() * widen(d).sqrt();
+        (u.iter().zip(diagonal)).fold((f64::INFINITY, 0.0f64), |(low, high), (x, &d)| {
+            let mu = x * widen(d).sqrt();
             (low.min(mu), high.max(mu))
         });
-    // Centred by a power of two, not peaked at 1: `μ²` spans `(high/low)²`, past `f32`'s range from `2^52` on.
     let peak = high * 2f64.powi(-((high / low).log2() / 2.0).floor() as i32);
-    let scales: Box<[T]> = u.map(|x| narrow::<T>(x.abs() / peak)).collect();
-    positive(scales, Scaling::NullVector).ok()
+    u.iter_mut().for_each(|x| *x /= peak);
 }
 
 /// How far, in `ε`, a row ratio `Σ_j|a_ij|f_j / (a_ii f_i)` may sit from `1`: rounding's, and the dominance slack's floor.

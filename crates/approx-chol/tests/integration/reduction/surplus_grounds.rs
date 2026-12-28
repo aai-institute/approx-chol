@@ -536,6 +536,74 @@ fn a_hub_keeps_the_ground_of_a_column_that_cancels_others<T: Real>(
     assert!(off.abs() < 1e-3 + ratio, "off by {off:.3e}");
 }
 
+/// Two unit cycles, each missing by more than `√ε`, joined by an edge far weaker than one's unit, a ground weaker still than that on the far one: from the near one `1/A⁻¹₀₀` is the edge and the ground in series. An iterated vector does not settle the ratio across the edge, so a small block's scales are solved for.
+#[rstest]
+#[case::f64(1e-11, 1e-12, 1.0f64)]
+#[case::f64_behind_the_ground(1e-13, 1e-12, 1.0f64)]
+#[case::f32(1e-3, 1e-3, 1.0f32)]
+fn a_small_block_solves_across_a_weak_edge<T: Real>(
+    #[case] edge: f64,
+    #[case] ground: f64,
+    #[case] _one: T,
+    #[values(false, true)] bipartite: bool,
+) {
+    let miss = 2.0 * T::epsilon().to_f64().unwrap().sqrt();
+    let z = [0.6, 1.7, 0.9, 1.4, 0.7, 1.9, 1.1, 0.8];
+    // Four rows on the left, four on the right, as `(left, right)`.
+    let columns = [
+        (0, 4, 1.0, 1.0),
+        (0, 5, 1.0, 1.0),
+        (1, 4, 1.0, 1.0),
+        (1, 5, 1.0, 1.0 + miss),
+        (2, 6, 1.0, 1.0),
+        (2, 7, 1.0, 1.0),
+        (3, 6, 1.0, 1.0),
+        (3, 7, 1.0, 1.0 + miss),
+        (1, 6, edge.sqrt(), edge.sqrt()),
+        (2, 6, ground.sqrt(), 0.0),
+    ];
+    let value = |v: f64, i: u32| T::from(v / z[i as usize]).unwrap();
+    let (a, b, x, y): (Vec<u32>, Vec<u32>, Vec<T>, Vec<T>) = (columns.into_iter())
+        .map(|(i, j, x, y)| (i, j, value(x, i), -value(y, j)))
+        .collect();
+    let factor: ApproxInverse<T> = match bipartite {
+        true => {
+            let b: Vec<u32> = b.iter().map(|j| j - 4).collect();
+            let left = FactorWidth1::valued(4, &a, &x).unwrap();
+            let right = FactorWidth1::valued(4, &b, &y).unwrap();
+            factorize(BipartiteFactorWidth2::new(left, right).unwrap())
+        }
+        false => factorize(FactorWidth2::new(8, (&a, &x), (&b, &y)).unwrap()),
+    }
+    .unwrap();
+    let mut e = vec![T::zero(); 8];
+    e[0] = T::one();
+    let x = factor.solve(&e).unwrap()[0].to_f64().unwrap() / z[0].powi(2);
+    let exact = 1.0 / edge + 1.0 / ground;
+    assert!((x / exact - 1.0).abs() < 1e-2, "{x:e} against {exact:e}");
+}
+
+/// Two cycles missing by more than `√ε`, joined by two columns that cancel exactly: they couple nothing, so each cycle is a block of its own, which both columns ground.
+#[test]
+fn two_small_blocks_keep_the_ground_of_columns_that_cancel_between_them() {
+    let (a, b) = ([0u32, 1, 0, 3, 4, 3, 0, 0], [1u32, 2, 2, 4, 5, 5, 3, 3]);
+    let (far, weak) = (-1.0 - 4e-8, 1e-5);
+    let x = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, weak, weak];
+    let y = [-1.0, -1.0, far, -1.0, -1.0, far, weak, -weak];
+    let scale = |v: &[f64], ends: &[u32]| -> Vec<f64> {
+        let z = [0.6, 1.7, 0.9, 1.4, 0.7, 1.9];
+        (v.iter().zip(ends))
+            .map(|(v, &i)| v / z[i as usize])
+            .collect()
+    };
+    // The cancelling columns share their ends' scales, so they still cancel.
+    let (x, y) = (scale(&x, &a), scale(&y, &b));
+    let gram = FactorWidth2::new(6, (&a, &x), (&b, &y)).unwrap();
+    let x = factorize(gram).unwrap();
+    let x = x.solve(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap()[0] / 0.36;
+    assert!((x * 2.0 * weak * weak - 1.0).abs() < 1e-2, "{x:e}");
+}
+
 /// Two ways to state a ground that a frustrated block's rows do not tell from rounding, with no zero in `V`, or with few entries a row: two columns that cancel across to an isolated vertex, and a ground beside a row clamped by more.
 #[test]
 fn a_frustrated_block_keeps_a_ground_its_rows_hide() {

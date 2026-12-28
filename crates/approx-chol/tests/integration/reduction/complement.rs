@@ -113,17 +113,18 @@ fn a_sampled_complement_is_the_whole_factors_kept_part() {
 /// A Schur build reports its whole block's clamp on the component's kept vertices, in the kept side's numbering.
 #[test]
 fn a_complement_reports_the_whole_blocks_clamp_on_its_kept_side() {
-    let gram = Bipartite::new(31, 12, 60, true);
+    // More than a small block keeps, whose scales are solved for.
+    let gram = Bipartite::new(31, 25, 140, true);
     let whole = factorize_with(gram.view(), dense::dense(), exhausted()).expect("factors");
     let [clamp] = &whole.clamps()[..] else {
         panic!("one clamp: {:?}", whole.clamps())
     };
-    let both_sides: Vec<usize> = (0..30).chain(31..43).collect();
+    let both_sides: Vec<usize> = (0..30).chain(31..56).collect();
     assert_eq!(
         clamp.vertices, both_sides,
         "the dead left vertex 30 is in no component"
     );
-    for (kept, vertices) in [(Side::Left, 0..30), (Side::Right, 0..12)] {
+    for (kept, vertices) in [(Side::Left, 0..30), (Side::Right, 0..25)] {
         let factor =
             factorize_complement(gram.view(), kept, dense::dense(), exhausted()).expect("factors");
         let vertices = vertices.collect();

@@ -7,6 +7,7 @@ mod surplus_grounds;
 use crate::common::bipartite::side;
 use crate::common::build::factorize_with;
 use crate::common::clamps::Clamps;
+use crate::common::disjoint::Disjoint;
 use crate::common::scaling::exhausted;
 use approx_chol::input::{
     BipartiteFactorWidth2, CsrRef, FactorWidth2, Laplacian, Sddm, TriangleCsrRef,
@@ -137,13 +138,14 @@ fn bipartite_incidence_and_valued_grams_preserve_both_sides() {
 
 #[test]
 fn exhausted_scaling_reports_on_grams_and_rows() {
-    let (a, b) = ([0, 1, 0], [1, 2, 2]);
-    let (x, y) = ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]);
-    let gram = FactorWidth2::new(3, (&a, &x), (&b, &y)).unwrap();
     let policy = exhausted();
     let reported = |f: &ApproxInverse| !f.clamps().is_empty() || only(f).grounding_unproven();
-    let factor: ApproxInverse = factorize_with(gram, dense(), policy).unwrap();
+    // More than a small block keeps, whose scales are solved for.
+    let gram = Disjoint::new(&[40], |_| false);
+    let factor: ApproxInverse = factorize_with(gram.view(), dense(), policy).unwrap();
     assert!(reported(&factor));
+    let (a, b) = ([0, 1, 0], [1, 2, 2]);
+    let (x, y) = ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]);
     let matrix = matrix(3, &a, &b, &x, &y);
     let ptrs = [0, 3, 6, 9];
     let indices = [0, 1, 2, 0, 1, 2, 0, 1, 2];
@@ -156,17 +158,22 @@ fn exhausted_scaling_reports_on_grams_and_rows() {
 /// A Gram reduces its folded components after its frustrated ones; its clamps are still listed by first vertex.
 #[test]
 fn a_grams_clamps_are_listed_by_first_vertex() {
-    let (a, b) = ([0, 1, 0, 3, 4, 3], [1, 2, 2, 4, 5, 5]);
-    let (x, y) = (
-        [1.0, 2.0, 3.0, 1.0, 2.0, 3.0],
-        [4.0, 5.0, 6.0, -4.0, -5.0, -6.0],
-    );
-    let gram = FactorWidth2::new(6, (&a, &x), (&b, &y)).unwrap();
+    // Two odd rings that miss, the first frustrated, each more than a small block keeps.
+    let ring = |first: u32, sign: f64| {
+        let z = |i: u32| f64::from(1 + i % 3);
+        (0..31u32).map(move |i| {
+            let (next, miss) = ((i + 1) % 31, if i == 0 { 1.5 } else { 1.0 });
+            (first + i, first + next, miss / z(i), sign / z(next))
+        })
+    };
+    let (a, b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) =
+        ring(0, 1.0).chain(ring(31, -1.0)).collect();
+    let gram = FactorWidth2::new(62, (&a, &x), (&b, &y)).unwrap();
     let factor: ApproxInverse = factorize_with(gram, dense(), exhausted()).unwrap();
     let firsts: Vec<usize> = factor
         .clamps()
         .iter()
         .map(|clamp| clamp.vertices[0])
         .collect();
-    assert_eq!(firsts, [0, 3], "{:?}", factor.clamps());
+    assert_eq!(firsts, [0, 31], "{:?}", factor.clamps());
 }

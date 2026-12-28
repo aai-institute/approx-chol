@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Frustrated blocks with many columns a cell, such as a slope over few firms and years, build about as fast as in 0.11.3 again, up to about twice as long where rows balance to rounding. In 0.11.4, 10 million columns on a million cells took 13 times as long.
 - A ground that a column states on a heavy row, within `16ε` of its diagonal, is kept wherever its block does not float. It was dropped as rounding, and a direct solve could be off by any factor. ([#704])
-- A block built from columns and scaled by iteration keeps a weak ground too. Since 0.11.0 it was raised to a share of the whole block's diagonal, so a direct solve could be far too small, more so on large blocks and at a tight tolerance as well. ([#709])
+- Small blocks built from columns, of at most 24 vertices beside those eliminated, are scaled exactly instead of to a tolerance, so a direct solve keeps weak grounds in frustrated blocks and across weak edges as well. It could be off by any factor. Building many such blocks takes up to about 45% longer, with as much more memory.
+- A larger block built from columns and scaled by iteration keeps a weak ground too. Since 0.11.0 it was raised to a share of the whole block's diagonal, so a direct solve could be far too small, more so on large blocks and at a tight tolerance as well. ([#709])
 
 ### Changed
 

@@ -138,14 +138,15 @@ fn a_reductions_components_name_each_blocks_vector_and_iterations() {
 /// A complement's component is its whole block's, on the kept vertices in the kept side's numbering, as its factor's component reads it.
 #[test]
 fn a_complements_components_are_on_its_kept_side() {
-    let gram = Bipartite::new(31, 12, 60, true);
+    // More than a small block keeps, whose scales are solved for.
+    let gram = Bipartite::new(31, 25, 140, true);
     let whole = Sgdd::reduce(gram.view(), exhausted(), Threads::All, none()).expect("reduces");
     let [(_, Some(clamp), true)] = &reads(whole.components())[..] else {
         panic!("one clamped component, stopped at once")
     };
     let vector: Vec<ScaleVector> =
         (whole.components().map(ReducedComponent::scale_vector)).collect();
-    for (kept, vertices) in [(Side::Left, 0..30), (Side::Right, 0..12)] {
+    for (kept, vertices) in [(Side::Left, 0..30), (Side::Right, 0..25)] {
         let complement =
             Complement::reduce_onto(gram.view(), kept, exhausted(), Threads::All, none())
                 .expect("reduces");

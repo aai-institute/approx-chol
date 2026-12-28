@@ -157,11 +157,18 @@ Entries here concern one GDD component $A_C$, with $n = |C|$; apply them per com
   is one, with $z = e_i$.
 - **Stated ground:** the energy that columns of a factor-width-2 input add to a row and that couples
   nothing: a column with one end in the component, or one that cancels others of its cell. A
-  balanced component that does not float keeps them, scaled or not; one scaled by iteration keeps
-  their sum, but may move it across a coupling weaker than the ground. Not kept: in a balanced
-  component, a ground too weak to tell it from a floating one; in a frustrated one, a ground the
-  row's rounding hides, where only cancelling columns state it or the component is scaled. A CSR
-  input states none: there a ground is read from the rows, down to their rounding.
+  balanced component that does not float keeps them, scaled or not, and so does a frustrated one on
+  **flow-free scales**; a larger one scaled by iteration keeps their sum, but may move it across a
+  coupling weaker than the ground. Not kept: in a balanced component, a ground too weak to tell it
+  from a floating one; in another frustrated one, a ground the row's rounding hides, where only
+  cancelling columns state it or the component is scaled. A CSR input states none: there a ground
+  is read from the rows, down to their rounding.
+- **Flow-free scales:** the $d$, unique up to a positive factor, under which the coupling columns'
+  flow $\sum (u_a^2 - u_b^2)$ out of every row $a$ is $0$, $u_a, u_b$ a scaled column's ends: $d^2$
+  is the stationary measure of a Markov chain on the component. A row's surplus is then a sum of
+  squares, half its coupling columns' $\sum (|u_a| - |u_b|)^2$ and its stated ground, so no row has
+  a deficit. A component that iteration scaled is taken on to them where it is built from columns
+  and keeps at most 24 vertices, its eliminated side aside.
 - **Ground vertex** (Gremban augmentation): an extra vertex $g$ with an edge $\{i, g\}$ of weight
   $s_i$ for each $s_i > 0$. An SDDM matrix is the Laplacian of the augmented graph with row and
   column $g$ deleted.
@@ -203,7 +210,7 @@ Terms for dominance of a rounded $A$ under a computed scaling $d$.
 - **Dropped surplus** $E' \le 0$, but for the raises below, in $A$'s coordinates: on a numerically
   floating balanced component, the surpluses of the reduced matrix, inside the band, are set to $0$. On a balanced
   component scaled by its columns' null vector, each becomes what its columns state, which
-  can exceed it. On a balanced component
+  can exceed it. On flow-free scales each becomes the sum of squares it is. On another balanced component
   scaled by iteration and not refuted, or clamped unscaled and not numerically singular, what the
   clamp adds to
   $\mathbf{1}^\top \tilde A \mathbf{1}$ of the reduced matrix $\tilde A$ is taken out of its

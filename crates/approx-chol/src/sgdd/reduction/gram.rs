@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 
 use num_traits::PrimInt;
 
+use super::small::settle_small;
 use super::{ground_floor, out_of_range, rows_where, within_band, Folded, RowSurplus, Surplus};
 use crate::input::{Column, FactorWidth2};
 use crate::sgdd::block::{Balance, Grounding, IrreducibleBlock};
@@ -58,6 +59,9 @@ impl<T: Real, I: Index> Reduced<T, I> {
                         .map_or_else(|| scaling::relax(a, policy, stage), Ok)
                 })
                 .and_then(|mut folded| {
+                    if folded.is_small() {
+                        return Ok(Settling::Pending(folded));
+                    }
                     // On a Perron vector only a block under the floor, or in the singular band, wider in `f32`, asks the columns.
                     if matches!(folded.vector, Scaling::PerronVector { .. }) {
                         let band = folded.band();
@@ -95,12 +99,13 @@ impl<T: Real, I: Index> Reduced<T, I> {
             });
             // `ρ` in `u = u*(1 + ρ)` by vertex, walked again only once a null-scaled row is past its band.
             let rho = LazyCell::new(|| null_roundings(v, components));
-            ground_or_float(v, signed, &certified, &rho, stage)
+            let settling = settle_small(v, signed, stage)?;
+            ground_or_float(v, settling, &certified, &rho, stage)
         })
     }
 }
 /// A reduced block, its surplus still to be decided, from `V`, or settled.
-enum Settling<'p, T, I> {
+pub(super) enum Settling<'p, T, I> {
     Pending(Folded<'p, T, I>),
     Settled(IrreducibleBlock<T, I>),
 }
