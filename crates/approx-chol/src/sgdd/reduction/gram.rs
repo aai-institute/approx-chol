@@ -33,7 +33,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
             // Built by whichever block first fails dominance, or is clamped within the policy's slack: a dominant input pays only once a block's band fails.
             let nulls = OnceLock::<(Vec<f64>, Vec<I>)>::new();
             let counted = OnceLock::new();
-            // Each stored cell has a column, so two ends: more, and some column shares its cell or couples nothing, and may state a ground. Most `V` have none, and a scan that says so costs less than the pass.
+            // Each stored cell has a column, so two ends: more, and some column shares its cell or couples nothing, and may state a ground. Without, a scan that says so costs less than the pass.
             let grounds = |folded: &Folded<'_, T, I>| {
                 let (component, ends) =
                     counted.get_or_init(|| column_ends::<T, J, I>(v, components));

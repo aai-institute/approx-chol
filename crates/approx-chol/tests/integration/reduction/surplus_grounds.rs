@@ -451,15 +451,15 @@ fn a_frustrated_hub_keeps_its_stated_ground(
         let weak = T::from((1e-4 * ground).sqrt()).unwrap();
         let (one, zero) = (T::one(), T::zero());
         let (x, y) = match cancelling {
-            true => (ground.sqrt() / 2.0, ground.sqrt() / 2.0),
+            true => (ground.sqrt() / 2.0, -ground.sqrt() / 2.0),
             false => (ground.sqrt(), 0.0),
         };
-        // Hub and one leaf left, the other leaves right; the two left ends share a right leaf with a positive cycle.
-        let star = (0..leaves).map(|right| (0, right, one, -one));
+        // Hub and one leaf left, the other leaves right; the two left ends share two right leaves, the first by a positive entry of the hub's.
+        let star = (0..leaves).map(|right| (0, right, one, if right == 0 { one } else { -one }));
         let (a, mut b, x, y): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = star
             .chain([
                 (0, 0, T::from(x).unwrap(), T::from(y).unwrap()),
-                (1, 0, weak, weak),
+                (1, 0, weak, -weak),
                 (1, 1, weak, -weak),
             ])
             .collect();
@@ -483,8 +483,9 @@ fn a_frustrated_hub_keeps_its_stated_ground(
         let gives = if cancelling { ground } else { 0.0 };
         assert!((x - 1.0).abs() < 1e-3 + gives, "{ratio:e}: {x}");
     }
-    // Past the `16ε` of a stated ground, also by half.
-    for ulps in [if cancelling { 40.0 } else { 20.0 }, 900.0, 1100.0] {
+    // At the hub: past the `16ε` of a stated ground, and either side of the band of its entries.
+    for ulps in [20.0, 900.0, 1100.0] {
+        let ulps = if cancelling { 2.0 * ulps } else { ulps };
         solves::<f64>(ulps * f64::EPSILON, bipartite, cancelling);
         solves::<f32>(ulps * f64::from(f32::EPSILON), bipartite, cancelling);
     }
