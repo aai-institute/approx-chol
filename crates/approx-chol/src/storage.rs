@@ -100,13 +100,6 @@ impl<T: Real, I: Index> Rows<T, I> {
         (self.indices[span.clone()].iter().map(|&j| j.index())).zip(&self.values[span])
     }
 
-    /// The entry at `(i, j)`, if stored.
-    fn entry(&self, i: usize, j: usize) -> Option<T> {
-        let start = self.ptrs[i];
-        let row = &self.indices[start..self.ptrs[i + 1]];
-        (row.binary_search(&I::from_index(j)).ok()).map(|at| self.values[start + at])
-    }
-
     fn row_values(&self, i: usize) -> &[T] {
         &self.values[self.ptrs[i]..self.ptrs[i + 1]]
     }
@@ -341,19 +334,6 @@ impl<T: Real, I: Index> OffDiagonal<T, I> {
             Self::General(adjacency) => adjacency.n(),
             Self::Bipartite(cross) => cross.n_rows() + cross.n_cols(),
         }
-    }
-
-    /// The entries stored, each edge once.
-    pub(crate) fn nnz(&self) -> usize {
-        self.stored().0.nnz()
-    }
-
-    /// The entry between rows `i` and `j` in local order, if stored.
-    // Inlined in the pass over `V`, it cost columns that look nothing up 14 instructions each.
-    #[inline(never)]
-    pub(crate) fn between(&self, i: usize, j: usize) -> Option<T> {
-        let (rows, offset) = self.stored();
-        rows.entry(i.min(j), i.max(j) - offset)
     }
 
     pub(crate) fn nonpositive(&self) -> bool {
