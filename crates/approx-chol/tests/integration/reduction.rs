@@ -1,6 +1,7 @@
 mod band_agreement;
 mod complement;
 mod cycle;
+mod every_path;
 mod rounding;
 mod surplus_grounds;
 

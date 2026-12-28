@@ -83,7 +83,10 @@ impl<T: Real, J: PrimInt + Sync, I: Index> Partitioned<Counted<'_, T, J>, I> {
                 Settling::Pending(folded) => match folded.balance {
                     Balance::Balanced => {
                         let band = folded.band();
-                        folded.settle(band, &RowSurplus)?
+                        match folded.vector {
+                            Scaling::PerronVector { .. } => folded.on_perron_vector(band, false)?,
+                            _ => folded.settle(band, &RowSurplus)?,
+                        }
                     }
                     Balance::Frustrated => folded.frustrated(&RowSurplus)?,
                 },
@@ -139,7 +142,13 @@ impl<'p, T: Real, I: Index> SymmetricBlock<'p, T, I> {
         };
         let folded = Folded::new(m, balance, rows, vector);
         match folded.vector {
-            Scaling::PerronVector { .. } => Ok(Settling::Settled(folded.on_perron_vector()?)),
+            Scaling::PerronVector { .. } => {
+                let band = folded.band();
+                match folded.relieves() && band.0 < ground_floor::<T>() * band.1 {
+                    true => Ok(Settling::Pending(folded)),
+                    false => Ok(Settling::Settled(folded.on_perron_vector(band, false)?)),
+                }
+            }
             Scaling::Identity | Scaling::NullVector => Ok(Settling::Pending(folded)),
         }
     }
@@ -332,12 +341,20 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
             .map(move |(i, (s, &abs))| s > widen(abs) || stated(i, s))
     }
 
-    /// `M` on a Perron vector, whose rows miss balance by up to the policy's tolerance either way. Its deficits clamp, which adds their energy along `1`: [`relieved`](relief::relieved) takes it out of the surplus down to [`GROUND_FLOOR`], so the factored matrix keeps `1ᵀM1`, a ground's or none, without `y` settling which. A refuted `M` has no such energy to keep, and a frustrated one's is not its rows': both keep their whole surplus. Settled with `1ᵀM1` in the singular band, a ground may be rounding's or real, and `M`'s entries do not say: every row takes the scaling's `ground` instead, which does not stall PCG on a singular `M` (#645) and costs it a few steps on another, whose range a floating factor would lose. `M` floats only where no row has a surplus: clamped, it is a Laplacian.
-    fn on_perron_vector(self) -> Result<IrreducibleBlock<T, I>, BuildError> {
+    /// Whether what its clamps add comes out of its surplus on a Perron vector: a refuted `M` has no such energy to keep, and a frustrated one's is not its rows'.
+    fn relieves(&self) -> bool {
+        self.balance == Balance::Balanced && self.vector.outcome() != ScalingOutcome::Refuted
+    }
+
+    /// `M` on a Perron vector, whose rows miss balance by up to the policy's tolerance either way. Its deficits clamp, which adds their energy along `1`: where it [`relieves`](Self::relieves), [`relieved`](relief::relieved) takes it out of the surplus down to `1ᵀM1`, so the factored matrix keeps that, a ground's or none, without `y` settling which; else it keeps its whole surplus.
+    ///
+    /// `exact` says that `1ᵀM1` is `V`'s, a sum of squares, and past rounding. `M`'s rows give it only to rounding, so theirs is held to [`GROUND_FLOOR`], and settled in the singular band, where a ground may be rounding's or real and `M`'s entries do not say, every row takes the scaling's `ground` instead, which does not stall PCG on a singular `M` (#645) and costs it a few steps on another, whose range a floating factor would lose. `M` floats only where no row has a surplus: clamped, it is a Laplacian.
+    fn on_perron_vector(
+        self,
+        (ones, trace): (f64, f64),
+        exact: bool,
+    ) -> Result<IrreducibleBlock<T, I>, BuildError> {
         let held = row_surplus(&self.rows);
-        let relieves =
-            self.balance == Balance::Balanced && self.vector.outcome() != ScalingOutcome::Refuted;
-        let (ones, trace) = self.band();
         // Without a step the rows are `A`'s own, and none with a surplus is no ground; a step may have rounded one away.
         let settled = match self.vector {
             Scaling::PerronVector {
@@ -345,17 +362,26 @@ impl<'p, T: Real, I: Index> Folded<'p, T, I> {
             } if held.is_grounded() || iterations > 0 => ground,
             _ => 0.0,
         };
+        let of_diagonal = |share: f64| {
+            let diagonal = self.rows.diagonal.iter();
+            Grounding::of(diagonal.map(|&d| narrow(share * widen(d))).collect())
+        };
         let grounding = match held.surplus() {
-            _ if relieves && settled > 0.0 && within_band::<T>(ones, trace) => {
-                let diagonal = self.rows.diagonal.iter();
-                Grounding::of(diagonal.map(|&d| narrow(settled * widen(d))).collect())
-            }
-            Some(surplus) if relieves => {
-                let least = ones.max(GROUND_FLOOR.max(widen(T::epsilon())) * trace);
+            _ if !self.relieves() => held,
+            _ if !exact && settled > 0.0 && within_band::<T>(ones, trace) => of_diagonal(settled),
+            Some(surplus) => {
+                let floor = if exact { 0.0 } else { ground_floor::<T>() };
                 let m = self.m.off_diagonal();
-                Grounding::of(relief::relieved(surplus, &self.rows, m, least))
+                Grounding::of(relief::relieved(
+                    surplus,
+                    &self.rows,
+                    m,
+                    ones.max(floor * trace),
+                ))
             }
-            _ => held,
+            // The rows rounded away what the columns state.
+            None if exact => of_diagonal(ones / trace),
+            None => held,
         };
         let grounding = (grounding.kept(None)).map_err(|i| out_of_range(self.m.vertices(), i))?;
         Ok((self.m).block(self.balance, grounding, self.vector, self.clamped))
@@ -482,8 +508,13 @@ fn row_surplus<T: Real>(RowSums { diagonal, abs }: &RowSums<T>) -> Grounding<T> 
     )
 }
 
-/// The least `1ᵀM̃1`, relative to `tr M`, the relief leaves a block on a Perron vector whose surplus has it, or `T`'s `ε` where that is more: under it rounding in a solve outweighs the ground. In `f64` PCG stalled at `64ε` and at no power of two measured from `512ε` to `32768ε`, this `4096ε`; in `f32` it stalled at `0`, not at `ε/4`, and from `4ε` on the floor held grounds the clamps' energy should have left (#623).
+/// The least `1ᵀM̃1`, relative to `tr M`, the relief leaves a block on a Perron vector whose surplus has it, where only `M`'s rows tell `1ᵀM1`, or `T`'s `ε` where that is more: under it rounding in a solve outweighs the ground. In `f64` PCG stalled at `64ε` and at no power of two measured from `512ε` to `32768ε`, this `4096ε`; in `f32` it stalled at `0`, not at `ε/4`, and from `4ε` on the floor held grounds the clamps' energy should have left (#623).
 const GROUND_FLOOR: f64 = f64::EPSILON * 4096.0;
+
+/// [`GROUND_FLOOR`] for `T`. A Gram's block under it asks `V` for its `1ᵀM1`, by a pass over the columns that others are spared (#709).
+fn ground_floor<T: Real>() -> f64 {
+    GROUND_FLOOR.max(widen(T::epsilon()))
+}
 
 /// `1ᵀM1 ≤ SINGULAR_BAND ε tr M` bounds `M`'s least eigenvalue relative to its diagonal (Rayleigh).
 const SINGULAR_BAND: f64 = 5.0;

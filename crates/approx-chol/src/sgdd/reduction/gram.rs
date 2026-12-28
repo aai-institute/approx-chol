@@ -181,7 +181,7 @@ impl<T: Real, I: Index> Folded<'_, T, I> {
     }
 }
 
-/// Each block in turn, the pending ones on one pass over `V`'s columns, which none takes when none is pending: a balanced one by [`Folded::settle`], or [`Folded::on_null_vector`] where that scales it, a frustrated one by [`Folded::frustrated`]. `stage` may stop it before that pass and before a settle, as [`Stage::block`](crate::Stage::block) checks, and counts each folded block once it settles.
+/// Each block in turn, the pending ones on one pass over `V`'s columns, which none takes when none is pending: a balanced one by [`Folded::settle`], or [`Folded::on_null_vector`] or [`Folded::on_perron_vector`] where that scales it, a frustrated one by [`Folded::frustrated`]. `stage` may stop it before that pass and before a settle, as [`Stage::block`](crate::Stage::block) checks, and counts each folded block once it settles.
 fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     v: FactorWidth2<'_, T, J>,
     settling: Cut<'p, I, T, Settling<'p, T, I>>,
@@ -270,6 +270,11 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
             let band = (ones[c], trace[c]);
             match (folded.balance, folded.vector) {
                 (Balance::Balanced, Scaling::NullVector) => folded.on_null_vector(band, &gram, rho),
+                (Balance::Balanced, Scaling::PerronVector { .. }) => {
+                    // As on a null vector: in the singular band only a stated ground past rounding is one.
+                    let exact = !within_band::<T>(band.0, band.1) || gram.stated(&folded).is_some();
+                    folded.on_perron_vector(band, exact)
+                }
                 (Balance::Balanced, _) => folded.settle(band, &gram),
                 (Balance::Frustrated, _) => folded.frustrated(&gram),
             }
