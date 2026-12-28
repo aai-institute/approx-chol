@@ -44,7 +44,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
                 }
                 // Serial: a rayon task stolen inside `get_or_init` could re-enter it.
                 let (u, _) = nulls.get_or_init(|| null_vectors(v, components));
-                // `NaN` where a component has no certificate.
+                // `NaN` where a component has none.
                 let u = (vertices.iter()).map(|v| u[v.index()]);
                 (u.clone().all(f64::is_finite))
                     .then_some(u)
@@ -94,7 +94,7 @@ impl<T: Real, I: Index> Reduced<T, I> {
 struct GramSurplus<'a, I, F> {
     /// Each row's `(M1)_i`.
     surplus: &'a [f64],
-    /// Each row's ground stated by columns that do not couple: one-ended, or, in a balanced block, cancelling others of their cell; on a null vector also half the energy of each cycle's miss.
+    /// Each row's ground stated by columns that do not couple: one-ended, or, in a balanced block, cancelling others of their cell.
     stated: &'a [f64],
     /// Sorted lowest vertices of certified components, built on first use.
     certified: &'a LazyCell<Vec<I>, F>,
@@ -134,7 +134,7 @@ fn grounding<T: Real, I: Index>(by_vertex: &[f64], vertices: &[I]) -> Grounding<
 }
 
 impl<T: Real, I: Index> Folded<'_, T, I> {
-    /// `M` on its null vector, along which a column that couples has only the energy of its cycle's miss: `1ᵀM1` is that and what the others state, sums of squares with no rounding to tell from a ground. The rows' residues are not read: a miss puts a surplus and a deficit there far past its energy. `M` floats on a certificate, in the singular band where no stated ground is past the rounding of its row's diagonal.
+    /// `M` on its null vector, along which a column that couples has only the energy of its cycle's miss, a share `ε` of its own at most: `M1` is what the others state, sums of squares with no rounding to tell from a ground. The rows' residues are not read: a miss puts a surplus and a deficit there far past its energy. `M` floats on a certificate, in the singular band where no stated ground is past the rounding of its row's diagonal.
     fn on_null_vector(
         mut self,
         (ones, trace): (f64, f64),
@@ -182,26 +182,14 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
     let n = if folds { v.n() } else { 0 };
     let (mut block_of, mut factor) = (vec![I::max_value(); n], vec![0.0; n]);
     let mut frustrated = vec![false; blocks.len()];
-    // The relative miss of a column that rounding alone may leave a block on its null vector: `ε` a link of the walk that formed `u`, `3ε` of `T` to store its two factors. On any other a miss is the rows' own.
-    let mut rounded = vec![f64::INFINITY; blocks.len()];
-    // Of a miss's energy, each end's: a cycle relaxes it over its edges, at most the block's vertices.
-    let mut share = vec![0.0; blocks.len()];
     for (c, block) in blocks.iter().enumerate() {
         let Settling::Pending(Folded {
-            m: block,
-            balance,
-            vector,
-            ..
+            m: block, balance, ..
         }) = block
         else {
             continue;
         };
         frustrated[c] = *balance == Balance::Frustrated;
-        if let Scaling::NullVector = vector {
-            let links = block.vertices().len() as f64;
-            rounded[c] = links * f64::EPSILON + 3.0 * widen(T::epsilon());
-            share[c] = 0.5 / links;
-        }
         for (slot, vertex) in block.vertices().iter().enumerate() {
             block_of[vertex.index()] = I::from_index(c);
             factor[vertex.index()] = widen(block.factor(slot));
@@ -241,11 +229,6 @@ fn ground_or_float<'p, T: Real, J: PrimInt, I: Index>(
                         if (u_a > 0.0) == (u_b > 0.0) {
                             stated[a] += s_a;
                             stated[b] += s_b;
-                        } else if p.abs() > rounded[c] * u_a.abs() {
-                            // The energy of a cycle's miss, at most `ε` of either end's: no ground alone, yet it can outweigh a weak one.
-                            let energy = w(p, p) * share[c];
-                            stated[a] += energy;
-                            stated[b] += energy;
                         }
                         ones[c] += w(epsilon * p, p);
                         trace[c] += w(epsilon * u_a, u_a) + w(epsilon * u_b, u_b);

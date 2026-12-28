@@ -112,7 +112,7 @@ impl std::fmt::Display for ScalingOutcome {
 pub enum ScaleVector {
     /// `R = I`: the component is dominant by its rows, so no scaling runs.
     Identity,
-    /// `|u|` of a certified null vector of the columns that couple, whatever ground others state; no iteration runs.
+    /// `|u|` of a null vector of the magnitudes of the columns that couple, whatever ground others state; no iteration runs.
     NullVector,
     /// A Perron vector iterated until it certifies the policy's tolerance. The component is grounded, a singular one too, so its factor projects no null vector out; it floats only where no row is dominant.
     #[non_exhaustive]
@@ -141,7 +141,7 @@ pub(super) type Relaxation<T> = (Box<[T]>, Scaling);
 pub(super) enum Scaling {
     /// `R = I`: a row rounds by its `k_i` entries, never tighter than [`RATIO_BAND`].
     Identity,
-    /// `|u|` of a certified null vector, accurate relative to each entry.
+    /// `|u|` of a null vector of the coupling columns' magnitudes, accurate relative to each entry.
     NullVector,
     /// A positive `y`, `outcome` what it proves of `ρ(N) ≤ 1 + tolerance`.
     PerronVector {
@@ -248,7 +248,7 @@ fn positive<T: Real>(scales: Box<[T]>, vector: Scaling) -> Result<Relaxation<T>,
         .map_or(Ok((scales, vector)), Err)
 }
 
-/// `|u|` of a certified null vector: no iteration runs; `None` if a scale leaves `T`.
+/// `|u|` of a null vector of the coupling columns' magnitudes: no iteration runs; `None` if a scale leaves `T`.
 pub(super) fn null_scaling<T: Real>(
     u: impl Iterator<Item = f64> + Clone,
     diagonal: &[T],
