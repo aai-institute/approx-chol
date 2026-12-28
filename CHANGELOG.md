@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Frustrated blocks with many columns a cell, such as a slope over few firms and years, build as fast as in 0.11.3. In 0.11.4, 10 million columns on a million cells took 13 times as long.
 - A ground that a column states on a heavy row, within `16ε` of its diagonal, is kept wherever its block does not float. It was dropped as rounding, and a direct solve could be off by any factor. ([#704])
 
 ### Changed

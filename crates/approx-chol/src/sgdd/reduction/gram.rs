@@ -71,7 +71,10 @@ impl<T: Real, I: Index> Reduced<T, I> {
                             folded = folded.nearer(scales);
                         }
                     }
-                    if folded.balance == Balance::Frustrated && !grounds(&folded) {
+                    // The pass looks up a cell a column: at ten columns a cell, it took 12 times as long as the rest of the build.
+                    if folded.balance == Balance::Frustrated
+                        && (folded.past_every_band() || !grounds(&folded))
+                    {
                         return folded.frustrated(&RowSurplus).map(Settling::Settled);
                     }
                     // Across the pass over `V`: its degrees are counted again once it settles, not held.
