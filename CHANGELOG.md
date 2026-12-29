@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.6] - 2026-12-29
+
 ### Fixed
 
 - Python: a large build no longer raises a `PanicException` where the OS refuses it a thread, as at a container's thread limit; Ctrl-C and its log then wait for its end. With `threads` above 1, rayon's pool must still start. ([aai-institute/inflight#155])
@@ -363,7 +365,8 @@ Upgrading from 0.7: [MIGRATING.md](MIGRATING.md).
 
 Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust, with Python bindings and optional serde.
 
-[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.5...HEAD
+[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.6...HEAD
+[0.11.6]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.6
 [0.11.5]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.5
 [0.11.4]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.4
 [0.11.3]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.3
