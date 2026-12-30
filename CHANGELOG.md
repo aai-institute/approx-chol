@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.7] - 2026-12-30
+
 ### Fixed
 
 - Python: where the OS refuses the threads of the pool, as at a container's thread limit, a call with `threads` other than 1 runs on one thread and issues a `RuntimeWarning`, to the same result; it raised a `PanicException`. ([#716])
@@ -369,7 +371,8 @@ Upgrading from 0.7: [MIGRATING.md](MIGRATING.md).
 
 Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust, with Python bindings and optional serde.
 
-[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.6...HEAD
+[Unreleased]: https://github.com/aai-institute/approx-chol/compare/v0.11.7...HEAD
+[0.11.7]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.7
 [0.11.6]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.6
 [0.11.5]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.5
 [0.11.4]: https://github.com/aai-institute/approx-chol/releases/tag/v0.11.4
