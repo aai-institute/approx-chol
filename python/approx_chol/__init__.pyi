@@ -253,8 +253,8 @@ class ApproxInverse(LinearOperator):
             BufferError: If ``out`` is already borrowed.
 
         Warns:
-            RuntimeWarning: If it runs on one thread, as :func:`factorize` does
-                where the OS refuses the pool its threads.
+            RuntimeWarning: If :attr:`threads` is not 1 and the OS refuses the
+                pool its threads: it runs on one, as :func:`factorize` does.
         """
 
 def factorize(
@@ -304,8 +304,7 @@ def factorize(
         scaling: Optional scaling policy for blocks short of diagonal dominance.
         threads: The thread budget, ``None`` every core. A fork does not copy
             the threads of a pool its parent used, so in a child forked between
-            calls the work then runs on one thread, to the same result. So it
-            does, with a warning, where the OS refuses the pool its threads.
+            calls the work then runs on one thread, to the same result.
         timeout: Seconds the call may take, ``None`` without a limit,
             counted from the call, so reading and copying the matrix count
             too; the build stops at its next safe point past them.

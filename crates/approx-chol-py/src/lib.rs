@@ -15,7 +15,6 @@ use pyo3::marker::Ungil;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyTuple, PyType};
-use std::error::Error;
 use std::ffi::CString;
 use std::num::NonZeroU64;
 use std::sync::{Arc, OnceLock};
@@ -463,27 +462,28 @@ fn threads(threads: Option<&Bound<'_, PyAny>>) -> PyResult<Threads> {
 ///
 /// The extension has a rayon of its own, so nothing starts its pool before this does.
 fn granted(py: Python<'_>, threads: Threads) -> PyResult<Threads> {
-    static REFUSED: OnceLock<Option<String>> = OnceLock::new();
+    static STARTED: OnceLock<Result<(), rayon::ThreadPoolBuildError>> = OnceLock::new();
     if threads == Threads::ONE {
         return Ok(threads);
     }
-    let refused = REFUSED.get_or_init(|| {
-        let started = rayon::ThreadPoolBuilder::new().build_global();
-        // Only the OS's refusal has a source, not a pool that already runs.
-        let refused = started.err().filter(|error| error.source().is_some());
-        if refused.is_none() {
-            // inflight knows a forked child from the process that first asked it.
-            let _ = Threads::All.tasks();
-        }
-        refused.map(|error| error.to_string())
+    let started = STARTED.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new().build_global()?;
+        // inflight takes the process that first asks it for the pool's: ask before a fork can come between.
+        let _ = Threads::All.tasks();
+        Ok(())
     });
-    let Some(error) = refused else {
+    let Err(error) = started else {
         return Ok(threads);
     };
-    let message = format!("running on one thread until the process restarts, as the OS refused the pool's threads ({error}); set RAYON_NUM_THREADS to start fewer, or pass threads=1");
-    let warning = py.get_type::<PyRuntimeWarning>();
-    PyErr::warn(py, &warning, &CString::new(message)?, 2)?;
+    warn(py, format!("running on one thread until the process restarts, as the OS refused the pool's threads ({error}); set RAYON_NUM_THREADS to start fewer, or pass threads=1"))?;
     Ok(Threads::ONE)
+}
+
+/// A `RuntimeWarning` at the line that called the package.
+fn warn(py: Python<'_>, message: String) -> PyResult<()> {
+    let category = py.get_type::<PyRuntimeWarning>();
+    // Level 1 is the package's own Python function, the frame under this extension; 2 is its caller.
+    PyErr::warn(py, &category, &CString::new(message)?, 2)
 }
 
 #[pyclass(frozen, module = "approx_chol", name = "Clamp")]
@@ -577,19 +577,7 @@ fn warn_on_scaling(py: Python<'_>, factor: &ApproxInverse<f64>) -> PyResult<()> 
     if causes.is_empty() {
         return Ok(());
     }
-    let message = causes.join("; ");
-    // Level 1 is the package's own `factorize`, the frame under this extension; 2 is its caller.
-    let stacklevel = 2;
-    let warnings = py.import("warnings")?;
-    warnings.call_method1(
-        "warn",
-        (
-            message,
-            py.get_type::<pyo3::exceptions::PyRuntimeWarning>(),
-            stacklevel,
-        ),
-    )?;
-    Ok(())
+    warn(py, causes.join("; "))
 }
 
 #[pymethods]
@@ -823,18 +811,17 @@ impl CsrArrays<'_> {
         let config = config.map_or_else(Config::default, |config| config.0);
         let scaling = scaling.map_or_else(ScalingPolicy::default, |scaling| scaling.0);
         let work = Work::build(data.len(), n, &config, &scaling);
-        let asked = threads;
-        let threads = granted(py, threads)?;
+        let granted = granted(py, threads)?;
         let inner = work.logged(py, limits, |control| {
             // One call of both stages, as `factorize_with` makes it, so a listener hears them as one build.
             let built = try_run(control, Build::Factorize, |call| {
                 let csr =
                     CsrRef::in_place(n, &mut indptr, &mut indices, &mut data, SCIPY, rounded_to)
                         .map_err(Refused::Input)?;
-                let sgdd = call.nest(|control| Sgdd::reduce(csr, scaling, threads, control))?;
+                let sgdd = call.nest(|control| Sgdd::reduce(csr, scaling, granted, control))?;
                 // Freed before factoring: the copy never coexists with the factor's fill.
                 drop((indptr, indices, data));
-                Ok(call.nest(|control| sgdd.factor(config, threads, control))?)
+                Ok(call.nest(|control| sgdd.factor(config, granted, control))?)
             });
             built.map_err(|refused| match refused {
                 Refused::Input(error) => input_error(error),
@@ -842,7 +829,7 @@ impl CsrArrays<'_> {
             })
         })?;
         warn_on_scaling(py, &inner)?;
-        Ok(PyApproxInverse::new(inner, asked))
+        Ok(PyApproxInverse::new(inner, threads))
     }
 }
 

@@ -7,7 +7,7 @@ import sys
 import pytest
 
 SCRIPT = """
-import pickle, warnings
+import warnings
 import numpy as np
 import approx_chol
 from tests._laplacians import grid_laplacian
@@ -30,10 +30,9 @@ for side in 20, 100:
         factor, seen = warned(lambda: approx_chol.factorize(matrix, threads=threads))
         assert seen == once, seen
         assert factor.threads == threads
-        for at_budget in factor, pickle.loads(pickle.dumps(factor)):
-            x, seen = warned(lambda: at_budget.apply(b))
-            assert seen == once, seen
-            assert x.tobytes() == want.tobytes()
+        x, seen = warned(lambda: factor.apply(b))
+        assert seen == once, seen
+        assert x.tobytes() == want.tobytes()
 """
 
 

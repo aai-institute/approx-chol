@@ -1,4 +1,4 @@
-"""A child forked after its parent built or applied gives the parent's bits: it neither hangs nor crashes."""
+"""A child forked after its parent built or applied, or had a matrix rejected, gives the parent's bits: it neither hangs nor crashes."""
 
 import os
 import signal
@@ -28,11 +28,24 @@ threads = None if sys.argv[2] == "all" else int(sys.argv[2])
 if sys.argv[1] == "apply":
     factor = approx_chol.factorize(grids(200, 20), threads=1)
     call = lambda: factor.with_threads(threads).apply(np.arange(factor.n)).tobytes()
+    want = call()
+elif sys.argv[1] == "rejected":
+    # The pool starts before the build reads the matrix, so the parent leaves one it never used.
+    matrix = grids(2, 20)
+    bad = matrix.copy()
+    bad.indices[0] = bad.shape[1]
+    try:
+        approx_chol.factorize(bad, threads=threads)
+        sys.exit("the matrix was not rejected")
+    except approx_chol.InputError:
+        pass
+    call = lambda: built(matrix, threads)
+    want = built(matrix, 1)
 else:
     # One grid of 150 x 150 is past the 32768 entries above which a build has a thread of its own.
     matrix = grids(*{"split": (2, 20), "detached": (1, 150)}[sys.argv[1]])
     call = lambda: built(matrix, threads)
-want = call()
+    want = call()
 
 pid = os.fork()
 if pid == 0:
@@ -54,7 +67,7 @@ sys.exit("the child hung")
 
 
 @pytest.mark.parametrize("threads", ["1", "2", "all"])
-@pytest.mark.parametrize("call", ["split", "detached", "apply"])
+@pytest.mark.parametrize("call", ["split", "detached", "apply", "rejected"])
 def test_a_forked_child_gives_its_parents_bits(call, threads):
     # Its own session, so a timeout here takes the forked child down too.
     parent = subprocess.Popen(
