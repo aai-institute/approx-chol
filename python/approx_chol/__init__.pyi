@@ -251,6 +251,10 @@ class ApproxInverse(LinearOperator):
                 entries overlap or interleave, ``out`` is unaligned or a
                 stride splits an entry, or ``out`` is not writeable.
             BufferError: If ``out`` is already borrowed.
+
+        Warns:
+            RuntimeWarning: If it runs on one thread, as :func:`factorize` does
+                where the OS refuses the pool its threads.
         """
 
 def factorize(
@@ -300,7 +304,8 @@ def factorize(
         scaling: Optional scaling policy for blocks short of diagonal dominance.
         threads: The thread budget, ``None`` every core. A fork does not copy
             the threads of a pool its parent used, so in a child forked between
-            calls the work then runs on one thread, to the same result.
+            calls the work then runs on one thread, to the same result. So it
+            does, with a warning, where the OS refuses the pool its threads.
         timeout: Seconds the call may take, ``None`` without a limit,
             counted from the call, so reading and copying the matrix count
             too; the build stops at its next safe point past them.
@@ -324,6 +329,9 @@ def factorize(
             bool.
 
     Warns:
+        RuntimeWarning: If ``threads`` is not 1 and the OS refuses the pool its
+            threads, as at a container's thread limit: the pool starts once, so
+            each call then runs on one thread until the process restarts.
         RuntimeWarning: If a block falls short of diagonal dominance by more
             than ``scaling.tolerance``, so its deficit was clamped: no scaling
             makes it dominant, or it stopped first, as at ``scaling.max_iterations``.
