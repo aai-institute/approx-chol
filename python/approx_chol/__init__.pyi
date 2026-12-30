@@ -251,6 +251,10 @@ class ApproxInverse(LinearOperator):
                 entries overlap or interleave, ``out`` is unaligned or a
                 stride splits an entry, or ``out`` is not writeable.
             BufferError: If ``out`` is already borrowed.
+
+        Warns:
+            RuntimeWarning: If :attr:`threads` is not 1 and the OS refuses the
+                pool its threads: it runs on one, as :func:`factorize` does.
         """
 
 def factorize(
@@ -324,6 +328,9 @@ def factorize(
             bool.
 
     Warns:
+        RuntimeWarning: If ``threads`` is not 1 and the OS refuses the pool its
+            threads, as at a container's thread limit: the pool starts once, so
+            each call then runs on one thread until the process restarts.
         RuntimeWarning: If a block falls short of diagonal dominance by more
             than ``scaling.tolerance``, so its deficit was clamped: no scaling
             makes it dominant, or it stopped first, as at ``scaling.max_iterations``.

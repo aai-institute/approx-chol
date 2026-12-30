@@ -20,6 +20,7 @@ test = false
 approx-chol = { path = "../approx-chol", features = ["ndarray", "serde"] }
 inflight = { version = "0.9.5", features = ["pyo3"] }
 num-traits = "0.2"
+rayon = "1.10"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }
 numpy = "0.30"

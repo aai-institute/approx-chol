@@ -10,13 +10,14 @@ use numpy::{
     BorrowError, Element, PyArray, PyArray1, PyArrayDescr, PyArrayDescrMethods, PyArrayDyn,
     PyArrayMethods, PyReadwriteArray, PyUntypedArray, PyUntypedArrayMethods,
 };
-use pyo3::exceptions::{PyNotImplementedError, PyOverflowError, PyTypeError};
+use pyo3::exceptions::{PyNotImplementedError, PyOverflowError, PyRuntimeWarning, PyTypeError};
 use pyo3::marker::Ungil;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyTuple, PyType};
+use std::ffi::CString;
 use std::num::NonZeroU64;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[inline]
 fn value_error(message: impl std::fmt::Display) -> PyErr {
@@ -457,6 +458,34 @@ fn threads(threads: Option<&Bound<'_, PyAny>>) -> PyResult<Threads> {
     })
 }
 
+/// `threads`, or the calling thread alone, with a `RuntimeWarning`, where the OS refuses the pool's threads.
+///
+/// The extension has a rayon of its own, so nothing starts its pool before this does.
+fn granted(py: Python<'_>, threads: Threads) -> PyResult<Threads> {
+    static STARTED: OnceLock<Result<(), rayon::ThreadPoolBuildError>> = OnceLock::new();
+    if threads == Threads::ONE {
+        return Ok(threads);
+    }
+    let started = STARTED.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new().build_global()?;
+        // inflight takes the process that first asks it for the pool's: ask before a fork can come between.
+        let _ = Threads::All.tasks();
+        Ok(())
+    });
+    let Err(error) = started else {
+        return Ok(threads);
+    };
+    warn(py, format!("running on one thread until the process restarts, as the OS refused the pool's threads ({error}); set RAYON_NUM_THREADS to start fewer, or pass threads=1"))?;
+    Ok(Threads::ONE)
+}
+
+/// A `RuntimeWarning` at the line that called the package.
+fn warn(py: Python<'_>, message: String) -> PyResult<()> {
+    let category = py.get_type::<PyRuntimeWarning>();
+    // Level 1 is the package's own Python function, the frame under this extension; 2 is its caller.
+    PyErr::warn(py, &category, &CString::new(message)?, 2)
+}
+
 #[pyclass(frozen, module = "approx_chol", name = "Clamp")]
 struct PyClamp {
     #[pyo3(get)]
@@ -503,13 +532,14 @@ impl PyApproxInverse {
     {
         let x = block::<D>(b)?;
         let written = out.map(|out| destination(out, &x)).transpose()?;
+        let threads = granted(b.py(), self.threads)?;
         {
             let mut solution = x.try_readwrite().map_err(|e| borrow_error("b", e))?;
             let mut solution = solution.as_array_mut();
             let inner = &self.factor.inner;
             let columns = MatrixMut::columns(&*solution);
             let work = Work(Work::of(inner).0.saturating_mul(columns));
-            let solved = work.detach(b.py(), || inner.apply(&mut *solution, self.threads));
+            let solved = work.detach(b.py(), || inner.apply(&mut *solution, threads));
             solved.expect("b has n rows");
         }
         match written {
@@ -547,19 +577,7 @@ fn warn_on_scaling(py: Python<'_>, factor: &ApproxInverse<f64>) -> PyResult<()> 
     if causes.is_empty() {
         return Ok(());
     }
-    let message = causes.join("; ");
-    // Level 1 is the package's own `factorize`, the frame under this extension; 2 is its caller.
-    let stacklevel = 2;
-    let warnings = py.import("warnings")?;
-    warnings.call_method1(
-        "warn",
-        (
-            message,
-            py.get_type::<pyo3::exceptions::PyRuntimeWarning>(),
-            stacklevel,
-        ),
-    )?;
-    Ok(())
+    warn(py, causes.join("; "))
 }
 
 #[pymethods]
@@ -793,16 +811,17 @@ impl CsrArrays<'_> {
         let config = config.map_or_else(Config::default, |config| config.0);
         let scaling = scaling.map_or_else(ScalingPolicy::default, |scaling| scaling.0);
         let work = Work::build(data.len(), n, &config, &scaling);
+        let granted = granted(py, threads)?;
         let inner = work.logged(py, limits, |control| {
             // One call of both stages, as `factorize_with` makes it, so a listener hears them as one build.
             let built = try_run(control, Build::Factorize, |call| {
                 let csr =
                     CsrRef::in_place(n, &mut indptr, &mut indices, &mut data, SCIPY, rounded_to)
                         .map_err(Refused::Input)?;
-                let sgdd = call.nest(|control| Sgdd::reduce(csr, scaling, threads, control))?;
+                let sgdd = call.nest(|control| Sgdd::reduce(csr, scaling, granted, control))?;
                 // Freed before factoring: the copy never coexists with the factor's fill.
                 drop((indptr, indices, data));
-                Ok(call.nest(|control| sgdd.factor(config, threads, control))?)
+                Ok(call.nest(|control| sgdd.factor(config, granted, control))?)
             });
             built.map_err(|refused| match refused {
                 Refused::Input(error) => input_error(error),
