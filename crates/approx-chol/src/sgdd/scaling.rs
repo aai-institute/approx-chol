@@ -37,7 +37,7 @@ impl ScalingPolicy {
         })
     }
 
-    /// The relative dominance violation a scaling may leave a row; never below rounding. A preconditioner needs no tighter one than the default; a direct solve does, as one with a near singular block can miss much of its right-hand side. Steps grow like `1/√tolerance`; where few reach it, the scaling goes on toward `1e-11` for at most twice as many and 16 more. A block whose rows are short by rounding, or by no more than `1e-9` and the tolerance, is clamped without a scaling, unless its input's columns have a null vector that clamps it less.
+    /// The relative dominance violation a scaling may leave a row; never below rounding. A preconditioner seldom needs a tighter one than the default; where only weak edges join many regions, take `1e-9` in `2048` steps (#721). A direct solve needs a tight one, as one with a near singular block can miss much of its right-hand side. Steps grow like `1/√tolerance`; where few reach it, the scaling goes on toward `1e-11` for at most twice as many and 16 more. A block whose rows are short by rounding, or by no more than `1e-9` and the tolerance, is clamped without a scaling, unless its input's columns have a null vector that clamps it less.
     pub fn tolerance(&self) -> f64 {
         self.tolerance
     }
@@ -48,7 +48,7 @@ impl ScalingPolicy {
     }
 }
 
-/// `3e-5` in at most `256` steps, measured in #623: a tighter tolerance saves few PCG iterations for the steps it costs, up to a third on a grounded ring at `3e-6` and none on within's panels. A 9M grid takes 144 steps to it and a 4M ring 168, two 100×100 grids joined by one edge 184: cut at 128, their factor takes 61 PCG iterations for 35. Scaled grids whose weights spread over 2¹⁶ to 2²⁰ take up to 430 and mostly end unsettled: 512 would certify them, but it reduces a 1M one in 1.2 to 1.5 times as long for a factor that takes 36 to 39 PCG iterations for 38 to 42 (#646).
+/// `3e-5` in at most `256` steps, measured in #623: a tighter tolerance saves few PCG iterations for the steps it costs, up to a third on a grounded ring at `3e-6` and none on within's panels, but most of them where only weak edges join many regions (#721). A 9M grid takes 144 steps to it and a 4M ring 168, two 100×100 grids joined by one edge 184: cut at 128, their factor takes 61 PCG iterations for 35. Scaled grids whose weights spread over 2¹⁶ to 2²⁰ take up to 430 and mostly end unsettled: 512 would certify them, but it reduces a 1M one in 1.2 to 1.5 times as long for a factor that takes 36 to 39 PCG iterations for 38 to 42 (#646).
 impl Default for ScalingPolicy {
     fn default() -> Self {
         Self {
