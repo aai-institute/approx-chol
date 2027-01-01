@@ -67,7 +67,7 @@ x, info = cg(matrix, b, M=M)
 
 The same holds for any `A = D @ L @ D` with `L` a Laplacian or SDDM matrix and `z = 1 / D.diagonal()`. Without `L`, `Z @ A @ Z` with `Z = scipy.sparse.diags(z)` gives it back.
 
-Without `D` either, CG can take hundreds of steps where only weak edges join many regions, under about `1e-4` of the edges within them. `factorize(A, scaling=ScalingPolicy(tolerance=1e-9, max_iterations=2048))` brings them down, for a slower build ([#721](https://github.com/aai-institute/approx-chol/issues/721)).
+Without `D` either, CG can take hundreds of steps where only weak edges join many regions. `ScalingPolicy(tolerance=1e-9, max_iterations=2048)` brings them down, for a slower build; a tolerance between that and the default may not ([#721](https://github.com/aai-institute/approx-chol/issues/721)).
 
 ### Configuration
 
