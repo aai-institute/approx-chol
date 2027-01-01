@@ -118,13 +118,18 @@ class ScalingPolicy:
     may leave a row; rounding is always tolerated. A block short by no more than
     ``1e-9`` and ``tolerance`` is clamped without a scaling, unless its input's
     columns have a null vector that clamps it less.
-    ``max_iterations`` is the scaling budget a block may spend; past it the block
-    is factored on the best scales found and reported unsettled. The defaults suit a preconditioner; a
-    direct solver needs a tight ``tolerance``, such as ``1e-13``, as one solve
-    with a near singular block can otherwise miss much of its right-hand side.
-    A scaled singular block is grounded, unless its scaled rows balance
-    exactly, and then does not project a right-hand side outside its range. An argument left out or
-    ``None`` keeps the default, which the getters report.
+    ``max_iterations`` is the scaling budget a block may spend; past it the
+    block is factored on the best scales found and reported unsettled. The
+    defaults suit a preconditioner, unless edges under about ``1e-4`` of the
+    rest are all that holds many regions: CG can then take hundreds of steps,
+    and ``tolerance=1e-9`` with ``max_iterations=2048`` brings them down, for a
+    slower build. Where the matrix is ``D @ M @ D`` with a diagonally dominant
+    ``M`` known, factoring ``M`` is cheaper still. A direct solver needs a tight
+    ``tolerance``, such as ``1e-13``, as one solve with a near singular block
+    can otherwise miss much of its right-hand side. A scaled singular block is
+    grounded, unless its scaled rows balance exactly, and then does not project
+    a right-hand side outside its range. An argument left out or ``None`` keeps
+    the default, which the getters report.
 
     Raises:
         ValueError: If ``tolerance`` is outside ``[0, 1)``.

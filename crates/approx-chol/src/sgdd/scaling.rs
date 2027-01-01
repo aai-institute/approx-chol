@@ -37,7 +37,7 @@ impl ScalingPolicy {
         })
     }
 
-    /// The relative dominance violation a scaling may leave a row; never below rounding. A preconditioner needs no tighter one than the default; a direct solve does, as one with a near singular block can miss much of its right-hand side. Steps grow like `1/√tolerance`; where few reach it, the scaling goes on toward `1e-11` for at most twice as many and 16 more. A block whose rows are short by rounding, or by no more than `1e-9` and the tolerance, is clamped without a scaling, unless its input's columns have a null vector that clamps it less.
+    /// The relative dominance violation a scaling may leave a row; never below rounding. A preconditioner seldom needs a tighter one than the default. It does where edges under about `1e-4` of the rest are all that holds many regions: CG can then take steps for each region, hundreds in all, and `1e-9` in `2048` steps brings them down to the usual number, for a build that took up to 12 times as long (#721). Where the matrix is `D M D` with a dominant `M` known, factoring `M` and applying `D⁻¹` before and after is cheaper still. A direct solve needs a tight one, as one with a near singular block can miss much of its right-hand side. Steps grow like `1/√tolerance`; where few reach it, the scaling goes on toward `1e-11` for at most twice as many and 16 more. A block whose rows are short by rounding, or by no more than `1e-9` and the tolerance, is clamped without a scaling, unless its input's columns have a null vector that clamps it less.
     pub fn tolerance(&self) -> f64 {
         self.tolerance
     }
