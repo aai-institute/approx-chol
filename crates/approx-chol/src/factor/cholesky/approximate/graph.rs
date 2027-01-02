@@ -84,35 +84,66 @@ impl Landings {
     }
 }
 
-/// One half of an edge; `mirror` indexes the other half in `to`'s list, so removal is O(1), and a list moving whole keeps it.
+/// An edge, stored once; each end's list holds its place. Eliminating one end leaves it a hole in the other's list, which that end's next fill edge fills where it lies, so the store grows only where a pivot's fill outnumbers its edges.
 #[derive(Clone, Copy, Debug)]
 struct Edge<I, C> {
-    to: I,
-    mirror: u32,
-    copies: C,
+    ends: [I; 2],
+    /// A hole's holds the next hole of its list.
     weight: Weight,
+    copies: C,
 }
 
-/// An `f64` at `u32`'s alignment: at its own, an AC2 edge pads 20 bytes to 24.
+/// An `f64` at `u32`'s alignment.
 #[derive(Clone, Copy, Debug)]
 #[repr(Rust, packed(4))]
 struct Weight(f64);
 
+const NONE: u32 = u32::MAX;
+
+fn chained(next: u32) -> Weight {
+    Weight(f64::from_bits(u64::from(next)))
+}
+
+impl Weight {
+    fn next(self) -> u32 {
+        let weight = self.0;
+        weight.to_bits() as u32
+    }
+}
+
+/// A vertex's first hole and how many edges its list holds beside them.
+#[derive(Clone, Copy, Debug)]
+struct Head {
+    hole: u32,
+    len: u32,
+}
+
 /// The mutable graph minimum-degree eliminates; a grounded one carries its ground as the last vertex. Its weights are `f64` whatever the scalar: a pair's fill merges into it pivot after pivot, and a running `f32` sum drifts with them (#631).
 pub(super) struct EliminationGraph<I, C: Copies> {
-    lists: Lists<Edge<I, C>, I>,
+    edges: Vec<Edge<I, C>>,
+    lists: Lists<u32, I>,
+    heads: Vec<Head>,
+    /// Edges in no list, chained.
+    free: u32,
     degrees: C::Degrees,
+}
+
+fn nobody<I: Index>() -> I {
+    I::max_value()
 }
 
 impl<I: Index, C: Copies> EliminationGraph<I, C> {
     pub(super) fn new() -> Self {
         Self {
+            edges: Vec::new(),
             lists: Lists::new(),
+            heads: Vec::new(),
+            free: NONE,
             degrees: C::Degrees::default(),
         }
     }
 
-    /// Each of `m`'s vertices, then its ground's, its edges plus one slot: the first fill edge reallocating measured +2-3% on grids. With it the vertex no pivot eliminates: the ground, else the heaviest, as [`dense`](crate::factor::cholesky::dense) pins it, `degrees` its scratch.
+    /// Each of `m`'s vertices, then its ground's, its edges plus one slot. With it the vertex no pivot eliminates: the ground, else the heaviest, as [`dense`](crate::factor::cholesky::dense) pins it, `degrees` its scratch.
     pub(super) fn room<T: Real>(m: &Sdd<T, I>, degrees: &mut Vec<T>) -> (Vec<u32>, usize) {
         let ground = m.ground();
         let mut room = vec![1u32; m.n() + usize::from(ground.is_some())];
@@ -122,9 +153,7 @@ impl<I: Index, C: Copies> EliminationGraph<I, C> {
         }
         m.grounded_edges(|k, j, w| {
             for v in [k.index(), j.index()] {
-                // Saturated, a list past u32 slots fails in its growth, not as a wrapped room.
                 room[v] = room[v].saturating_add(1);
-                // A pass of its own cost grids of 36 and 144 vertices 4-6% of build, here at most 1%.
                 if ground.is_none() {
                     degrees[v] = degrees[v] + w;
                 }
@@ -156,72 +185,118 @@ impl<I: Index, C: Copies> EliminationGraph<I, C> {
     }
 
     /// Vertex `v` edgeless, with room for `room[v]` edges.
-    pub(super) fn reset(&mut self, room: &[u32], split: C) {
-        let unused = Edge {
-            to: I::from_index(0),
-            mirror: 0,
-            copies: split,
-            weight: Weight(0.0),
-        };
-        self.lists.load(room, unused);
+    pub(super) fn reset(&mut self, room: &[u32], _split: C) {
+        let ends: usize = room.iter().map(|&r| (r as usize).saturating_sub(1)).sum();
+        self.edges.clear();
+        self.edges.reserve_exact(ends / 2);
+        self.lists.load(room, NONE);
+        self.heads.clear();
+        self.heads.resize(room.len(), Head { hole: NONE, len: 0 });
+        self.free = NONE;
         self.degrees.load(room.len());
     }
 
     pub(super) fn n(&self) -> usize {
-        self.lists.n()
+        self.heads.len()
     }
 
     /// Twice the edges: a factor's entries start near this.
     pub(super) fn edge_ends(&self) -> usize {
-        (0..self.n()).map(|v| self.lists.len(v) as usize).sum()
+        self.heads.iter().map(|h| h.len as usize).sum()
     }
 
     /// Virtual copies, not stored entries: AC2 orders by the multigraph's degree.
     pub(super) fn degree(&self, v: usize) -> u64 {
-        self.degrees.get(v, self.lists.len(v))
+        self.degrees.get(v, self.heads[v].len)
     }
 
     pub(super) fn neighbors(&self, v: usize) -> impl ExactSizeIterator<Item = (I, C, f64)> + '_ {
-        self.lists
-            .get(v)
-            .iter()
-            .map(|e| (e.to, e.copies, e.weight.0))
+        Star {
+            edges: &self.edges,
+            at: self.lists.get(v).iter(),
+            v: I::from_index(v),
+            left: self.heads[v].len as usize,
+        }
     }
 
-    /// Drops `v`'s edges from both sides.
-    #[inline(never)] // Inlined into its one call site, it measured +1.6% of build.
+    /// Drops `v`'s edges from both sides: each is left a hole in its other end's list, and `v`'s own holes are free.
+    #[inline(never)]
     pub(super) fn eliminate_vertex(&mut self, v: usize) {
-        while let Some(edge) = self.lists.pop(v) {
-            self.degrees.remove(edge.to.index(), edge.copies.get());
-            self.swap_remove(edge.to.index(), edge.mirror as usize);
+        let this = I::from_index(v);
+        for &e in self.lists.get(v) {
+            let edge = &mut self.edges[e as usize];
+            let side = usize::from(edge.ends[1] == this);
+            let other = edge.ends[1 - side];
+            if other == nobody() {
+                // A hole; one a cancellation took from both lists is left out of use.
+                if edge.ends[side] == this {
+                    edge.weight = chained(self.free);
+                    self.free = e;
+                }
+                continue;
+            }
+            edge.ends[side] = nobody();
+            let head = &mut self.heads[other.index()];
+            edge.weight = chained(head.hole);
+            head.hole = e;
+            head.len -= 1;
+            self.degrees.remove(other.index(), edge.copies.get());
         }
+        self.heads[v] = Head { hole: NONE, len: 0 };
         self.lists.release(v);
         self.degrees.release(v);
     }
 
+    /// `u — v` in a hole of either's list, else a free edge, else a new one.
+    #[inline(always)]
     pub(super) fn push_pair(&mut self, u: I, v: I, copies: C, weight: f64) {
-        let (len_u, len_v) = (self.lists.len(u.index()), self.lists.len(v.index()));
-        self.push_at(u, v, (len_u, len_v), copies, weight);
-    }
-
-    /// `u — v` appended to lists of `lens`, each half's mirror the other list's length.
-    #[inline(always)] // A merged load's second caller left it out of line: AC2 bipartite builds +2.5%.
-    fn push_at(&mut self, u: I, v: I, (len_u, len_v): (u32, u32), copies: C, weight: f64) {
-        // A list's length is a u32 that its growth keeps in range, so a mirror never truncates.
-        let edge = |to, mirror| Edge {
-            to,
-            mirror,
-            copies,
-            weight: Weight(weight),
-        };
-        self.lists.push(u.index(), edge(v, len_v));
-        self.lists.push(v.index(), edge(u, len_u));
         self.degrees.add(u.index(), copies.get());
         self.degrees.add(v.index(), copies.get());
+        self.heads[u.index()].len += 1;
+        self.heads[v.index()].len += 1;
+        let (hole_u, hole_v) = (self.heads[u.index()].hole, self.heads[v.index()].hole);
+        let (e, held, new) = match (hole_u, hole_v) {
+            (NONE, NONE) => return self.push_new(u, v, copies, weight),
+            (NONE, e) => (e, v, u),
+            (e, _) => (e, u, v),
+        };
+        let edge = &mut self.edges[e as usize];
+        self.heads[held.index()].hole = edge.weight.next();
+        let side = usize::from(edge.ends[1] == nobody());
+        edge.ends[side] = new;
+        (edge.copies, edge.weight) = (copies, Weight(weight));
+        self.lists.push(new.index(), e);
+    }
+
+    #[inline(never)]
+    fn push_new(&mut self, u: I, v: I, copies: C, weight: f64) {
+        let edge = Edge {
+            ends: [u, v],
+            weight: Weight(weight),
+            copies,
+        };
+        let e = match self.free {
+            NONE => {
+                let e = self.edges.len();
+                assert!(e < NONE as usize, "a block exceeds 2^32 edges");
+                if e == self.edges.capacity() {
+                    self.edges.reserve_exact((e / 8).max(16));
+                }
+                self.edges.push(edge);
+                e as u32
+            }
+            e => {
+                self.free = self.edges[e as usize].weight.next();
+                self.edges[e as usize] = edge;
+                e
+            }
+        };
+        self.lists.push(u.index(), e);
+        self.lists.push(v.index(), e);
     }
 
     /// Absorbed into an `u — v` pair already held, so the degree counts it once, where `search` finds it worth a search; otherwise the star's merge absorbs the duplicate.
-    #[inline(always)] // Out of line or left to rustc, the pivot loop measured +2% of a bipartite build.
+    #[inline(always)]
     pub(super) fn push_fill<S: Sign<f64, I>>(
         &mut self,
         (u, v, copies, weight): Pair<f64, I, C>,
@@ -229,34 +304,32 @@ impl<I: Index, C: Copies> EliminationGraph<I, C> {
         split: C,
         sign: S,
     ) {
-        let lens = (self.lists.len(u.index()), self.lists.len(v.index()));
-        // Read once: past the search, a second read of both lengths measured +2% of a bipartite build.
+        let lens = (self.heads[u.index()].len, self.heads[v.index()].len);
         if !search.worth(lens.0.min(lens.1)) {
-            return self.push_at(u, v, lens, copies, weight);
+            return self.push_pair(u, v, copies, weight);
         }
         let (a, b) = if lens.0 <= lens.1 { (u, v) } else { (v, u) };
-        let held = (self.lists.get(a.index()).iter()).position(|edge| edge.to == b);
+        let held = (self.lists.get(a.index()).iter().copied()).find(|&e| {
+            let ends = self.edges[e as usize].ends;
+            ends[0] == b || ends[1] == b
+        });
         search.record(held.is_some());
         let Some(at) = held else {
-            return self.push_at(u, v, lens, copies, weight);
+            return self.push_pair(u, v, copies, weight);
         };
-        let edge = self.lists.get(a.index())[at];
-        let (mut sum, mut merged) = (edge.copies, edge.weight.0);
+        let edge = &mut self.edges[at as usize];
+        let (before, mut sum, mut merged) = (edge.copies, edge.copies, edge.weight.0);
         let cancelled = absorb(sign, split, (&mut sum, &mut merged), (copies, weight));
-        for end in [a, b] {
-            self.degrees.remove(end.index(), edge.copies.get());
-        }
+        (edge.copies, edge.weight) = (sum, Weight(merged));
         if merged == 0.0 {
-            self.swap_remove(b.index(), edge.mirror as usize);
-            self.swap_remove(a.index(), at);
-        } else {
-            for end in [a, b] {
-                self.degrees.add(end.index(), sum.get());
+            edge.ends = [nobody(); 2];
+        }
+        for end in [a, b] {
+            self.degrees.remove(end.index(), before.get());
+            match merged == 0.0 {
+                true => self.heads[end.index()].len -= 1,
+                false => self.degrees.add(end.index(), sum.get()),
             }
-            let half = &mut self.lists.get_mut(a.index())[at];
-            (half.copies, half.weight) = (sum, Weight(merged));
-            let half = &mut self.lists.get_mut(b.index())[edge.mirror as usize];
-            (half.copies, half.weight) = (sum, Weight(merged));
         }
         if let Some(ground) = sign.ground().filter(|_| cancelled != 0.0) {
             self.ground_both((a, b), ground, cancelled, search, split, sign);
@@ -278,15 +351,41 @@ impl<I: Index, C: Copies> EliminationGraph<I, C> {
             self.push_fill((end, ground, split, cancelled), search, split, sign);
         }
     }
+}
 
-    /// Swap-removes `u`'s edge at `at`, repairing the moved edge's mirror.
-    #[inline(always)] // Out of line once the merged load added code, as `push_at`.
-    fn swap_remove(&mut self, u: usize, at: usize) {
-        if let Some(moved) = self.lists.swap_remove(u, at) {
-            self.lists.get_mut(moved.to.index())[moved.mirror as usize].mirror = at as u32;
+/// A vertex's edges, past the holes in its list.
+struct Star<'g, I, C> {
+    edges: &'g [Edge<I, C>],
+    at: core::slice::Iter<'g, u32>,
+    v: I,
+    left: usize,
+}
+
+impl<I: Index, C: Copies> Iterator for Star<'_, I, C> {
+    type Item = (I, C, f64);
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<Self::Item> {
+        for &e in self.at.by_ref() {
+            let edge = &self.edges[e as usize];
+            let other = match edge.ends[0] == self.v {
+                true => edge.ends[1],
+                false => edge.ends[0],
+            };
+            if other != nobody() {
+                self.left -= 1;
+                return Some((other, edge.copies, edge.weight.0));
+            }
         }
+        None
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
     }
 }
+
+impl<I: Index, C: Copies> ExactSizeIterator for Star<'_, I, C> {}
 
 #[cfg(test)]
 mod tests {
@@ -301,7 +400,8 @@ mod tests {
     const N: usize = 8;
 
     /// An AC2 edge carries no padding.
-    const _: () = assert!(size_of::<Edge<u32, Multi>>() == 20);
+    const _: () =
+        assert!(size_of::<Edge<u32, Multi>>() == 20 && size_of::<Edge<u32, Single>>() == 16);
 
     /// A fresh pivot's search, every list within reach and the remainder sparse: it searches until it misses thrice.
     fn searching() -> FillSearch {
@@ -329,10 +429,6 @@ mod tests {
                 }
                 graph.lists.assert_consistent();
                 for x in 0..N {
-                    for (at, edge) in graph.lists.get(x).iter().enumerate() {
-                        let back = graph.lists.get(edge.to as usize)[edge.mirror as usize];
-                        prop_assert_eq!((back.to as usize, back.mirror as usize), (x, at));
-                    }
                     let mut have: Vec<_> = graph.neighbors(x).map(|(to, _, w)| (to as usize, w)).collect();
                     let mut want: Vec<_> = (edges.iter())
                         .filter_map(|&(a, b, w)| (a == x).then_some((b, w)).or((b == x).then_some((a, w))))
