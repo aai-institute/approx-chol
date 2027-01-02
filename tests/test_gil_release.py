@@ -33,7 +33,9 @@ def _calls(lap: sp.csr_matrix) -> dict[str, Callable[[], object]]:
     }
 
 
-def _steps(calls: dict[str, Callable[[], object]]) -> dict[str, int]:
+def _steps(
+    calls: dict[str, Callable[[], object]], *, expect_progress: bool
+) -> dict[str, int]:
     """A spinning thread's steps while each call repeats: none while the GIL is held, how many else is the OS's."""
     count = [0]
     stop = threading.Event()
@@ -49,13 +51,16 @@ def _steps(calls: dict[str, Callable[[], object]]) -> dict[str, int]:
 
     # Past the interval a call that held the GIL hands it over as it returns, which would count as released.
     switch = max(0.2, 5 * max(map(alone, calls.values())))
+    # A busy runner may take time to wake the spinner. Stay well short of a forced switch.
+    window = switch / 2 if expect_progress else switch / 10
 
     def steps(call: Callable[[], object]) -> int:
         time.sleep(0.001)
         start, t0 = count[0], time.perf_counter()
-        # A loaded OS may wake the spinner after a 0.2 ms solve ends; too brief to force a switch.
-        while time.perf_counter() - t0 < switch / 10:
+        while time.perf_counter() - t0 < window:
             call()
+            if expect_progress and count[0] != start:
+                break
         return count[0] - start
 
     interval = sys.getswitchinterval()
@@ -73,7 +78,7 @@ def _steps(calls: dict[str, Callable[[], object]]) -> dict[str, int]:
 def test_a_matrix_above_32768_entries_lets_other_threads_progress():
     lap = grid_laplacian(100, 100)
     assert lap.nnz > 1 << 15
-    steps = _steps(_calls(lap))
+    steps = _steps(_calls(lap), expect_progress=True)
     assert all(steps.values()), steps
 
 
@@ -81,7 +86,7 @@ def test_a_matrix_and_factor_of_at_most_32768_entries_keep_the_gil():
     # Its factor has 6% more entries.
     lap = grid_laplacian(77, 77)
     assert lap.nnz <= 1 << 15
-    steps = _steps(_calls(lap))
+    steps = _steps(_calls(lap), expect_progress=False)
     assert not any(steps.values()), steps
 
 
@@ -107,7 +112,8 @@ def test_a_long_call_on_a_small_matrix_lets_other_threads_progress():
             "exact apply": lambda: dense.apply(wide[:, 0]),
             "empty rows": lambda: approx_chol.factorize(empty),
             "empty rows apply": lambda: zero.apply(zeros),
-        }
+        },
+        expect_progress=True,
     )
     assert all(steps.values()), steps
 
@@ -120,6 +126,7 @@ def test_a_setting_that_cannot_lengthen_a_call_keeps_the_gil():
         {
             "exact": lambda: approx_chol.factorize(lap, config=exact),
             "split": lambda: approx_chol.factorize(lap, config=split),
-        }
+        },
+        expect_progress=False,
     )
     assert not any(steps.values()), steps
