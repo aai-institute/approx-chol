@@ -202,7 +202,7 @@ mod tests {
             let v = order.next_vertex();
             popped.push(v);
             let neighbors: Vec<u32> = graph.neighbors(v).map(|(u, _, _)| u).collect();
-            graph.eliminate_vertex(v);
+            graph.eliminate_alone(v);
             order.update(&graph, neighbors.into_iter());
         }
         assert_eq!(popped, [3, 2, 1]);

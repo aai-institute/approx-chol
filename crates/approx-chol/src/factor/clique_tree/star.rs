@@ -83,13 +83,17 @@ impl<T: Real, I: Index, C: Copies> CliqueTreeSampler<T, I, C> {
     }
 
     fn load(&mut self, neighbors: impl Iterator<Item = (I, C, T)>) {
-        self.entries.clear();
-        let entries = neighbors.map(|(neighbor, copies, weight)| StarEntry {
-            neighbor,
-            copies,
-            weight,
+        let entries = &mut self.entries;
+        entries.clear();
+        entries.reserve(neighbors.size_hint().0);
+        // Handed over run by run: a list's elements lie in several.
+        neighbors.for_each(|(neighbor, copies, weight)| {
+            entries.push(StarEntry {
+                neighbor,
+                copies,
+                weight,
+            });
         });
-        self.entries.extend(entries);
     }
 
     /// First-seen order, each entry searched in the merged prefix, `cancelled` told each merge's neighbor and gain; returns the merged count.

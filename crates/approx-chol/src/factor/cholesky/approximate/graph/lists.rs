@@ -1,246 +1,493 @@
-//! Many growable lists in one slab: a buffer per list, growing with fill, left macOS malloc holding 3.6 GB for 0.7 GB in use (dense worker-firm, 1M).
+//! Many growable lists in one slab, each a chain of equal chunks. Nothing moves as a list grows, and a chunk one list leaves serves the next, so the slab grows only where all lists together outgrow what they held.
 
-use std::num::NonZeroUsize;
+use core::slice;
 
-use crate::factor::cholesky::approximate::REUSED_UP_TO;
-use crate::Index;
+/// No chunk.
+pub(super) const NONE: u32 = u32::MAX;
 
-/// A list's `len` elements from `start`, in room for `cap`, which is run `run` of the slab; a roomless list has none.
+/// A list's first and last chunk, the empty one it holds past that, and its elements.
 #[derive(Clone, Copy, Debug)]
-struct Span {
-    start: usize,
-    run: Option<NonZeroUsize>,
+struct Ends {
+    first: u32,
+    last: u32,
+    next: u32,
     len: u32,
-    cap: u32,
+    /// The slot of an element taken out, for the next one put in; counted in `len`.
+    gap: u32,
 }
 
-// Every list touches its span, so a wider one costs a word per vertex: +7 MiB counted peak at 1M.
-const _: () = assert!(size_of::<Span>() == 2 * size_of::<usize>() + 8);
-
-/// Run `r`, one up so that `Option` stores its absence in the zero.
-fn run(r: usize) -> Option<NonZeroUsize> {
-    NonZeroUsize::new(r + 1)
-}
-
-/// At 0, as `get` slices from `start` and compaction may truncate the slab below any other.
-const EMPTY: Span = Span {
-    start: 0,
-    run: None,
+const EMPTY: Ends = Ends {
+    first: NONE,
+    last: NONE,
+    next: NONE,
     len: 0,
-    cap: 0,
+    gap: NONE,
 };
 
-/// Lists `0..n`, each a run of slab slots; a full list moves whole to the slab's end, so an element's position changes only by its own list's removals.
-pub(super) struct Lists<E, I> {
-    slab: Vec<E>,
-    spans: Vec<Span>,
-    /// The slab's runs in order, each with the list that took it and its room; a run is live while that list's span names it.
-    runs: Vec<(I, u32)>,
-    dead: usize,
+/// A chunk's neighbors in its list; a free one's `after` is the next free.
+#[derive(Clone, Copy, Debug)]
+struct Link {
+    before: u32,
+    after: u32,
 }
 
-/// A release compacts once more than `1/RELEASE_DEAD` of the slab is dead: at ¼ or ⅛, dense worker-firm 1M built 4% and 11% slower.
-const RELEASE_DEAD: usize = 2;
+/// Lists `0..n`. An element keeps its slot until its own list's removals move it.
+pub(super) struct Lists<E> {
+    slab: Vec<E>,
+    links: Vec<Link>,
+    ends: Vec<Ends>,
+    /// The first chunk no list holds, and how many there are.
+    free: u32,
+    spare: usize,
+    /// A chunk's slots, as a shift.
+    bits: u32,
+}
 
-/// Growth past capacity compacts first if at least `1/GROWTH_DEAD` of the slab is dead, else reserves, which may copy the slab
-/// while both allocations stand: 1/16 rather than ¼ took random degree-10 1M's macOS peak footprint 938 → 452 MiB, for +1.7–2%
-/// instructions on lowmob panels.
-const GROWTH_DEAD: usize = 16;
-
-/// The slab grows, and shrinks to, `1/HEADROOM` past its length: doubling it measured +70% counted peak on grids.
-const HEADROOM: usize = 4;
-
-impl<E: Copy, I: Index> Lists<E, I> {
+impl<E: Copy> Lists<E> {
     pub(super) fn new() -> Self {
         Self {
             slab: Vec::new(),
-            spans: Vec::new(),
-            runs: Vec::new(),
-            dead: 0,
+            links: Vec::new(),
+            ends: Vec::new(),
+            free: NONE,
+            spare: 0,
+            bits: 2,
         }
     }
 
-    /// Empty lists, list `l` with room for `room[l]`; `unused` fills slots no list has written.
-    pub(super) fn load(&mut self, room: &[u32], unused: E) {
-        self.spans.clear();
-        self.runs.clear();
-        self.spans.reserve_exact(room.len());
-        self.runs.reserve_exact(room.len());
-        let mut end = 0;
-        for (l, &cap) in room.iter().enumerate() {
-            if cap == 0 {
-                self.spans.push(EMPTY);
+    /// Empty lists, list `l` with chunks in a row for `lens[l]`; `unused` fills slots no list has written. `grows`: the lists will pass these lengths.
+    pub(super) fn load(
+        &mut self,
+        lens: impl ExactSizeIterator<Item = usize> + Clone,
+        unused: E,
+        grows: bool,
+    ) {
+        let (n, total) = (lens.len(), lens.clone().sum::<usize>());
+        self.bits = chunk_bits(total, n, grows);
+        let chunks = |len: usize| len.div_ceil(1 << self.bits);
+        let count = lens.clone().map(chunks).sum::<usize>();
+        assert!(
+            count < NONE as usize >> self.bits,
+            "a block exceeds 2^32 edge ends"
+        );
+        self.ends.clear();
+        self.ends.reserve_exact(n);
+        self.links.clear();
+        self.links.reserve_exact(count);
+        for len in lens {
+            let (first, chunks) = (self.links.len() as u32, chunks(len) as u32);
+            if chunks == 0 {
+                self.ends.push(EMPTY);
                 continue;
             }
-            self.spans.push(Span {
-                start: end,
-                run: run(self.runs.len()),
+            for c in first..first + chunks {
+                self.links.push(Link {
+                    before: if c == first { NONE } else { c - 1 },
+                    after: if c + 1 == first + chunks { NONE } else { c + 1 },
+                });
+            }
+            self.ends.push(Ends {
+                first,
+                last: NONE,
+                next: first,
                 len: 0,
-                cap,
+                gap: NONE,
             });
-            self.runs.push((I::from_index(l), cap));
-            end += cap as usize;
         }
         self.slab.clear();
-        self.slab.reserve_exact(end);
-        self.slab.resize(end, unused);
-        self.dead = 0;
+        self.slab.reserve_exact(count << self.bits);
+        self.slab.resize(count << self.bits, unused);
+        self.free = NONE;
+        self.spare = 0;
     }
 
     pub(super) fn n(&self) -> usize {
-        self.spans.len()
+        self.ends.len()
     }
 
+    #[inline(always)]
     pub(super) fn len(&self, l: usize) -> u32 {
-        self.spans[l].len
+        let Ends { len, gap, .. } = self.ends[l];
+        len - u32::from(gap != NONE)
     }
 
-    pub(super) fn get(&self, l: usize) -> &[E] {
-        let Span { start, len, .. } = self.spans[l];
-        &self.slab[start..start + len as usize]
+    #[inline(always)]
+    pub(super) fn at(&self, slot: u32) -> &E {
+        &self.slab[slot as usize]
     }
 
-    pub(super) fn get_mut(&mut self, l: usize) -> &mut [E] {
-        let Span { start, len, .. } = self.spans[l];
-        &mut self.slab[start..start + len as usize]
+    #[inline(always)]
+    pub(super) fn at_mut(&mut self, slot: u32) -> &mut E {
+        &mut self.slab[slot as usize]
     }
 
-    pub(super) fn push(&mut self, l: usize, e: E) {
-        let span = &mut self.spans[l];
-        if span.len == span.cap {
-            return self.grow(l, e);
+    /// The slot of `l`'s next element, which the caller writes.
+    #[inline(always)]
+    pub(super) fn push(&mut self, l: usize, unused: E) -> u32 {
+        let ends = &mut self.ends[l];
+        if ends.gap != NONE {
+            return std::mem::replace(&mut ends.gap, NONE);
         }
-        self.slab[span.start + span.len as usize] = e;
-        span.len += 1;
-    }
-
-    pub(super) fn pop(&mut self, l: usize) -> Option<E> {
-        let span = &mut self.spans[l];
-        span.len = span.len.checked_sub(1)?;
-        Some(self.slab[span.start + span.len as usize])
-    }
-
-    /// As [`Vec::swap_remove`], but yields the element moved into `at`, if one was.
-    pub(super) fn swap_remove(&mut self, l: usize, at: usize) -> Option<E> {
-        let span = &mut self.spans[l];
-        let len = span.len as usize;
-        assert!(at < len, "swap_remove at {at} of a list of {len}");
-        span.len -= 1;
-        let (at, last) = (span.start + at, span.start + len - 1);
-        (at != last).then(|| {
-            let moved = self.slab[last];
-            self.slab[at] = moved;
-            moved
-        })
-    }
-
-    /// Frees `l`'s room, emptying it; past [`RELEASE_DEAD`], the live runs move down and the slab shrinks.
-    pub(super) fn release(&mut self, l: usize) {
-        self.dead += self.spans[l].cap as usize;
-        self.spans[l] = EMPTY;
-        // A block that keeps its buffers keeps its slab whole too; a larger one's late fill lands on a shrunken slab.
-        if RELEASE_DEAD * self.dead > self.slab.len() && self.n() > REUSED_UP_TO {
-            self.compact();
-            self.slab
-                .shrink_to(self.slab.len() + self.slab.len() / HEADROOM);
-            self.runs
-                .shrink_to(self.runs.len() + self.runs.len() / HEADROOM);
+        let within = ends.len & ((1 << self.bits) - 1);
+        if within == 0 && ends.next == NONE {
+            return self.push_extended(l, unused);
         }
+        // No branch: short lists cross a chunk's end too often for one to be foreseen.
+        ends.last = if within == 0 { ends.next } else { ends.last };
+        ends.next = self.links[ends.last as usize].after;
+        ends.len += 1;
+        (ends.last << self.bits) + within
     }
 
-    /// Pushes `e` onto full `l` in twice the room, as `Vec` grows; `e` also fills the new room past it.
-    #[cold]
-    fn grow(&mut self, l: usize, e: E) {
-        let cap = self.spans[l].cap;
-        let room = cap.saturating_mul(2).max(4);
-        assert!(room > cap, "a list exceeds u32 slots");
-        // The slab's last run grows where it is: no copy, and no dead run left behind.
-        let last = |lists: &Self| {
-            lists.spans[l]
-                .run
-                .is_some_and(|r| r.get() == lists.runs.len())
+    /// As [`push`](Self::push), out of line: `l` first takes another chunk.
+    #[inline(never)]
+    fn push_extended(&mut self, l: usize, unused: E) -> u32 {
+        self.extend(l, unused);
+        self.push(l, unused)
+    }
+
+    /// A chunk after `l`'s last: a free one, else a new one.
+    fn extend(&mut self, l: usize, unused: E) {
+        let Ends { last, .. } = self.ends[l];
+        let link = Link {
+            before: last,
+            after: NONE,
         };
-        let more = |last: bool| if last { room - cap } else { room } as usize;
-        let (spare, need) = (self.slab.capacity() - self.slab.len(), more(last(self)));
-        if spare < need && GROWTH_DEAD * self.dead >= self.slab.len() {
-            self.compact();
-        }
-        let Span { start, len, .. } = self.spans[l];
-        let at = self.slab.len();
-        let last = last(self);
-        let more = more(last);
-        if self.slab.capacity() - at < more {
-            self.slab.reserve_exact((at / HEADROOM).max(more));
-        }
-        if last {
-            let r = self.runs.len() - 1;
-            self.runs[r].1 = room;
-            self.spans[l].cap = room;
-        } else {
-            self.slab.extend_from_within(start..start + len as usize);
-            self.dead += cap as usize;
-            self.spans[l] = Span {
-                start: at,
-                run: run(self.runs.len()),
-                len,
-                cap: room,
-            };
-            self.runs.push((I::from_index(l), room));
-        }
-        let span = &mut self.spans[l];
-        self.slab.resize(span.start + room as usize, e);
-        span.len += 1;
-    }
-
-    /// Slides the live runs down in slab order, each to at or below where it was.
-    fn compact(&mut self) {
-        let (mut from, mut to, mut kept) = (0, 0, 0);
-        for r in 0..self.runs.len() {
-            let (l, room) = self.runs[r];
-            let span = &mut self.spans[l.index()];
-            if span.run == run(r) {
-                if to != from {
-                    self.slab.copy_within(from..from + span.len as usize, to);
+        let c = match self.free {
+            NONE => {
+                let c = self.links.len();
+                assert!(
+                    c < NONE as usize >> self.bits,
+                    "a block exceeds 2^32 edge ends"
+                );
+                if c == self.links.capacity() {
+                    let more = (c / HEADROOM).max(4);
+                    self.links.reserve_exact(more);
+                    self.slab.reserve_exact(more << self.bits);
                 }
-                span.start = to;
-                span.run = run(kept);
-                self.runs[kept] = (l, room);
-                kept += 1;
-                to += room as usize;
+                self.links.push(link);
+                self.slab.resize((c + 1) << self.bits, unused);
+                c as u32
             }
-            from += room as usize;
+            c => {
+                self.free = self.links[c as usize].after;
+                self.spare -= 1;
+                self.links[c as usize] = link;
+                c
+            }
+        };
+        match last {
+            NONE => self.ends[l].first = c,
+            last => self.links[last as usize].after = c,
         }
-        self.runs.truncate(kept);
-        self.slab.truncate(to);
-        self.dead = 0;
+        self.ends[l].next = c;
     }
 
-    /// Runs tile the slab, each live one where its list's span says, and `dead` sums the rest.
-    #[cfg(test)]
-    pub(super) fn assert_consistent(&self) {
-        let (mut from, mut dead) = (0, 0);
-        for (r, &(l, room)) in self.runs.iter().enumerate() {
-            let span = self.spans[l.index()];
-            if span.run == run(r) {
-                assert_eq!((span.start, span.cap), (from, room), "run {r}");
-            } else {
-                dead += room as usize;
+    /// The slot of `l`'s last element.
+    #[inline(always)]
+    pub(super) fn last(&self, l: usize) -> u32 {
+        let ends = self.ends[l];
+        (ends.last << self.bits) + ((ends.len - 1) & ((1 << self.bits) - 1))
+    }
+
+    /// `l`'s gap, if it has one.
+    #[inline(always)]
+    pub(super) fn gap(&mut self, l: usize) -> &mut u32 {
+        &mut self.ends[l].gap
+    }
+
+    /// Drops `l`'s last element; a chunk it empties stays `l`'s next.
+    #[inline(always)]
+    pub(super) fn drop_last(&mut self, l: usize) {
+        let ends = &mut self.ends[l];
+        ends.len -= 1;
+        let emptied = ends.len & ((1 << self.bits) - 1) == 0;
+        let before = self.links[ends.last as usize].before;
+        ends.next = if emptied { ends.last } else { ends.next };
+        ends.last = if emptied { before } else { ends.last };
+    }
+
+    /// Frees `l`'s chunks, emptying it.
+    pub(super) fn release(&mut self, l: usize) {
+        let ends = std::mem::replace(&mut self.ends[l], EMPTY);
+        let Ends {
+            first, last, len, ..
+        } = ends;
+        if first != NONE {
+            let filled = (len as usize).div_ceil(1 << self.bits);
+            match last {
+                NONE => self.discard(first, first, 1),
+                last => self.discard(first, last, filled),
             }
-            from += room as usize;
         }
-        assert_eq!((from, dead), (self.slab.len(), self.dead));
-        for (l, span) in self.spans.iter().enumerate() {
-            assert!(span.len <= span.cap, "list {l}");
-            assert!(
-                span.start + span.cap as usize <= self.slab.len(),
-                "list {l}"
-            );
-            assert_eq!(span.run.is_none(), span.cap == 0, "list {l}");
-            assert!(
-                (span.run).is_none_or(|r| self.runs[r.get() - 1].0.index() == l),
-                "list {l}"
-            );
+    }
+
+    /// Frees the chunks from `first` on, `known` the `count`th of them.
+    fn discard(&mut self, first: u32, known: u32, count: usize) {
+        let (mut last, mut count) = (known, count);
+        while self.links[last as usize].after != NONE {
+            last = self.links[last as usize].after;
+            count += 1;
         }
+        self.links[last as usize].after = self.free;
+        self.free = first;
+        self.spare += count;
+    }
+
+    /// The slab's slots.
+    pub(super) fn slots(&self) -> usize {
+        self.slab.len()
+    }
+
+    /// Whether cutting the slab gives back enough of it to pay for the moves.
+    pub(super) fn sparse(&self) -> bool {
+        let bytes = (self.spare << self.bits) * size_of::<E>();
+        SPARE * self.spare > self.links.len() && bytes >= LEAST
+    }
+
+    /// Cuts the slab to the chunks the lists fill, each past them moved to a free one's place: `owner` names an element's list, and `moved` hears each element's new slot.
+    #[inline(never)]
+    pub(super) fn shrink(
+        &mut self,
+        owner: impl Fn(&Self, u32) -> usize,
+        mut moved: impl FnMut(&mut Self, u32),
+    ) {
+        /// A free chunk's `before`.
+        const FREE: u32 = NONE - 1;
+        for l in 0..self.n() {
+            let Ends { last, next, .. } = self.ends[l];
+            if next != NONE {
+                match last {
+                    NONE => self.ends[l].first = NONE,
+                    last => self.links[last as usize].after = NONE,
+                }
+                self.ends[l].next = NONE;
+                self.discard(next, next, 1);
+            }
+        }
+        let live = self.links.len() - self.spare;
+        let mut c = self.free;
+        while c != NONE {
+            let link = &mut self.links[c as usize];
+            (link.before, c) = (FREE, link.after);
+        }
+        // Ascending, so neighbors past the cut stay near each other.
+        let mut to = 0;
+        for from in live..self.links.len() {
+            let Link { before, after } = self.links[from];
+            if before == FREE {
+                continue;
+            }
+            while self.links[to as usize].before != FREE {
+                to += 1;
+            }
+            let (start, size) = (from << self.bits, 1 << self.bits);
+            let l = owner(self, start as u32);
+            self.links[to as usize] = Link { before, after };
+            match before {
+                NONE => self.ends[l].first = to,
+                before => self.links[before as usize].after = to,
+            }
+            match after {
+                NONE => self.ends[l].last = to,
+                after => self.links[after as usize].before = to,
+            }
+            let held = match after {
+                NONE => ((self.ends[l].len - 1) & (size as u32 - 1)) + 1,
+                _ => size as u32,
+            };
+            self.slab
+                .copy_within(start..start + held as usize, (to as usize) << self.bits);
+            for at in 0..held {
+                moved(self, (to << self.bits) + at);
+            }
+        }
+        self.links.truncate(live);
+        self.links.shrink_to_fit();
+        self.slab.truncate(live << self.bits);
+        self.slab.shrink_to_fit();
+        (self.free, self.spare) = (NONE, 0);
+    }
+
+    /// `l`'s elements in order.
+    #[inline(always)]
+    pub(super) fn iter(&self, l: usize) -> Chain<'_, E> {
+        Chain {
+            lists: self,
+            chunk: self.ends[l].first,
+            run: [].iter(),
+            left: self.ends[l].len as usize,
+        }
+    }
+
+    /// The slot of `l`'s first element that `is`.
+    #[inline(always)]
+    pub(super) fn find(&self, l: usize, is: impl Fn(&E) -> bool) -> Option<u32> {
+        let Ends { first, len, .. } = self.ends[l];
+        let (mut chunk, mut left) = (first, len as usize);
+        while left > 0 {
+            let start = (chunk as usize) << self.bits;
+            // Four at a time, a branch for them all: where a match lies is not to be foreseen.
+            for (k, four) in self.slab[start..start + (1 << self.bits)]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+            {
+                let hits = (four.iter().enumerate())
+                    .fold(0u32, |hits, (i, e)| hits | u32::from(is(e)) << i);
+                let hits = if left < 4 {
+                    hits & ((1 << left) - 1)
+                } else {
+                    hits
+                };
+                if hits != 0 {
+                    return Some((start + 4 * k) as u32 + hits.trailing_zeros());
+                }
+                left = left.saturating_sub(4);
+                if left == 0 {
+                    return None;
+                }
+            }
+            chunk = self.links[chunk as usize].after;
+        }
+        None
+    }
+
+    /// `l`'s slots from its last to its first, each read only once the one before is done with.
+    #[inline(always)]
+    pub(super) fn each_back(&mut self, l: usize, mut each: impl FnMut(&mut Self, u32)) {
+        let Ends { last, len, .. } = self.ends[l];
+        let (mut chunk, mut left) = (last, len);
+        while left > 0 {
+            let run = ((left - 1) & ((1 << self.bits) - 1)) + 1;
+            for at in (0..run).rev() {
+                each(self, (chunk << self.bits) + at);
+            }
+            left -= run;
+            chunk = self.links[chunk as usize].before;
+        }
+    }
+}
+
+/// A slab out of free chunks grows by `1/HEADROOM`: only several copies an edge, or a load short of its lists, take it there.
+const HEADROOM: usize = 8;
+
+/// The slab is cut once `1/SPARE` of it is free: at ¼ a signed slope held 9% more, and 1/16 took no less than ⅛ on panels.
+const SPARE: usize = 8;
+
+/// No cut gives back less: the allocator may copy a small slab to shrink it, and with no such floor grids of 8k to 90k vertices built 3–5% slower than before.
+const LEAST: usize = 1 << 20;
+
+/// A chunk's slots for `n` lists of `total` elements, as a shift, the power of two within 1.5 times their mean: on two-dimensional grids eight slots peaked 29% higher than four, and on random graphs of degree 100 four built 35% slower than sixteen.
+/// At most 32, or 64 for lists that grow: at two copies an edge a signed slope of degree 157 built 11% faster with 64 for 1% more memory held, at one copy no faster for 15% more.
+fn chunk_bits(total: usize, n: usize, grows: bool) -> u32 {
+    let most = if grows { 6 } else { 5 };
+    (3 * total / (2 * n.max(1))).max(1).ilog2().clamp(2, most)
+}
+
+/// A list's elements, chunk after chunk.
+pub(super) struct Chain<'l, E> {
+    lists: &'l Lists<E>,
+    chunk: u32,
+    run: slice::Iter<'l, E>,
+    /// Elements from `chunk` on, `run`'s not among them.
+    left: usize,
+}
+
+impl<'l, E: Copy> Chain<'l, E> {
+    #[inline(always)]
+    fn next_run(&mut self) -> bool {
+        if self.left == 0 {
+            return false;
+        }
+        let start = (self.chunk as usize) << self.lists.bits;
+        let run = self.left.min(1 << self.lists.bits);
+        self.run = self.lists.slab[start..start + run].iter();
+        self.left -= run;
+        self.chunk = self.lists.links[self.chunk as usize].after;
+        true
+    }
+}
+
+impl<'l, E: Copy> Iterator for Chain<'l, E> {
+    type Item = &'l E;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<&'l E> {
+        loop {
+            if let Some(e) = self.run.next() {
+                return Some(e);
+            }
+            if !self.next_run() {
+                return None;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.run.len() + self.left;
+        (left, Some(left))
+    }
+
+    #[inline(always)]
+    fn fold<B, F: FnMut(B, Self::Item) -> B>(mut self, mut to: B, mut f: F) -> B {
+        loop {
+            for e in self.run.by_ref() {
+                to = f(to, e);
+            }
+            if !self.next_run() {
+                return to;
+            }
+        }
+    }
+}
+
+impl<E: Copy> ExactSizeIterator for Chain<'_, E> {}
+
+#[cfg(test)]
+impl<E: Copy> Lists<E> {
+    /// `l`'s slots in order.
+    pub(super) fn slots_of(&mut self, l: usize) -> Vec<u32> {
+        let mut slots = Vec::new();
+        self.each_back(l, |_, slot| slots.push(slot));
+        slots.reverse();
+        slots
+    }
+
+    /// Every chunk is in one list, linked both ways, or free.
+    pub(super) fn assert_consistent(&self) {
+        assert_eq!(self.slab.len(), self.links.len() << self.bits);
+        let mut seen = vec![false; self.links.len()];
+        let mut see =
+            |c: u32| assert!(!std::mem::replace(&mut seen[c as usize], true), "chunk {c}");
+        for (l, ends) in self.ends.iter().enumerate() {
+            let filled = (ends.len as usize).div_ceil(1 << self.bits);
+            let (mut before, mut c, mut chunks) = (NONE, ends.first, 0);
+            while c != NONE {
+                see(c);
+                assert_eq!(self.links[c as usize].before, before, "list {l}");
+                chunks += 1;
+                if chunks == filled {
+                    assert_eq!(c, ends.last, "list {l}");
+                }
+                if chunks == filled + 1 {
+                    assert_eq!(c, ends.next, "list {l}");
+                }
+                (before, c) = (c, self.links[c as usize].after);
+            }
+            assert!(chunks >= filled, "list {l}");
+            assert_eq!(ends.last == NONE, filled == 0, "list {l}");
+            assert_eq!(ends.next == NONE, chunks == filled, "list {l}");
+        }
+        let (mut c, mut spare) = (self.free, 0);
+        while c != NONE {
+            see(c);
+            (c, spare) = (self.links[c as usize].after, spare + 1);
+        }
+        assert_eq!(spare, self.spare);
+        assert!(seen.into_iter().all(|seen| seen));
     }
 }
 
@@ -249,96 +496,86 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::{Lists, REUSED_UP_TO};
+    use super::Lists;
 
     #[derive(Clone, Debug)]
     enum Op {
         Push(usize, u32),
-        Pop(usize),
-        SwapRemove(usize, usize),
+        DropLast(usize),
         Release(usize),
-        Reload(Vec<u32>),
+        Shrink,
+        Reload(Vec<usize>),
     }
 
     fn op() -> impl Strategy<Value = Op> {
         prop_oneof![
             40 => (any::<usize>(), any::<u32>()).prop_map(|(l, e)| Op::Push(l, e)),
-            10 => any::<usize>().prop_map(Op::Pop),
-            20 => (any::<usize>(), any::<usize>()).prop_map(|(l, at)| Op::SwapRemove(l, at)),
-            10 => any::<usize>().prop_map(Op::Release),
-            1 => vec(0u32..4, 1..8).prop_map(Op::Reload),
+            15 => any::<usize>().prop_map(Op::DropLast),
+            5 => any::<usize>().prop_map(Op::Release),
+            5 => Just(Op::Shrink),
+            1 => vec(0usize..40, 1..8).prop_map(Op::Reload),
         ]
     }
 
-    /// Lists past [`REUSED_UP_TO`], so a release compacts; only the first `room.len()` are used.
-    fn load(lists: &mut Lists<u32, u32>, room: &[u32]) -> Vec<Vec<u32>> {
-        let mut all = room.to_vec();
-        all.resize(REUSED_UP_TO + 1, 0);
-        lists.load(&all, u32::MAX);
-        vec![Vec::new(); room.len()]
+    /// Lists loaded with room for `lens`, and filled as far, as a graph loads its edges.
+    fn load(lists: &mut Lists<(usize, u32)>, lens: &[usize]) -> Vec<Vec<u32>> {
+        lists.load(lens.iter().copied(), (0, 0), lens.len().is_multiple_of(2));
+        let mut vecs = vec![Vec::new(); lens.len()];
+        for (l, &len) in lens.iter().enumerate() {
+            for e in 0..len as u32 {
+                push(lists, l, e);
+                vecs[l].push(e);
+            }
+        }
+        vecs
     }
 
-    /// Proptest's first find: compaction truncated the slab past a released list's old start.
-    #[test]
-    fn a_released_list_reads_empty_once_compaction_truncates_past_it() {
-        let mut lists = Lists::<u32, u32>::new();
-        load(&mut lists, &[0]);
-        (0..5).for_each(|e| lists.push(0, e));
-        lists.release(0);
-        assert_eq!(lists.get(0), &[] as &[u32]);
-        lists.assert_consistent();
-    }
-
-    /// A last run grows in place by `room - cap`; a grow tested against its whole room compacted for nothing.
-    #[test]
-    fn a_last_run_grows_in_place_without_compacting() {
-        let mut lists = Lists::<u32, u32>::new();
-        load(&mut lists, &[4; 8]);
-        // A quarter dead, so even `1/4` compacted on the whole room.
-        (0..2).for_each(|l| lists.release(l));
-        lists.slab.reserve_exact(4);
-        let spare = lists.slab.capacity() - lists.slab.len();
-        assert!(
-            (4..8).contains(&spare),
-            "room for the in-place growth only: {spare}"
-        );
-        (0..5).for_each(|e| lists.push(7, e));
-        assert_eq!((lists.dead, lists.get(7)), (8, &[0, 1, 2, 3, 4][..]));
-        lists.assert_consistent();
+    fn push(lists: &mut Lists<(usize, u32)>, l: usize, e: u32) {
+        let slot = lists.push(l, (0, 0));
+        *lists.at_mut(slot) = (l, e);
     }
 
     proptest! {
-        /// Any sequence leaves every list as `Vec<Vec<_>>` would, through growth, compaction, shrinking and reloads.
+        /// Any sequence leaves every list as `Vec<Vec<_>>` would, through reused and new chunks, cuts of the slab and reloads, and a cut leaves no chunk free.
         #[test]
-        fn lists_agree_with_vecs(room in vec(0u32..4, 1..8), ops in vec(op(), 0..400)) {
-            let mut lists = Lists::<u32, u32>::new();
-            let mut vecs = load(&mut lists, &room);
+        fn lists_agree_with_vecs(lens in vec(0usize..40, 1..8), ops in vec(op(), 0..400)) {
+            let mut lists = Lists::new();
+            let mut vecs = load(&mut lists, &lens);
             for op in ops {
                 let n = vecs.len();
                 match op {
                     Op::Push(l, e) => {
-                        lists.push(l % n, e);
+                        push(&mut lists, l % n, e);
                         vecs[l % n].push(e);
                     }
-                    Op::Pop(l) => prop_assert_eq!(lists.pop(l % n), vecs[l % n].pop()),
-                    Op::SwapRemove(l, at) => {
-                        let l = l % n;
-                        if !vecs[l].is_empty() {
-                            let at = at % vecs[l].len();
-                            vecs[l].swap_remove(at);
-                            prop_assert_eq!(lists.swap_remove(l, at), vecs[l].get(at).copied());
+                    Op::DropLast(l) => {
+                        if vecs[l % n].pop().is_some() {
+                            lists.drop_last(l % n);
                         }
                     }
                     Op::Release(l) => {
                         lists.release(l % n);
                         vecs[l % n].clear();
                     }
-                    Op::Reload(room) => vecs = load(&mut lists, &room),
+                    Op::Shrink => {
+                        let mut heard = Vec::new();
+                        lists.shrink(|lists, slot| lists.at(slot).0, |_, slot| heard.push(slot));
+                        prop_assert_eq!(lists.spare, 0);
+                        prop_assert!(heard.iter().all(|&slot| (slot as usize) < lists.slab.len()));
+                    }
+                    Op::Reload(lens) => vecs = load(&mut lists, &lens),
                 }
                 lists.assert_consistent();
-                for (l, v) in vecs.iter().enumerate() {
-                    prop_assert_eq!(lists.get(l), &v[..]);
-                    prop_assert_eq!(lists.len(l) as usize, v.len());
+                for (l, want) in vecs.iter().enumerate() {
+                    prop_assert_eq!(lists.len(l) as usize, want.len());
+                    prop_assert_eq!(lists.iter(l).len(), want.len());
+                    prop_assert!(lists.iter(l).eq(want.iter().map(|&e| (l, e)).collect::<Vec<_>>().iter()));
+                    let slots = lists.slots_of(l);
+                    prop_assert!(slots.iter().map(|&slot| lists.at(slot).1).eq(want.iter().copied()));
+                    prop_assert!(slots.last().is_none_or(|&last| last == lists.last(l)));
+                    let first = want.last().and_then(|e| want.iter().position(|w| w == e));
+                    let found = want.last().and_then(|&e| lists.find(l, |&(_, w)| w == e));
+                    prop_assert_eq!(found, first.map(|at| slots[at]));
                 }
             }
         }

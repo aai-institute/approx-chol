@@ -157,7 +157,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             .load(&self.graph, self.copies, last, edge_ends, scale_n);
         steps.neighbors.reserve_exact(edge_ends);
         steps.coefficients.reserve_exact(edge_ends);
-        self.pivot_all(draws, stage, &mut steps, slots, sign, pivots)?;
+        self.pivot_all(draws, stage, &mut steps, slots, sign, (pivots, edge_ends))?;
         Ok(steps)
     }
 
@@ -169,7 +169,7 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         steps: &mut ApproximateCholesky<T, I>,
         slots: usize,
         sign: S,
-        pivots: usize,
+        (pivots, edge_ends): (usize, usize),
     ) -> Result<(), Interruption> {
         let Self {
             copies: split,
@@ -180,11 +180,28 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             degrees: _,
         } = self;
         let mut landings = Landings::default();
+        let entry = size_of::<I>() + size_of::<T>();
+        // What graph and factor may hold together, and the entries the factor then has.
+        let mut cut = steps.neighbors.len() + edge_ends / FIRST_CUT;
+        let mut budget = graph.bytes() + cut * entry;
         for remaining in (0..pivots).rev() {
             // Counted up, so the first pivot, which a check just covered, never checks.
             stage.every_pivots(pivots - 1 - remaining)?;
             let v = order.next_vertex();
             fill.clear();
+            // The factor fills as the graph empties, so past the budget the graph first gives back what it no longer needs.
+            let (len, room) = (steps.neighbors.len(), graph.entries(v));
+            if len + room > cut {
+                graph.give_back();
+                let held = graph.bytes() + (len + room) * entry;
+                budget = budget.max(held + held / CUT_EVERY);
+                cut = (budget - graph.bytes()) / entry;
+            }
+            if steps.neighbors.capacity() - len < room {
+                let more = (len / GROWTH).max(room);
+                steps.neighbors.reserve_exact(more);
+                steps.coefficients.reserve_exact(more);
+            }
             let row = graph.neighbors(v);
             let entries = row.len() as u32;
             let column = clique.eliminate(draws, row, fill, sign);
@@ -194,6 +211,8 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             for &edge in fill.iter() {
                 graph.push_fill(edge, &mut search, *split, sign);
             }
+            graph.close(clique.neighbors());
+            graph.close(clique.dropped());
             landings.add(&search);
             order.update(graph, clique.neighbors());
             // Its own pass: chained onto the neighbors, it cost unsigned 16-vertex paths +5-8%.
@@ -292,6 +311,15 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
         Ok(steps)
     }
 }
+
+/// The factor's buffers grow by `1/GROWTH`: doubled, they stood up to half unused, and a worker–firm block peaked 34% higher.
+const GROWTH: usize = 8;
+
+/// The graph first gives back once the factor holds `1/FIRST_CUT` of the graph's edge ends: at ½ or ¾, panels with several blocks in flight held up to 11% more.
+const FIRST_CUT: usize = 4;
+
+/// From then on it gives back each time graph and factor together pass what they held by `1/CUT_EVERY`: at ⅛ a worker–firm block peaked 10% higher, for the same build.
+const CUT_EVERY: usize = 32;
 
 /// Above it, the local minima may pivot first; a smaller block has too few to pay the staging.
 const PHASED_FROM: usize = 1024;
@@ -914,7 +942,7 @@ mod tests {
         })
     }
 
-    /// A block whose local minima pivot first keeps every bit of its factor, AC and AC2, floating, grounded and signed, as built once its pivots searched their fill only while earlier fill landed on held pairs; pivoting by row length and ground edge (#527), the in-place columns and the renumbering past the phase (#523) had each moved or kept them before.
+    /// A block whose local minima pivot first keeps every bit of its factor, AC and AC2, floating, grounded and signed, as built once fill took the places its pivot left, which sums duplicates in another order (#723); searching fill only while earlier fill landed on held pairs, pivoting by row length and ground edge (#527), the in-place columns and the renumbering past the phase (#523) had each moved or kept them before.
     #[test]
     fn a_phased_block_factors_as_it_did() {
         let mut have = Vec::new();
@@ -931,15 +959,15 @@ mod tests {
             }
         }
         let want: [u64; 9] = [
-            0x1d6e_9fb8_83f1_d414,
-            0x8ccc_ff33_3e39_9541,
-            0x23ef_f4f8_cabe_dc1d,
-            0xa0cc_16e1_50e1_4cff,
-            0xc6c6_37bf_a5b6_2941,
-            0x6fe7_0ebc_bc24_d5cf,
-            0x7f8b_fa99_d989_68ba,
-            0xd720_d1e6_a340_377d,
-            0x3dc5_7cc0_27df_0e75,
+            0x4593_1e04_a04d_a57f,
+            0x4564_8606_9b18_aefb,
+            0x92ca_d287_23d8_eb43,
+            0x9eab_909d_e837_0662,
+            0x0cdd_6383_ad7f_4849,
+            0x1053_c1f9_b20f_1d95,
+            0x8742_8211_505f_252e,
+            0x22b9_e606_0c54_9884,
+            0xdb5d_29d5_60a8_acb6,
         ];
         assert_eq!(have, want, "{have:#x?}");
     }
