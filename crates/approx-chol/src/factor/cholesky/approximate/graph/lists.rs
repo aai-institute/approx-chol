@@ -48,7 +48,7 @@ const RELEASE_DEAD: usize = 2;
 const GROWTH_DEAD: usize = 16;
 
 /// The slab grows, and shrinks to, `1/HEADROOM` past its length: doubling it measured +70% counted peak on grids.
-const HEADROOM: usize = 4;
+const HEADROOM: usize = 8;
 
 impl<E: Copy, I: Index> Lists<E, I> {
     pub(super) fn new() -> Self {
@@ -148,11 +148,11 @@ impl<E: Copy, I: Index> Lists<E, I> {
         }
     }
 
-    /// Pushes `e` onto full `l` in twice the room, as `Vec` grows; `e` also fills the new room past it.
+    /// Pushes `e` onto full `l` in half as much room again; `e` also fills the new room past it.
     #[cold]
     fn grow(&mut self, l: usize, e: E) {
         let cap = self.spans[l].cap;
-        let room = cap.saturating_mul(2).max(4);
+        let room = cap.saturating_add(cap / 2).max(cap.saturating_add(3));
         assert!(room > cap, "a list exceeds u32 slots");
         // The slab's last run grows where it is: no copy, and no dead run left behind.
         let last = |lists: &Self| {

@@ -188,6 +188,14 @@ impl<T: Real, I: Index, C: Copies> Elimination<T, I, C> {
             let row = graph.neighbors(v);
             let entries = row.len() as u32;
             let column = clique.eliminate(draws, row, fill, sign);
+            // A quarter at a time: doubling leaves up to half the buffers unused until the end.
+            if steps.neighbors.capacity() - steps.neighbors.len()
+                < column.1.size_hint().1.unwrap_or(entries as usize)
+            {
+                let more = (steps.neighbors.len() / 4).max(entries as usize);
+                steps.neighbors.reserve_exact(more);
+                steps.coefficients.reserve_exact(more);
+            }
             steps.push(v, column, slots);
             graph.eliminate_vertex(v);
             let mut search = landings.search(entries, clique.neighbors().len(), remaining);
