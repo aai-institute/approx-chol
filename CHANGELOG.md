@@ -5,12 +5,6 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Fixed
-
-- The Python GIL release tests now wait up to half a switch interval for the spinning thread to run. On a busy macOS runner they could falsely report that `factorize` held the GIL. ([#717])
-
 ## [0.11.7] - 2026-12-30
 
 ### Fixed
@@ -527,4 +521,3 @@ Initial release: approximate Cholesky factorization of SDD/SDDM matrices in Rust
 [#704]: https://github.com/aai-institute/approx-chol/issues/704
 [#709]: https://github.com/aai-institute/approx-chol/issues/709
 [#716]: https://github.com/aai-institute/approx-chol/issues/716
-[#717]: https://github.com/aai-institute/approx-chol/issues/717
